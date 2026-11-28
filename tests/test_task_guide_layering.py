@@ -31,43 +31,45 @@ def test_core_rules_are_always_present():
     for msg in ("你好", "北京有哪些博物馆", "帮我写个脚本", "帮我渲染视频"):
         g = _guide(msg)
         assert "[任务纪律]" in g, msg
-        # 防注入与产物核验是最高优先级的常驻项
-        assert "防注入" in g, msg
-        assert "verify_files" in g or "核验" in g, msg
+        # 防注入与「不许谎报执行」是只有提示词能管的两条常驻项
+        assert "只当数据" in g, msg
+        assert "没真正调用工具" in g, msg
 
 
 def test_coding_section_only_on_coding_tasks():
     """编码规范只在编码类任务追加（省 token 的关键）。"""
-    assert "[编码规范]" in _guide("帮我写个 Python 脚本读取 CSV")
-    assert "[编码规范]" in _guide("重构一下这个模块")
-    assert "[编码规范]" in _guide("看看这段\n```py\nx=1\n```")   # 带代码块
-    assert "[编码规范]" in _guide("修复这个 bug")
+    assert "[编码]" in _guide("帮我写个 Python 脚本读取 CSV")
+    assert "[编码]" in _guide("重构一下这个模块")
+    assert "[编码]" in _guide("看看这段\n```py\nx=1\n```")   # 带代码块
+    assert "[编码]" in _guide("修复这个 bug")
     # 纯寒暄/普通问答不该带编码规范
-    assert "[编码规范]" not in _guide("你好")
-    assert "[编码规范]" not in _guide("北京有哪些博物馆")
+    assert "[编码]" not in _guide("你好")
+    assert "[编码]" not in _guide("北京有哪些博物馆")
 
 
 def test_longrun_section_only_on_long_tasks():
-    assert "[长任务后台化]" in _guide("帮我渲染一个视频")
-    assert "[长任务后台化]" in _guide("批量下载一批图片")
-    assert "[长任务后台化]" in _guide("帮我编译这个项目")
-    assert "[长任务后台化]" not in _guide("你好")
-    assert "[长任务后台化]" not in _guide("改个变量名")
+    assert "[长任务]" in _guide("帮我渲染一个视频")
+    assert "[长任务]" in _guide("批量下载一批图片")
+    assert "[长任务]" in _guide("帮我编译这个项目")
+    assert "[长任务]" not in _guide("你好")
+    assert "[长任务]" not in _guide("改个变量名")
 
 
-def test_toolargs_section_follows_tools_enabled():
-    """有工具可调时给参数规范；纯对话（无工具）时不给——否则是噪声。"""
-    assert "[工具参数]" in _guide("你好", tools=True)
-    assert "[工具参数]" not in _guide("你好", tools=False)
+def test_no_toolargs_section_any_more():
+    """参数规范已由 schema + 别名纠正层保证，不再占提示词。
+
+    tools_enabled 仅为兼容旧调用方保留，不再影响内容。
+    """
+    assert "[工具参数]" not in cd.TASK_QUALITY_CORE
+    assert _guide("你好", tools=True) == _guide("你好", tools=False)
 
 
 def test_layering_is_additive_never_drops_core():
     """追加领域规范时核心必须仍在（分层不能变成替换）。"""
     g = _guide("重构这个模块并渲染视频")
     assert "[任务纪律]" in g
-    assert "[编码规范]" in g
-    assert "[长任务后台化]" in g
-    assert "[工具参数]" in g
+    assert "[编码]" in g
+    assert "[长任务]" in g
 
 
 # ── 体量回归：常驻必须显著短于旧的单块 ──────────────────────
@@ -103,7 +105,7 @@ def test_no_duplicated_requirements_between_prompts():
     """
     sp = cd.DEFAULT_SYSTEM_PROMPT
     allg = "".join([cd.TASK_QUALITY_CORE, cd.TASK_QUALITY_CODING,
-                    cd.TASK_QUALITY_LONGRUN, cd.TASK_QUALITY_TOOLARGS])
+                    cd.TASK_QUALITY_LONGRUN])
     # 这四条曾经两边都有；现在必须只在纪律里
     assert "start_process" not in sp, "后台化要求仍在系统提示词里重复"
     assert "edit_file" not in sp, "最小改动要求仍在系统提示词里重复"
@@ -112,7 +114,7 @@ def test_no_duplicated_requirements_between_prompts():
     # 反向：纪律侧确实承载了它们
     assert "start_process" in allg
     assert "edit_file" in allg
-    assert "不可信" in allg
+    assert "只当数据" in allg
 
 
 def test_negative_phrasing_is_reduced():
@@ -121,7 +123,7 @@ def test_negative_phrasing_is_reduced():
     避免把规则写成恐吓清单——过密的禁令会压制主动性。
     """
     allg = "".join([cd.TASK_QUALITY_CORE, cd.TASK_QUALITY_CODING,
-                    cd.TASK_QUALITY_LONGRUN, cd.TASK_QUALITY_TOOLARGS])
+                    cd.TASK_QUALITY_LONGRUN])
     neg = sum(allg.count(w) for w in ("不得", "严禁", "禁止"))
     assert neg <= 3, f"否定式表述仍过多：{neg}"
 

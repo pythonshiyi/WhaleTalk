@@ -18,7 +18,7 @@ def _guide(msg, tools=True):
 
 def _all_blocks():
     return "".join([cd.TASK_QUALITY_CORE, cd.TASK_QUALITY_CODING,
-                    cd.TASK_QUALITY_LONGRUN, cd.TASK_QUALITY_TOOLARGS])
+                    cd.TASK_QUALITY_LONGRUN])
 
 
 # ── 1. 编号唯一 ────────────────────────────────────────────
@@ -43,26 +43,26 @@ def test_rule_numbers_are_contiguous():
 def test_readonly_project_request_does_not_load_coding_rules():
     """只读请求（看结构/看代码）不该背写文件规范——省 400 字符注意力。"""
     for msg in ("帮我看看这个项目结构", "帮我看看这段代码的逻辑", "这个目录下有什么"):
-        assert "[编码规范]" not in _guide(msg), msg
+        assert "[编码]" not in _guide(msg), msg
 
 
 def test_write_intent_still_loads_coding_rules():
     """写/改类意图必须仍然加载——收紧不能变成漏判。"""
     for msg in ("帮我修一下这个 bug", "重构这个模块", "帮我写个 python 脚本",
                 "改一下 config.json", "给这个函数加个判断"):
-        assert "[编码规范]" in _guide(msg), msg
+        assert "[编码]" in _guide(msg), msg
 
 
 def test_short_language_names_do_not_substring_match():
     """旧表里的 "py"/"js"/"go" 是子串匹配，copy / happy / google 都会误命中。"""
     for msg in ("copy 一份文件到桌面", "happy birthday", "google 一下这个"):
-        assert "[编码规范]" not in _guide(msg), msg
+        assert "[编码]" not in _guide(msg), msg
 
 
 def test_generic_nouns_alone_do_not_trigger():
     """只有泛名词、没有写改动作 → 不是编码任务。"""
     for msg in ("这个文件多大", "项目里有什么模块", "目录结构是怎样的"):
-        assert "[编码规范]" not in _guide(msg), msg
+        assert "[编码]" not in _guide(msg), msg
 
 
 # ── 3. 反盲动规则在场 ──────────────────────────────────────
@@ -75,7 +75,7 @@ def test_anti_blind_retry_rule_present():
 def test_no_fake_execution_rule_present():
     g = cd.TASK_QUALITY_CORE
     assert "没真正调用工具" in g
-    assert "以工具返回为准" in g
+    assert "已运行" in g and "已保存" in g
 
 
 # ── 4. 与系统提示词分工不乱 ────────────────────────────────
