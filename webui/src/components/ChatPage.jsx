@@ -2261,7 +2261,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
                   ? "任务模式：全部工具自动可用，目录内全自动"
                   : activePersona
                   ? `${activePersona.avatar || "🎭"} ${activePersona.name} · 角色对话`
-                  : "对话模式：纯问答，不调用任何工具"}
+                  : "对话模式：纯问答，不开联网时不调用工具"}
               </span>
             </div>
 
