@@ -39,10 +39,30 @@ def test_auto_mode_splits_by_endpoint(monkeypatch):
 
 
 def test_explicit_modes_are_respected(monkeypatch):
-    """显式选 native/hybrid 时尊重用户（网关兼容性由 400 回退兜底）。"""
+    """显式选 native/hybrid 且自检通过时，尊重用户选择。"""
+    monkeypatch.setattr(dc, "_native_probe_ok", lambda c: True)
     for mode, expect in (("native", "native"), ("hybrid", "hybrid"), ("crawler", "crawler")):
         monkeypatch.setattr(dc, "search_mode", lambda m=mode: m)
         assert dc._search_plan(_Client(False), True) == expect
+
+
+def test_native_ignored_probe_forces_crawler(monkeypatch):
+    """实测：OpenCode 网关对该工具返回 200 但静默丢弃。
+
+    自检未通过时，即使显式要 hybrid/native 也必须退回爬虫——否则模型会
+    「假装联网」并自信答错（实测把「11-18 起免费」答成「改成按次收费」）。
+    """
+    monkeypatch.setattr(dc, "_native_probe_ok", lambda c: False)
+    for mode in ("native", "hybrid"):
+        monkeypatch.setattr(dc, "search_mode", lambda m=mode: m)
+        assert dc._search_plan(_Client(False), True) == "crawler"
+
+
+def test_official_endpoint_trusts_without_probe(monkeypatch):
+    """官方端点不必自检（少一次探测请求）。"""
+    monkeypatch.setattr(dc, "_native_probe_ok", lambda c: False)
+    monkeypatch.setattr(dc, "search_mode", lambda: "hybrid")
+    assert dc._search_plan(_Client(True), True) == "hybrid"
 
 
 def test_session_falls_back_after_native_rejected(monkeypatch):

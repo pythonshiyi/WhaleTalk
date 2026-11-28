@@ -4531,6 +4531,40 @@ def search_mode():
     return mode if mode in ("auto", "hybrid", "native", "crawler") else "auto"
 
 
+_PROBE_CACHE = {"key": None, "ok": False}
+
+
+def _native_probe_ok(client):
+    """原生联网自检结论（tools/check_web_search.py 写入）。
+
+    为什么不现场探测：每次请求多一次往返，且探测问题会污染计费与会话。
+    没有自检记录 = 不信任（宁可走爬虫，也不要「状态码 200 但其实没搜」）。
+    """
+    import os
+    base = str(getattr(client, "base_url", "") or "").rstrip("/")
+    path = os.path.join(os.environ.get("WHALETALK_DATA_DIR") or "data",
+                        "native_search_probe.json")
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return False
+    key = (base, mtime)
+    if _PROBE_CACHE["key"] == key:
+        return _PROBE_CACHE["ok"]
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        ok = str(data.get("verdict") or "") == "native_ok"
+        # 结论要对应同一个网关，换过网关就不复用
+        if str(data.get("base_url") or "").rstrip("/") != base:
+            ok = False
+    except Exception:
+        ok = False
+    _PROBE_CACHE["key"] = key
+    _PROBE_CACHE["ok"] = ok
+    return ok
+
+
 def _search_plan(client, web_search):
     """返回 off / native / crawler / hybrid（一次请求内固定，供工具装配与提示词共用）。"""
     if not web_search:
@@ -4541,8 +4575,17 @@ def _search_plan(client, web_search):
         # 本会话已被端点拒绝过一次原生工具：不再每轮重试 400
         return "crawler"
     if mode == "auto":
-        # auto 才按端点猜；显式 native/hybrid 尊重用户选择（400 时由回退兜底）
+        # auto 才按端点猜；显式 native/hybrid 尊重用户选择（但非官方要先自检通过）
         return "hybrid" if official else "crawler"
+    if mode in ("native", "hybrid") and not official:
+        # 第三方网关常见「返回 200 但静默丢弃」：不能只看状态码，要看自检结论。
+        if not _native_probe_ok(client):
+            if not getattr(client, "_native_probe_warned", False):
+                client._native_probe_warned = True
+                logger.warning(
+                    "该网关未通过原生联网自检（python tools/check_web_search.py），"
+                    "本次联网改走爬虫，避免「假装联网」")
+            return "crawler"
     return mode
 
 
