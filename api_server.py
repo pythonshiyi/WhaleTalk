@@ -3278,8 +3278,16 @@ def _record_failure(name, result):
             [{"tool": str(name), "error": str(result or "")}],
             archive_path=FAILURES_ARCHIVE_PATH,
         )
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001
+        # 此前是 except: pass —— 失败经验写不进去（盘满/JSON 损坏/字段异常）时
+        # 毫无痕迹，表现为「失败模式库永远是空的，AI 同一个坑反复踩」。
+        logger.warning("失败模式写入失败（本次失败经验未沉淀）：%s", e)
+        try:
+            import degrade as _dg
+            _dg.degrade("failures.record", e,
+                        "工具失败未写入失败模式库，同类问题下次仍可能重犯", critical=False)
+        except Exception:
+            pass
 
 
 def _auto_resolve_failure(name):
@@ -3309,77 +3317,89 @@ _PATTERN_KEEP_PER_TOOL = 3
 def _record_success_pattern(name, args, result):
     """成功模式记录（patterns.json：复用已验证工具链，上限 50）。
 
-    三条准入挡掉噪声。此前一律记账：任何"没报错"的调用都进库，包括 print('1')
-    这种探路——它们没有复用价值，却会占满注入窗口（实测 20 条里 11 条是 run_python）。
+    准入（详见 shared 的同名常量注释）：
+      ① 一次性参数工具不记账（search_web / read_file / run_python …）；
+      ② 参数全是易变字段 → 不记账；
+      ③ 同一形状需累计出现 ≥2 次才允许注入（首次只积累 hits）。
     """
     try:
         import hashlib
+        import shared as _shared
         import stores
 
         tool = str(name or "").strip()
-        # 准入 1：参数为空 → 探路/测试调用，无复用价值
-        raw_args = str(args or "").strip()
-        if not raw_args or raw_args in ("{}", "None", "null"):
+        if not tool or tool in _shared.PATTERN_SKIP_TOOLS:
             return
-        # 准入 2：结果为空或只有 "ok" 这类无信息量回执 → 同样无价值
+        parsed = args if isinstance(args, dict) else None
+        if parsed is None:
+            try:
+                import json as _json
+                parsed = _json.loads(str(args or "{}"))
+            except Exception:
+                parsed = None
+        shape = _shared.pattern_shape(tool, parsed or {})
+        if not shape:
+            return
+        # 结果为空或只有 "ok" 这类无信息量回执 → 无复用价值
         raw_result = str(result or "").strip()
-        if not raw_result or raw_result.lower() in ("ok", "success", "true", "done", "true"):
+        if not raw_result or raw_result.lower() in ("ok", "success", "true", "done"):
             return
-        # 准入 3：测试残留（tool0–tool7 这类）。它们曾占满 20 条中的 8 条。
         if tool.lower().startswith("tool") and tool[4:].isdigit():
             return
 
         pats = stores.load_patterns(PATTERNS_PATH)
-        # 去重键 = 工具名 + **完整参数的哈希**。此前用截断到 200 字符的 args 做等值
-        # 判断：诊断类代码前 200 字符高度雷同会误合并，而超长参数的差异部分又被丢掉——
-        # 用截断值做等值判断在逻辑上不成立。
-        sig = hashlib.md5(raw_args.encode("utf-8")).hexdigest()[:12]
+        shape_sig = hashlib.md5(shape.encode("utf-8")).hexdigest()[:12]
         entry = {
             "tool": tool,
-            "args": raw_args[:200],
-            "args_sig": sig,
+            "shape": shape,
+            "shape_sig": shape_sig,
+            "args": str(parsed)[:200],
             "result": raw_result[:200],
+            "hits": 1,
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
-        pats = [p for p in pats if not (
-            isinstance(p, dict) and p.get("tool") == tool
-            and (p.get("args_sig") or hashlib.md5(
-                str(p.get("args") or "").encode("utf-8")).hexdigest()[:12]) == sig
-        )]
-        pats.append(entry)
+        kept, merged = [], False
+        for p in pats:
+            if not isinstance(p, dict):
+                continue
+            sig = p.get("shape_sig") or hashlib.md5(
+                str(p.get("shape") or p.get("tool") or "").encode("utf-8")).hexdigest()[:12]
+            if sig == shape_sig and str(p.get("tool") or "") == tool:
+                # 同形状：只累加频次并刷新样例，不新增条目
+                p = dict(p)
+                p["hits"] = int(p.get("hits") or 1) + 1
+                p["result"] = entry["result"]
+                p["args"] = entry["args"]
+                p["ts"] = entry["ts"]
+                kept.append(p)
+                merged = True
+            else:
+                kept.append(p)
+        if not merged:
+            kept.append(entry)
 
-        # 容量：先给每个工具保底（防低频专业工具被通用工具冲掉），剩余名额按时间补齐。
-        # 补齐用 rest[-need:] —— 不能用 rest[len(rest)-need:]：
-        # 当 need > len(rest) 时后者会得到 -（need-len(rest)）这个**错误的负索引**，
-        # 结果只回填最后几条而不是全部（实测 need=38 / len(rest)=30 时只回填了 8 条）。
+        # 容量：先给每个工具保底（防低频专业工具被通用工具冲掉），剩余按时间补齐。
         def _ts(x):
             return str((x or {}).get("ts") or "")
 
         by_tool = {}
-        for p in pats:
+        for p in kept:
             by_tool.setdefault(str((p or {}).get("tool") or ""), []).append(p)
-        kept = []
+        final = []
         for items in by_tool.values():
-            kept.extend(items[-_PATTERN_KEEP_PER_TOOL:])
-        if len(kept) >= _PATTERN_CAP:
-            kept = sorted(kept, key=_ts)[-_PATTERN_CAP:]
+            final.extend(items[-_PATTERN_KEEP_PER_TOOL:])
+        if len(final) >= _PATTERN_CAP:
+            final = sorted(final, key=_ts)[-_PATTERN_CAP:]
         else:
-            kept_ids = {id(x) for x in kept}
-            rest = sorted((p for p in pats if id(p) not in kept_ids), key=_ts)
-            need = _PATTERN_CAP - len(kept)
+            kept_ids = {id(x) for x in final}
+            rest = sorted((p for p in kept if id(p) not in kept_ids), key=_ts)
+            need = _PATTERN_CAP - len(final)
             if need > 0 and rest:
-                kept = kept + rest[-need:]
-        pats = sorted(kept, key=_ts)
-        stores.save_patterns(PATTERNS_PATH, pats)
+                final = final + rest[-need:]
+        stores.save_patterns(PATTERNS_PATH, sorted(final, key=_ts))
     except Exception as e:  # noqa: BLE001
-        # 不再静默：此前 except: pass 把写盘失败、JSON 损坏、字段类型异常全部吞掉，
-        # 与项目"失败如实报"的原则相违，也让这类问题无法被发现。
-        try:
-            import degrade
-            degrade.degrade("api.success_pattern", e,
-                            "成功模式未记录（工具链复用提示可能不全）", critical=False)
-        except Exception:  # silent-except: degrade 自身失败不能影响记账调用方
-            pass
+        # 不再静默：写盘失败 / JSON 损坏 / 字段类型异常此前被 except: pass 吞掉
+        logger.warning("成功模式记账失败（本次不沉淀）：%s", e)
 
 
 def _audit(action, target, detail=""):
@@ -6426,7 +6446,12 @@ def _apply_autostart(enabled):
 
 def _tool_bookkeeping(name, args, result):
     """工具记账：失败/成功模式 + 审计 + 最近产物（对齐原程序记录体系）。"""
-    _audit("tool", str(name), str(args or "")[:100])
+    try:
+        _audit("tool", str(name), str(args or "")[:100])
+    except Exception as e:  # noqa: BLE001
+        # 审计失败不得中断记账：此前 _audit 裸调用，一旦抛错，后面的失败/成功
+        # 记账全部跳过，且调用方（dc 的 on_tool 回调）会静默吞掉 → 经验库整体失效。
+        logger.warning("工具审计写入失败（不影响记账）：%s", e)
     try:
         with _TOOL_CHAIN_LOCK:
             _tool_chain().append(str(name))

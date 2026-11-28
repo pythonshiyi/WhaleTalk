@@ -54,6 +54,26 @@ def _preview(v, n=200):
     return s[:n] + ("…" if len(s) > n else "")
 
 
+# 失败判定口径的唯一来源：shared.TOOL_RESULT_FAIL_PREFIXES。
+# 历史坑：此处曾手抄 4 个前缀（"错误：" / "工具执行失败" / "工具参数" / "权限被拒绝"），
+# 与 shared 的 11 条口径**双向漂移**——shared 后来新增了「未能/未识别/超时/（用户停止」，
+# 又把「权限被拒绝」改成「权限拒绝」，于是同一轮调用在「作业记录」与「失败模式库」里
+# 得到相反结论：作业记 failed，记账判成功（失败经验根本落不了盘）。
+_FAIL_PREFIXES = None
+
+
+def _fail_prefixes():
+    """延迟取 shared 的前缀元组（带兜底，避免 jobs 反向依赖）。"""
+    global _FAIL_PREFIXES
+    if _FAIL_PREFIXES is None:
+        try:
+            import shared
+            _FAIL_PREFIXES = tuple(shared.TOOL_RESULT_FAIL_PREFIXES)
+        except Exception:  # noqa: BLE001 - 独立使用 jobs 时不可用
+            _FAIL_PREFIXES = ("错误", "工具执行失败", "工具参数", "权限拒绝")
+    return _FAIL_PREFIXES
+
+
 def fold_events(events):
     """把作业事件流折叠成步骤列表。
 
@@ -94,11 +114,7 @@ def fold_events(events):
                     by_id[sid] = step
             result = data.get("result")
             text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
-            # 与后端 tool 失败前缀保持一致（shared.TOOL_RESULT_FAIL_PREFIXES），此处不 import
-            step["failed"] = bool(text) and (
-                text.startswith("错误：") or text.startswith("工具执行失败")
-                or text.startswith("工具参数") or text.startswith("权限被拒绝")
-            )
+            step["failed"] = bool(text) and text.startswith(_fail_prefixes())
             step["status"] = "failed" if step["failed"] else "done"
             step["result_chars"] = len(text or "")
             # 失败原因只留短预览；完整结果可能含密钥/隐私，绝不落盘。

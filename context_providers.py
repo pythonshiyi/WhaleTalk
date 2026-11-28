@@ -247,12 +247,20 @@ def _provide_patterns(ctx):
     if not pats:
         return None
 
+    import shared as _shared
+    _min_hits = int(getattr(_shared, "PATTERN_MIN_HITS", 2) or 1)
     seen, picked, generic_used = set(), [], 0
     for p in reversed(pats):                       # 新 → 旧
         if not isinstance(p, dict):
             continue
         tool = str(p.get("tool") or p.get("recipe") or "").strip()
         if not tool or tool in seen:
+            continue
+        # 准入对齐（shared.PATTERN_*）：一次性参数工具、以及「只出现过一次」的形状
+        # 不进注入。旧数据没有 hits 字段 → 视为 1，同样不注入（存量噪声自然失效）。
+        if tool in getattr(_shared, "PATTERN_SKIP_TOOLS", ()):
+            continue
+        if int(p.get("hits") or 1) < _min_hits:
             continue
         if tool in _GENERIC_TOOLS:
             if generic_used >= _MAX_GENERIC:
@@ -266,17 +274,18 @@ def _provide_patterns(ctx):
         if not args:
             continue
         seen.add(tool)
-        picked.append((tool, args, result))
+        picked.append((tool, args, result, int(p.get("hits") or 1)))
         if len(picked) >= _MAX_PATTERN_LINES:
             break
 
     if not picked:
         return None
     lines = ["[已验证工具链] 以下调用曾成功（同类任务优先复用）："]
-    for tool, args, result in picked:
+    for tool, args, result, hits in picked:
         a = args if len(args) <= 80 else args[:80] + "…"
         r = result if len(result) <= 40 else result[:40] + "…"
-        lines.append(f"- {tool}  {a} → {r}" if (a or r) else f"- {tool}")
+        mark = f"（已验证 {hits} 次）" if hits > 1 else ""
+        lines.append(f"- {tool}  {a} → {r}{mark}" if (a or r) else f"- {tool}{mark}")
     return "\n".join(lines)
 
 

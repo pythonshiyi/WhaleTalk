@@ -6288,11 +6288,42 @@ class DeepSeekClient:
 
     @staticmethod
     def _usage_dict(usage):
+        """用量归一化（同时兼容 SDK 对象与 dict 两种返回形态）。
+
+        缓存指标是「上下文有没有被污染」的唯一实测口径：官方接口返回
+        `prompt_cache_hit_tokens / prompt_cache_miss_tokens`，第三方 OpenAI 兼容
+        网关有时只给 `prompt_tokens_details.cached_tokens`（或
+        `cache_read_input_tokens`）。此前只用 getattr 取官方字段：SDK 返回 dict
+        时恒为 0，表现为统计里缓存命中永远是 0%，无法判断前缀是否稳定。
+        """
+        def _pick(*names):
+            for nm in names:
+                cur = usage
+                ok = True
+                for part in nm.split("."):
+                    if isinstance(cur, dict):
+                        cur = cur.get(part)
+                    else:
+                        cur = getattr(cur, part, None)
+                    if cur is None:
+                        ok = False
+                        break
+                if ok and isinstance(cur, (int, float)):
+                    return int(cur)
+            return 0
+
+        prompt = _pick("prompt_tokens", "input_tokens")
+        hit = _pick("prompt_cache_hit_tokens", "prompt_tokens_details.cached_tokens",
+                    "cache_read_input_tokens", "cached_tokens")
+        miss = _pick("prompt_cache_miss_tokens")
+        if hit and not miss and prompt >= hit:
+            # 网关只给命中数：未命中 = 输入 - 命中（保守推导，不让 miss 恒 0）
+            miss = prompt - hit
         return {
-            "prompt": getattr(usage, "prompt_tokens", 0) or 0,
-            "completion": getattr(usage, "completion_tokens", 0) or 0,
-            "cache_hit": getattr(usage, "prompt_cache_hit_tokens", 0) or 0,
-            "cache_miss": getattr(usage, "prompt_cache_miss_tokens", 0) or 0,
+            "prompt": prompt,
+            "completion": _pick("completion_tokens", "output_tokens"),
+            "cache_hit": hit,
+            "cache_miss": miss,
         }
 
     def fim_complete(self, prompt, suffix="", max_tokens=None):

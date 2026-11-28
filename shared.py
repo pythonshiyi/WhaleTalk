@@ -551,6 +551,49 @@ _SEARCH_EXTS = (
 _SEARCH_SKIP_DIRS = {".git", "__pycache__", ".venv", "node_modules", "dist", "build"}
 
 
+# ── 成功模式准入（patterns.json）────────────────────────────────────────────
+# 背景：实测 patterns.json 50 条里大量是「一次性搜索词」——{"query":"许飞 画地为牢"}。
+# 这类条目每次调用都不同，既不可复用，又会占满注入窗口（3 条 / 1500 字符），
+# 让「已验证工具链」退化成噪声。三条准入：
+#   ① 工具级：纯取数类工具不记账（参数即内容，沉淀只有噪声）；
+#   ② 形状级：参数全是易变字段 → 无形状信息，不记账；
+#   ③ 频次：同一形状出现 ≥2 次才允许注入（首次只积累，不展示）。
+PATTERN_SKIP_TOOLS = frozenset({
+    "search_web", "search_realtime", "search_github", "fetch_url", "fetch_url_smart",
+    "read_file", "list_dir", "search_local", "browser_navigate", "web_screenshot",
+    "run_command", "run_python", "image_understand", "get_status", "recall_session",
+    "tts_speak", "screen_capture", "ocr_image", "send_email", "read_email",
+})
+
+PATTERN_VOLATILE_ARG_KEYS = frozenset({
+    "query", "url", "path", "code", "text", "content", "command", "cmd", "pattern",
+    "keyword", "q", "prompt", "script", "source", "message", "title", "topic", "id", "name",
+})
+
+PATTERN_MIN_HITS = 2
+
+def pattern_shape(tool, args):
+    """成功模式的「形状」：工具名 + 参数键集合（值一律不入形状）。
+
+    纯函数，供记账（api_server）与测试共用。回答的是「哪一类调用可复用」——
+    完整参数哈希会让每次搜索都成为新条目，纯截断比较又会误合并长参数。
+    """
+    import json as _json
+    if isinstance(args, str):
+        try:
+            args = _json.loads(args or "{}")
+        except Exception:
+            return None
+    if not isinstance(args, dict) or not args:
+        return None
+    keys = [str(k) for k in args]
+    if all(k.lower() in PATTERN_VOLATILE_ARG_KEYS for k in keys):
+        return None
+    tool = str(tool or "").strip()
+    if not tool:
+        return None
+    return tool + "{" + ",".join(sorted(keys)) + "}"
+
 # ============================ 工具域阈值与锁（任务域） ============================
 # P1-3 下沉：原 deepseek_client 顶部常量/锁，统一归口 shared（dc 顶部 re-export 兼容旧路径）。
 # 新增工具域阈值常量请添加在此处，勿回写主文件。
