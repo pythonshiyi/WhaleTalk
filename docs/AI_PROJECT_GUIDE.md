@@ -743,6 +743,7 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 | [能力协议.md](能力协议.md) | 写能力包（五执行体 + 权限 + 预算 + 自检清单） |
 | [信任内核.md](信任内核.md) | 改 `permissions`/`security`/`crypto`/`snapshot` 前必读 |
 | [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) | 改前端样式：令牌体系与一致性铁律 |
+| [梦境.md](梦境.md) | 做「跨会话记忆 / 经验复用」之前必读：三条硬约束、验收口径与终止条件 |
 | [出网账本.md](出网账本.md) | 新增出网能力 / 排查「谁把数据发出去了」 |
 | [AUTONOMY_COST.md](AUTONOMY_COST.md) | 定时任务/自主运行的成本与常驻内存账本 |
 | [直播角色.md](直播角色.md) | 直播角色 v2（本地 P0）：事件总线 / 注意力 / 导演 / 演员 / 舞台，以及接 B 站的下一步 |

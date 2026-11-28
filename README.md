@@ -196,6 +196,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 | 文档 | 内容 |
 |---|---|
 | [docs/AI_PROJECT_GUIDE.md](docs/AI_PROJECT_GUIDE.md) | **接手开发者的可执行地图**（推荐先读） |
+| [docs/梦境.md](docs/梦境.md) | **梦境设计稿**：离线记忆——假设 + 证据 + TTL，默认不注入，用户确认才升格 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | **升级路线**：从能力广度转向任务成功率的四阶段规划（含指标、验收与不做清单） |
 | [docs/eval/BASELINE.md](docs/eval/BASELINE.md) | **智能体评测基线**：30 个黄金任务的通过率、成本与失败样本 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本历史 |
