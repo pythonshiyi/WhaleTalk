@@ -358,7 +358,7 @@ def run_lint(path=None, fix=False):
             "type": "function",
             "function": {
                 "name": "run_tests",
-                "description": "运行测试（pytest/unittest）并返回结果摘要：自我验证闭环第一步（写完代码后自测）",
+                "description": "运行测试（pytest/unittest）并返回结果摘要。写完代码后自测一轮即可，失败再修，不必反复跑同一套",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1296,7 +1296,7 @@ def subagent_run(tasks, parallel=2, context="", mode="text", output_dir=None):
             "type": "function",
             "function": {
                 "name": "verify_output",
-                "description": "对照标准答案自评：计算语义相似度（F1/覆盖率），指出缺失要点。自我验证闭环第二步：完成任务后与预期结果对照检查",
+                "description": "对照标准答案自评：计算语义相似度（F1/覆盖率），指出缺失要点。用于**交付前的一次性检查**，不满意就说明差异，不要反复自评",
                 "parameters": {
                     "type": "object",
                     "properties": {

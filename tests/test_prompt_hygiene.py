@@ -78,6 +78,17 @@ def test_no_fake_execution_rule_present():
     assert "已运行" in g and "已保存" in g
 
 
+def test_self_check_budget_rule_present():
+    """生成类任务曾陷入「截图→评测→改→反复」循环；必须有明确的一轮预算约束。
+
+    只断言这条规则存在且落在常驻核心（每轮任务都看得见），不锁具体措辞。
+    """
+    g = cd.TASK_QUALITY_CORE
+    assert "自检预算" in g
+    assert "一轮" in g
+    assert "不反复" in g or "不反复重做" in g
+
+
 # ── 4. 与系统提示词分工不乱 ────────────────────────────────
 
 def test_system_prompt_stays_expression_only():

@@ -132,22 +132,23 @@ TASK_QUALITY_CORE = (
     "5 范围：不改没让改的，不删归属不明的；权限、网络出口、信任内核只出提案。\n"
     "6 交付：产物落工作区并给路径；一次性脚本用完即弃。\n"
     "7 引用：给来源与时间；查不到就说查不到。\n"
-    "8 改主程序：按「能否被自动证明」选路——能被编译/测试证明的 → self_evolve（tier=auto 自动合入并给回滚点）；跑不起来的取舍才用 create_evolution。"
+    "8 改主程序：按「能否被自动证明」选路——能被编译/测试证明的 → self_evolve（tier=auto 自动合入并给回滚点）；跑不起来的取舍才用 create_evolution。\n"
+    "9 自检预算：一轮即够。只在客观失败（文件不存在、报错、越界、空白页、尺寸不符）时修，改后复验一次就交付；观感/风格属主观，不反复重做。"
 )
 
 # 按需追加：编码类（要写/改代码或文件时）
 TASK_QUALITY_CODING = (
     "[编码]\n"
-    "9 最小改动：优先 edit_file 局部替换，只有新建或整体重写才用 write_file。\n"
-    "10 edit_file 的目标原文要唯一；重复时扩上下文，或声明全部替换。\n"
-    "11 计划用 dev_plan；上下文被压缩后先 read_file 复核，别凭记忆重写。\n"
-    "12 改完用 run_tests / verify_project 收口；语法与 lint 由工具自动附上。"
+    "10 最小改动：优先 edit_file 局部替换，只有新建或整体重写才用 write_file。\n"
+    "11 edit_file 的目标原文要唯一；重复时扩上下文，或声明全部替换。\n"
+    "12 计划用 dev_plan；上下文被压缩后先 read_file 复核，别凭记忆重写。\n"
+    "13 改完用 run_tests / verify_project 收口；语法与 lint 由工具自动附上。"
 )
 
 # 按需追加：长任务后台化
 TASK_QUALITY_LONGRUN = (
     "[长任务]\n"
-    "13 预计超 1 分钟的（渲染/编译/下载/训练/批量/起服务）用 start_process 后台起，再 list_processes 轮询。run_python 上限 60s、run_command 120s，超时会杀整个进程树，切小块也救不回来。"
+    "14 预计超 1 分钟的（渲染/编译/下载/训练/批量/起服务）用 start_process 后台起，再 list_processes 轮询。run_python 上限 60s、run_command 120s，超时会杀整个进程树，切小块也救不回来。"
 )
 
 # 触发词：判断「本任务是编码类 / 长任务」用。

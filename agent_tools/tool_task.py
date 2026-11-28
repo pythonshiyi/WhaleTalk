@@ -466,7 +466,7 @@ def task_checkpoint_load():
             "type": "function",
             "function": {
                 "name": "task_step_done",
-                "description": "长任务模式：标记计划中的某一步完成/失败，并提交验收证据；没有证据不算完成",
+                "description": "长任务模式：标记计划中的某一步完成/失败，并提交验收证据；没有证据不算完成（同一步证据一次即可，不必重复取证）",
                 "parameters": {
                     "type": "object",
                     "properties": {

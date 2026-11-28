@@ -5583,7 +5583,8 @@ class DeepSeekClient:
                 "role": "system",
                 "content": (
                     # 前言压到最短：能力地图自己已含「未列出也归你所有」的说明。
-                    # 视觉自检准则属于行为要求，已并入任务纪律（tail），不在此重复占常驻成本。
+                    # 不再注入「视觉自检准则」——它曾诱导生成类任务反复截图/复核，
+                    # 现已由任务纪律第 9 条「自检预算：一轮即够」统一约束。
                     + build_tool_index(all_tools, max_chars=_tool_map_budget())
                 ),
             }

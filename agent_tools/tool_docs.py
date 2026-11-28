@@ -1762,7 +1762,7 @@ def pdf_create(content="", source_path="", output="", title=""):
             "type": "function",
             "function": {
                 "name": "pdf_visual_check",
-                "description": "PDF 视觉自检：每页渲染缩略 PNG，报页数/文本量并标疑似空白页，返回图路径供 image_understand 复核分页、溢出后据此修正",
+                "description": "PDF 视觉自检：每页渲染缩略 PNG，报页数/文本量并标疑似空白页。空白页与溢出的结论已在统计里，无需逐页看图",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1829,7 +1829,7 @@ def pdf_visual_check(path, out_dir="", max_pages=20, dpi=90):
             lines.append(f"… 仅渲染前 {max_pages} 页（共 {total} 页）")
         lines.append(f"缩略图目录: {od}")
         # 供视觉模型逐张查看
-        lines.append("请用 image_understand 依次查看以下缩略图复核版式/分页/溢出：")
+        lines.append("如需核对排版，抽查第 1 页与最长页即可（空白页/溢出已由上面的统计标出，无需逐页看图）：")
         lines += [f"  - {f}" for f in renders]
         permissions.audit("pdf_visual_check", p, f"{total} 页→{len(renders)} 图")
         return "\n".join(lines)
@@ -4146,7 +4146,7 @@ def html_to_pdf(html="", source_path="", output="", size="A4", margin="1cm", lan
             "type": "function",
             "function": {
                 "name": "ppt_layout_check",
-                "description": "PPT 版面几何自检：逐页报越界/元素重叠并给坐标，供修正；视觉观感另用 html_render 渲染 + image_understand 评估",
+                "description": "PPT 版面几何自检：逐页报越界/元素重叠并给坐标。客观问题改一次即可；视觉观感属主观，不必每题都渲染比对",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -4240,9 +4240,9 @@ def ppt_layout_check(path, margin=0.05):
                 seg.append("  ✓ 无越界/重叠")
             out_lines.append("\n".join(seg))
         if issues_total == 0:
-            out_lines.append("✅ 几何自检通过：无越界、无元素重叠（建议仍用 image_understand 看渲染图复核视觉观感）")
+            out_lines.append("✅ 几何自检通过：无越界、无元素重叠。通过即可交付——观感差异属主观，不必反复渲染比对")
         else:
-            out_lines.append(f"共 {issues_total} 处问题：请据以上坐标修正后再重新生成。")
+            out_lines.append(f"共 {issues_total} 处问题：按坐标改一次即可；仅当越界/重叠影响可读时才需要重排。")
         return "\n".join(out_lines)
     except Exception as e:
         return f"错误：版面检查失败: {e}"
