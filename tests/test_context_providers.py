@@ -13,16 +13,21 @@ import pytest
 import context_providers as cp
 import degrade
 
+# 依赖分两类：常量 vs thunk（Provider 侧对 thunk 是「调用取内容」）。
+# 历史坑：把 thunk 写成字符串，Provider 会 TypeError 进 degrade，被误判成「该源未注入」。
 FIXED_DEPS = {
     "task_quality_guide": "[任务质量指南]",
+    "task_guide_builder": lambda messages, tools_on: "[任务纪律]",
+    "tools_on": True,
     "default_prompt": "DEFAULT",
     "dialog_prompt": "DIALOG",
     "data_dir": ".",
     "active_dir": ".",
-    "trust_notice": "",
-    "degrade_notice": "",
-    "egress_notice": "",
-    "failures_text": "",
+    "persona_prompt": "",
+    "trust_notice": lambda: "",
+    "degrade_notice": lambda: "",
+    "egress_notice": lambda: "",
+    "failures_text": lambda: "",
     "patterns_load": lambda: [],
 }
 
@@ -49,7 +54,7 @@ def test_injection_order_follows_priority():
     assert names == ["base.task_quality_guide", "context.workspace"]
     # 文本拼接顺序与 priority 一致
     text = out["text"]
-    assert text.index("[任务质量指南]") < text.index("[工作区目录]")
+    assert text.index("[任务纪律]") < text.index("[工作区目录]")
 
 
 def test_removed_providers_are_gone():
@@ -67,7 +72,7 @@ def test_prompt_selection_task_vs_dialog():
 def test_pure_chat_skips_task_only_providers_with_reason():
     out = cp.assemble(_ctx(pure_chat=True))
     skipped = {s["name"]: s["reason"] for s in out["receipt"]["skipped"]}
-    assert "base.task_quality_guide" in skipped
+    assert skipped.get("base.task_quality_guide") == "纯对话已关闭"
     assert out["text"] is None or "[工作区目录]" not in out["text"]
 
 

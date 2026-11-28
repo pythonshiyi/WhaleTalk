@@ -147,6 +147,13 @@ def _provide_task_guide(ctx):
     return str(ctx.dep("task_quality_guide") or "") or None
 
 
+register(Provider(
+    name="base.task_quality_guide", priority=0, provide=_provide_task_guide,
+    enabled=_not_pure, budget=8000, critical=False,
+    skip_reason="纯对话已关闭",
+))
+
+
 
 
 def _provide_workspace(ctx):

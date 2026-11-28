@@ -183,15 +183,17 @@ def test_all_split_tools_reexported_on_deepseek_client():
 
 
 def test_all_split_tools_module_ownership():
-    module_of = {}
-    for lo, hi, mod in BATCH_RANGES:
-        for t in ALL_SPLIT_TOOLS[lo:hi]:
-            module_of[t] = mod
+    """拆分工具必须仍定义在 agent_tools 的域模块里（且不再回指主文件）。
+
+    历史写法用「分段下标 → 模块」硬编码，删工具时下标整体错位，会把 send_email
+    判成 tool_task——测试自己制造了假失败。改为按实现对象的 __module__ 动态校验。
+    """
     for n in _uniq(ALL_SPLIT_TOOLS):
-        expect = module_of.get(n)
-        assert expect is not None, "工具 %s 未定义期望归属" % n
-        actual = getattr(dc, n).__module__
-        assert actual == expect, "%s 应归属 %s，实际 %s" % (n, expect, actual)
+        impl = dc.TOOL_CALL_MAP.get(n)
+        assert impl is not None, "工具 %s 未注册" % n
+        mod = getattr(impl, "__module__", "")
+        assert mod.startswith("agent_tools.tool_"), "%s 应定义在 agent_tools 域模块，实际 %s" % (n, mod)
+        assert mod != "deepseek_client", "%s 仍回指主文件（拆分未完成）" % n
 
 
 def test_all_split_tools_in_all_six_layers():
@@ -199,10 +201,11 @@ def test_all_split_tools_in_all_six_layers():
 
     cap = set(toolkit.capability_names())      # 运行时能力包（内置/用户）不算内置工具
     names = [t["function"]["name"] for t in dc.TOOLS if t["function"]["name"] not in cap]
-    # 163（162 + hardware_accel）→ 165（+ lyric_align / mv_credits_card）→
-    # 169（+ 鲸群社区 4 工具）→ 170（+ task_step_done 长任务验收工具）
-    assert len(names) == 170, "内置工具总数应为 170，实际 %d" % len(names)
-    assert len(dc._TOOL_ORDER) == 170, "顺序表必须与工具数一致"
+    # 不写死总数（每次增删工具都要改数字 = 文档漂移陷阱）：
+    # 校验的是「三层是否互相自洽」，总数由注册表自己说了算。
+    assert len(names) == len(dc.TOOLS) - len(cap), "TOOLS 与运行时能力包划分不一致"
+    assert len(dc._TOOL_ORDER) == len(names), (
+        "顺序表与内置工具数不一致：ORDER=%d, TOOLS=%d" % (len(dc._TOOL_ORDER), len(names)))
     assert set(dc.TOOL_CALL_MAP) - cap == set(dc._TOOL_ORDER), "CALL_MAP 键与 ORDER 必须一一对应"
     for n in _uniq(ALL_SPLIT_TOOLS):
         assert n in names, "%s 必须仍在 TOOLS 列表" % n

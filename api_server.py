@@ -3282,12 +3282,10 @@ def _record_failure(name, result):
         # 此前是 except: pass —— 失败经验写不进去（盘满/JSON 损坏/字段异常）时
         # 毫无痕迹，表现为「失败模式库永远是空的，AI 同一个坑反复踩」。
         logger.warning("失败模式写入失败（本次失败经验未沉淀）：%s", e)
-        try:
-            import degrade as _dg
-            _dg.degrade("failures.record", e,
-                        "工具失败未写入失败模式库，同类问题下次仍可能重犯", critical=False)
-        except Exception:
-            pass
+        import degrade as _dg
+        # degrade 自身保证不抛出（内部吞异常并计数），无需再包一层 try
+        _dg.degrade("failures.record", e,
+                    "工具失败未写入失败模式库，同类问题下次仍可能重犯", critical=False)
 
 
 def _auto_resolve_failure(name):

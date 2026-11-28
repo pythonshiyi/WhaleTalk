@@ -374,6 +374,10 @@ DEFAULT_CONFIG = {
     "max_tokens": 16384,
     "seed": "",
     "tools_enabled": True,
+    # 工具能力按「目录」注入：只给组名+成员数+少量代表，模型用 activate_tools 点菜。
+    # 关掉关键词预激活（默认）：预激活会按关键词提前塞整组 schema，导致每轮 tools
+    # 数组都在变 → 前缀缓存必然失效（命中价与未命中价差约 50 倍）。
+    "tool_preactivate": False,
     "enabled_tools": list(BUILTIN_TOOL_NAMES),
     "system_prompt": DEFAULT_SYSTEM_PROMPT,
     "max_context_chars": 500000,

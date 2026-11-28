@@ -4525,7 +4525,36 @@ _TOOL_INDEX_KEY = None
 _TOOL_INDEX_COMPACT_CACHE = None
 # 紧凑地图每组列出几个「代表作」。4 个足以让模型判断「这组是不是我要的」，
 # 又不至于退化成完整枚举；组内其余成员靠 activate_tools(组名) 一次激活即可见。
-_COMPACT_HEAD_PER_GROUP = 4
+_COMPACT_HEAD_PER_GROUP = 3
+# 能力地图硬预算（字符）。超了自动降级每组代表数直到达标。
+_TOOL_MAP_MAX_CHARS = 1000
+# 「工具能力」相关常驻文本的总预算：能力地图 + activate_tools 自身的 schema。
+# 这两块是每一轮都要付的成本，因此共用同一个上限（默认 1000 字符）。
+TOOL_MAP_TOTAL_BUDGET = 1000
+
+
+def _tool_map_budget():
+    """留给能力地图的字符数 = 总预算 - activate_tools schema 占用。"""
+    try:
+        act = len(json.dumps(ACTIVATE_TOOL, ensure_ascii=False))
+    except Exception:
+        act = 0
+    return max(280, TOOL_MAP_TOTAL_BUDGET - act)
+
+
+def _tool_preactivate_enabled():
+    """是否启用关键词预激活（默认关）。
+
+    开启 = 命中关键词就提前加载整组 schema：省一次点菜往返，但每轮 tools 数组
+    都会变化 → **前缀缓存必然失效**，且首轮可能平白多出数千字符（实测
+    「csv 转 excel」预激活 5 个工具 = 3,628 字符）。
+    默认关：只给目录，模型自己 activate_tools 点菜（工具数组稳定 → 缓存可命中）。
+    """
+    try:
+        import config_utils
+        return bool(config_utils.load_config().get("tool_preactivate", False))
+    except Exception:
+        return False
 
 # 能力地图分类（精确感知：类别 + 完整工具名 + 核心动作）。全部内置工具全覆盖。
 
@@ -4552,13 +4581,12 @@ def _finalize_activate_tool():
     首轮工具调用后被移除 → 模型失去线索，把「定义未加载」当成「我没有这项能力」，
     出现「我没有写文件工具，改不了 identity.json」这类错误自述。
     """
+    # 描述刻意压短（每条字符都常驻每一次请求）：
+    # 组名清单已由能力地图提供，此处不再重复——重复一次就是 200+ 字符的常驻成本。
     ACTIVATE_TOOL["function"]["description"] = (
-        "加载你拥有但尚未加载的能力定义。你共有 %d 项内置能力（另可装载运行时能力包），"
-        "当前工具列表只是已加载的部分，未列出的能力同样归你所有。"
-        "传工具名激活单个工具，或传组名一次激活整组（组名可带或不带 emoji），"
-        "也可传中文描述（如『读文件』『生成图片』）按语义找——不知道名字时不要瞎猜名字，用描述。"
-        "组名：%s。不要因为列表里看不到就声称自己没有某项能力或做不到（例如修改文件），先激活再执行。"
-        % (len(TOOLS), _GROUP_NAMES_TEXT)
+        "加载尚未加载的能力定义。你共有 %d 项能力，未列出的同样归你所有，不要声称没有。"
+        "传工具名或组名（可带/不带 emoji），也可传中文描述（如『读文件』）按语义找。"
+        % len(TOOLS)
     )
 
 
@@ -4830,7 +4858,7 @@ def _preactivate_from_messages(messages, activated, window=_PREACTIVATE_WINDOW):
 # 核心动作短语（能力感知关键：一行说清「能做什么」）
 
 
-def build_tool_index(tools=None, compact=True):
+def build_tool_index(tools=None, compact=True, max_chars=None):
     """生成能力地图：分类 + 工具名 + 核心动作短语（AI 准确感知全部能力）。
 
     **分层设计（v3.16.17 优化）**：完整枚举 169 个工具名 + 短语约 3063 token，
@@ -4870,25 +4898,28 @@ def build_tool_index(tools=None, compact=True):
         return phrase
 
     if compact:
-        # 组级发现：每组给出组名 + 成员数 + 代表作（最常用的几个）+ 一个「还有 N 项」
-        lines = [
-            "你拥有 %d 项能力，按 %d 个组归类。需要时调用 activate_tools([\"组名或工具名\",...])"
-            "一次激活（传组名即整组激活），激活后定义立即可用；未激活也归你所有，不要声称没有某项能力。\n"
-            % (len(by_name), sum(1 for _c, m in TOOL_GROUPS if m))
-        ]
-        for cat, members in TOOL_GROUPS:
-            present = [n for n in members if n in by_name]
-            if not present:
-                continue
-            # 每组内按「动作短语长度」排序没有语义价值；按 TOOL_GROUPS 原序取前若干个，
-            # 这些通常是该组最基础/最高频的工具（组定义里本就按常用度排）。
-            head = present[:_COMPACT_HEAD_PER_GROUP]
-            rows = [f"{n}({_phrase(n)})" if _phrase(n) else n for n in head]
-            more = len(present) - len(head)
-            tail = f"，另有 {more} 项同类能力（激活本组即全部可用）" if more > 0 else ""
-            lines.append(f"{cat}（{len(present)}）：" + "、".join(rows) + tail)
-        lines.append("提示：需要完整清单时用 list_my_capabilities；不确定组名就直接传工具名。")
-        text = "\n".join(lines)
+        # 组级发现（目录式）：组名 + 成员数 + 少量代表工具名，**不写动作短语**。
+        # 目标：能力地图 ≤ _TOOL_MAP_MAX_CHARS 字符（硬预算，见下方逐级降级）。
+        # 发现路径不变：组名 → activate_tools([组名]) 整组激活；或 list_my_capabilities 查清单。
+        header = (
+            "你拥有 %d 项能力，分 %d 组（此处只列目录）。未列出的同样归你所有："
+            "用 activate_tools([\"组名\"]) 整组激活，或 list_my_capabilities 查清单；"
+            "不要因为没列出就声称做不到。" % (len(by_name), sum(1 for _c, m in TOOL_GROUPS if m))
+        )
+        text = header
+        limit = int(max_chars or _TOOL_MAP_MAX_CHARS)
+        for head_n in (_COMPACT_HEAD_PER_GROUP, 2, 1, 0):
+            lines = [header]
+            for cat, members in TOOL_GROUPS:
+                present = [n for n in members if n in by_name]
+                if not present:
+                    continue
+                head = present[:head_n]
+                body = " ".join(head)
+                lines.append(f"{cat}({len(present)})：{body}" if body else f"{cat}({len(present)})")
+            text = chr(10).join(lines)
+            if len(text) <= limit:
+                break
         _TOOL_INDEX_COMPACT_CACHE = text
         _TOOL_INDEX_KEY = key
         return text
@@ -5393,7 +5424,8 @@ class DeepSeekClient:
         if smart_avail:
             # chat 层关键词预激活兜底：所有调用方（main/api_server/子代理等）受益，
             # 命中常见意图直接免点菜可用（仅提前加载定义，不改变权限）
-            _preactivate_from_messages(work, activated)
+            if _tool_preactivate_enabled():
+                _preactivate_from_messages(work, activated)
         smart_round = smart_avail  # 索引阶段：点菜工具 + 预激活工具并注入
         index_msg = None
         hint_msg = None  # 精简能力提示：完整地图降级后的常驻替代（防「能力错觉」）
@@ -5403,14 +5435,9 @@ class DeepSeekClient:
             index_msg = {
                 "role": "system",
                 "content": (
-                    f"你是一个拥有 {len(all_tools)} 项专业能力的桌面 AI 智能体，能力地图如下（你确实拥有这些能力，"
-                    "不要拒绝用户请求）。工具列表只显示已加载的定义，未列出的能力同样归你所有；"
-                    "能力定义未加载时，先调用 activate_tools 激活再使用，"
-                    "不要声称自己没有某项能力或做不到。\n\n"
-                    "视觉自检准则：执行截图/浏览器/RPA 操作、或生成图片/图表后，"
-                    "用 screen_see / image_understand 查看结果并自查是否达到目标；未达标则继续修正"
-                    "（点击/输入/重新生成），完成后才向用户汇报。\n\n"
-                    + build_tool_index(all_tools)
+                    # 前言压到最短：能力地图自己已含「未列出也归你所有」的说明。
+                    # 视觉自检准则属于行为要求，已并入任务纪律（tail），不在此重复占常驻成本。
+                    + build_tool_index(all_tools, max_chars=_tool_map_budget())
                 ),
             }
         if pure_chat:

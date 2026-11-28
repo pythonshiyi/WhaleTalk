@@ -67,7 +67,6 @@ def test_exact_match():
     cases = {
         "/v1/chat": "_p_v1_chat",
         "/v1/chat/stream": "_p_v1_chat_stream",
-        "/v1/brain/memory": "_p_v1_brain_memory",
         "/v1/config": "_p_v1_config",
         "/v1/config/reset": "_p_v1_config_reset",  # P1-5：带副作用 reset 仅 POST（GET 分支已移除）
         "/v1/upload": "_p_v1_upload",
@@ -200,11 +199,11 @@ def test_get_pre_matcher():
 
 def test_get_qpath_matcher():
     """qpath 型：去查询串后精确匹配（带不带 ?query 都命中同一端点）。"""
-    for p in ("/v1/files", "/v1/files?dir=/tmp",
-              "/v1/brain/memories", "/v1/brain/memories?query=hi&limit=3",
-              "/v1/brain/unified-memories", "/v1/brain/unified-memories?query=项目&sources=brain"):
-        got = api_server._match_get_route(p)
-        assert got in ("_g_v1_files", "_g_v1_brain_memories", "_g_v1_brain_unified_memories"), p
+    # 大脑/记忆端点已随能力裁剪移除，qpath 用例改用仍存在的知识检索端点。
+    for p, expect in (("/v1/files", "_g_v1_files"), ("/v1/files?dir=/tmp", "_g_v1_files"),
+                      ("/v1/failures", "_g_v1_failures"), ("/v1/failures?unresolved=1", "_g_v1_failures"),
+                      ("/v1/sessions", "_g_v1_sessions"), ("/v1/sessions?limit=5", "_g_v1_sessions")):
+        assert api_server._match_get_route(p) == expect, p
 
 
 def test_get_no_match_returns_none():
