@@ -51,10 +51,10 @@ def _clean():
 def test_injection_order_follows_priority():
     out = cp.assemble(_ctx())
     names = [i["name"] for i in out["receipt"]["injected"]]
-    assert names == ["base.task_quality_guide", "context.workspace"]
+    assert names == ["base.task_quality_guide", "context.clock", "context.workspace"]
     # 文本拼接顺序与 priority 一致
     text = out["text"]
-    assert text.index("[任务纪律]") < text.index("[工作区目录]")
+    assert text.index("[任务纪律]") < text.index("[当前日期]") < text.index("[工作区目录]")
 
 
 def test_removed_providers_are_gone():

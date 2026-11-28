@@ -99,3 +99,47 @@ def test_dialog_prompt_has_honesty_clause():
 def test_guides_stay_within_budget():
     assert len(_guide("你好")) < 900
     assert len(_guide("重构这个模块并批量渲染视频")) < 1450
+
+
+# ── 6. 两种模式的初始提示词 ────────────────────────────────
+
+def test_dialog_prompt_forbids_fake_execution():
+    """对话模式没有工具：它必须明确「不许假装查/跑/发」。"""
+    d = cd.DIALOG_SYSTEM_PROMPT
+    assert "没有可调用的工具" in d
+    assert "不要声称" in d
+    assert "任务模式" in d          # 给了正确的出口，而不是死路
+
+
+def test_dialog_prompt_controls_length():
+    """对话模式最容易长篇大论，需要篇幅约束。"""
+    assert "篇幅" in cd.DIALOG_SYSTEM_PROMPT or "一句话" in cd.DIALOG_SYSTEM_PROMPT
+
+
+def test_both_prompts_inject_current_date():
+    """两种模式都必须知道今天几号（纯对话无 get_date，任务模式常懒得调）。"""
+    import context_providers as cp
+    import re
+
+    for pure in (False, True):
+        out = cp.assemble(cp.Context(
+            messages=[{"role": "user", "content": "今天几号"}],
+            cfg={"active_dir": "."}, pure_chat=pure, quiet_mode=False,
+            deps={"task_quality_guide": "X", "task_guide_builder": lambda m, t: "Y",
+                  "tools_on": True, "default_prompt": "S", "dialog_prompt": "D",
+                  "data_dir": ".", "active_dir": ".", "persona_prompt": "",
+                  "persona_memory_load": lambda *a, **k: None,
+                  "trust_notice": lambda: "", "degrade_notice": lambda: "",
+                  "egress_notice": lambda: "", "failures_text": lambda: "",
+                  "patterns_load": lambda: []}))
+        text = out["text"] or ""
+        assert re.search(r"\d{4}-\d{2}-\d{2}", text), f"pure={pure} 未注入日期"
+
+
+def test_clock_provider_has_no_file_dependency():
+    """日期源不得依赖 data_dir 之类注入（否则纯对话下会被跳过）。"""
+    import context_providers as cp
+
+    prov = next(p for p in cp.providers() if p.name == "context.clock")
+    assert not prov.deps
+    assert prov.priority < 40          # 紧跟基础提示词之后

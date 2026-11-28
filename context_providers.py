@@ -173,6 +173,27 @@ def _provide_workspace(ctx):
     )
 
 
+def _provide_clock(ctx):
+    """当天日期：两种模式都注入，因为「今天几号」靠猜几乎必错。
+
+    纯对话模式没有 get_date 工具（工具被整体关闭），不注入就只能编；
+    任务模式虽有 get_date，但模型常直接猜而不调工具——一次注入省一次工具往返。
+    日期当天内恒定，放在尾部注入，不影响前缀缓存。
+    """
+    import datetime
+    now = datetime.datetime.now()
+    week = "一二三四五六日"[now.weekday()]
+    return "[当前日期] %s 周%s。涉及时间/时效的问题以此为准，不要凭训练数据推断今天。" % (
+        now.strftime("%Y-%m-%d"), week)
+
+
+register(Provider(
+    name="context.clock", priority=5, provide=_provide_clock,
+    enabled=_always, budget=80, critical=False, deps=(),
+    skip_reason="",
+))
+
+
 register(Provider(
     name="context.workspace", priority=40, provide=_provide_workspace,
     enabled=_not_pure, budget=800, critical=False,
