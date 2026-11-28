@@ -2453,9 +2453,9 @@ def current_hint(plan: Optional[TaskPlan]) -> str:
     return (
         f"[长任务进度 {plan.done_count()}/{len(plan.steps)}] "
         f"当前必须执行第 {id_text} 步：{step.get('title')}。{extra}{rt_text}"
-        f"完成后立刻调用 task_step_done(plan_id=\"{plan.plan_id}\", "
-        f"step={ids[0]}, evidence=\"可核验证据\")。"
-        f"还剩 {len(plan.pending_steps())} 步；未全部验收前不要结束回复。"
+        f"完成后调用 task_step_done(plan_id=\"{plan.plan_id}\", "
+        f"step={ids[0]}, evidence=\"可核验证据\")，一步证据一次即可。"
+        f"还剩 {len(plan.pending_steps())} 步；按上述顺序推进，无需对已验收步骤重复取证或复核。"
     )
 
 

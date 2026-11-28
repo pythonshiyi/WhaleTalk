@@ -394,7 +394,7 @@ def screen_capture(path="", area=""):
         img.save(out, "PNG")
         size = os.path.getsize(out)
         permissions.audit("screen_capture", out, f"{size} 字节")
-        return f"已截屏保存至 {out}（{size / 1024:.0f} KB），可用 ocr_image / image_understand 分析"
+        return f"已截屏保存至 {out}（{size / 1024:.0f} KB）；需取文字时再用 ocr_image / image_understand"
     except Exception as e:
         return f"错误：截屏失败: {e}"
 

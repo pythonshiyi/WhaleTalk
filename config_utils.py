@@ -34,6 +34,24 @@ logger = logging.getLogger("whaletalk.config_utils")
 
 DEFAULT_CONFIG_PATH = None
 
+# 旧版内置默认系统提示词的指纹句（含「运行在 Windows 本地」的平台误导 + 旧的验证/收尾纪律）。
+# 历史原因：config.json 被 gitignore，代码里的默认提示词多次优化后，老用户本地仍存着这份旧文案，
+# 且它在装配时优先于 DEFAULT_SYSTEM_PROMPT（context_providers._base_prompt），导致所有优化对老用户无效。
+# 这里只在「确认为该旧文案、且用户没有改过」时一次性升级；含任何自定义内容的提示词一律不碰。
+_LEGACY_PROMPT_MARKERS = ("运行在 Windows 本地", "运行在Windows本地", "验证未通过不宣称完成")
+_NEW_PROMPT_MARKER = "平台未知时先用 environment_info 确认"
+
+
+def _upgrade_legacy_system_prompt(value: str) -> str:
+    """把旧版内置默认提示词升级到当前默认；自定义提示词原样返回。"""
+    if not value:
+        return DEFAULT_SYSTEM_PROMPT
+    has_legacy = any(m in value for m in _LEGACY_PROMPT_MARKERS)
+    if has_legacy and _NEW_PROMPT_MARKER not in value:
+        logger.info("检测到旧版内置默认系统提示词，已自动升级到当前默认（未改动自定义提示词）")
+        return DEFAULT_SYSTEM_PROMPT
+    return value
+
 # ── 配置进程内缓存 ──────────────────────────────────────
 # 键 = 配置文件绝对路径；值 = (stat 签名, 规范化+解密后的 dict)。
 # 每次 load 仅 stat（廉价）：签名命中则返回深拷贝，跳过读盘 + DPAPI 解密 + 规范化。
@@ -184,7 +202,7 @@ def normalize_config(cfg):
                 cfg["enabled_tools"].append(n)
     else:
         cfg["enabled_tools"] = list(BUILTIN_TOOL_NAMES)
-    cfg["system_prompt"] = str(cfg.get("system_prompt", DEFAULT_SYSTEM_PROMPT))
+    cfg["system_prompt"] = _upgrade_legacy_system_prompt(str(cfg.get("system_prompt", DEFAULT_SYSTEM_PROMPT)))
     # call_api 内网白名单：用户显式放行的本地/内网服务主机（精确匹配，建议 IP）
     try:
         raw_allow = cfg.get("call_api_allowed_hosts") or []

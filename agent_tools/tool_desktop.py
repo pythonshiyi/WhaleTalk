@@ -477,7 +477,7 @@ def screen_find_click(target, area="", button="left", dry_run=False, verify=True
         time.sleep(0.6)
         check = _capture_screen_png(area)
         if check:
-            note = f"\n点击后自查截图已保存：{check}（可用 screen_see 进一步确认效果）"
+            note = f"\n点击后截图已保存：{check}（仅在点击结果存疑时再看）"
     return f"{preview}，已{btn}键点击完成。{note}".replace("\n\n", "\n")
 
 
@@ -486,13 +486,13 @@ def screen_find_click(target, area="", button="left", dry_run=False, verify=True
             "type": "function",
             "function": {
                 "name": "vision_loop",
-                "description": "视觉自动操作闭环：截屏→视觉模型判断当前状态→决定并执行下一步动作（点击/输入/滚动）→再截屏验证→直到目标达成。适合『看着屏幕』自主完成的多步操作（填表、点按钮、验证界面变化、操作旧桌面软件）。goal 用自然语言描述目标",
+                "description": "看着屏幕自主完成多步操作（填表、点按钮、操作旧桌面软件）：截屏→判断状态→执行一步→再截屏，按目标推进，最多 max_iters 轮即停并如实报告是否达成（不会无限循环）。goal 用自然语言描述目标",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "goal": {"type": "string", "description": "要达到的目标（自然语言，如「登录并进入主页」「把表单填完并提交」）"},
                         "steps": {"type": "string", "description": "可选：操作步骤提示或背景，帮助模型判断（如「先点登录，再输账号密码」）"},
-                        "max_iters": {"type": "integer", "description": "可选：最多闭环轮数（1-12，默认 5）"},
+                        "max_iters": {"type": "integer", "description": "可选：最多操作轮数（1-12，默认 3；到限即停，如实报告，不重复验证）"},
                         "area": {"type": "string", "description": "可选：限定区域 left,top,right,bottom（默认全屏）"},
                     },
                     "required": ["goal"],
@@ -500,14 +500,14 @@ def screen_find_click(target, area="", button="left", dry_run=False, verify=True
             },
         },
     groups=['🎨 媒体与图像'],
-    phrases='视觉操作闭环（看屏幕→动作→再验证，自主达成目标）',
+    phrases='视觉操作（看屏幕→动作，有轮数上限）',
     preactivate=(('图片', '图像', '截图', '看图', '图表', '视觉执行', '视觉闭环', '屏幕操作'),),
 )
-def vision_loop(goal, steps="", max_iters=5, area=""):
-    """视觉自动操作闭环：截屏 → 视觉模型判断当前状态 → 决定下一步动作 → 执行 → 再截屏验证，直到目标达成。
+def vision_loop(goal, steps="", max_iters=3, area=""):
+    """看着屏幕自主完成多步操作：截屏 → 判断状态 → 执行一步 → 再截屏，最多 max_iters 轮即停。
 
-    适合"看着屏幕自主完成"的多步操作（填表、点按钮、验证界面变化等）。
-    由视觉模型输出 JSON 动作序列：{"action": done|click|type|scroll|describe, ...}。
+    适合"看着屏幕操作"的多步任务（填表、点按钮、操作旧桌面软件）。
+    到限或达成即如实报告，不反复验证。由视觉模型输出 JSON 动作序列：{"action": done|click|type|scroll|describe, ...}。
     """
     g = str(goal or "").strip()
     if not g:
@@ -582,7 +582,7 @@ def vision_loop(goal, steps="", max_iters=5, area=""):
 
     if achieved:
         return "视觉闭环完成（已达成目标）：\n" + "\n".join(log[-12:])
-    return "未能达成视觉闭环目标（已停止，未确认达成，请检查或重试）：\n" + "\n".join(log[-12:])
+    return "视觉操作未在轮数上限内达成（已停止，如实报告当前状态，不要把未达成说成完成）：\n" + "\n".join(log[-12:])
 
 
 @tool(

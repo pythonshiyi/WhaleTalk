@@ -467,7 +467,7 @@ def _mv_report(kind, ev, checks, extra=None):
         lines.append(f"  {'✅' if ok else '❌'} {label}" + (f"（{detail}）" if detail else ""))
         allok = allok and bool(ok)
     lines.append("判定：" + ("PASS —— 可交付。" if allok else
-                             "FAIL —— 不得宣称完成；请修复后重跑，勿以容器规格冒充内容正确。"))
+                             "FAIL —— 如实报告未通过项，不要说成完成；确需修正时按失败项改一次即可，勿以容器规格冒充内容正确。"))
     if extra:
         lines += extra
     lines.append("（自检证据：以上为实测核验项，PASS = 产物真实存在且与音频对齐。）")

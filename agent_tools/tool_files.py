@@ -1506,7 +1506,7 @@ def find_images(dir, keyword="", ext=None, limit=30, recurse=True,
         return f"未在 {p} 找到匹配图片（keyword={keyword or '任意'}）"
     note = "（递归）" if recurse else ""
     head = f"在 {p}{note} 找到 {len(out)} 张候选：\n" + "\n".join(out)
-    head += "\n提示：用 image_understand 逐张查看候选确认内容贴合主题后再选用（文件名常是 hash，别只看名字判断）。"
+    head += "\n提示：文件名常是 hash，别只看名字判断；只有名字无法判断时才抽查内容，无需逐张查看。"
     return head
 
 

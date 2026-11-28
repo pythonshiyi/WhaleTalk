@@ -135,7 +135,7 @@ def _call(client, system, user, max_tokens=6000):
         "type": "function",
         "function": {
             "name": "image_codegen",
-            "description": "代码生图：用自包含 HTML/CSS/SVG/Canvas（可内联 JS 程序化绘制）确定性生成结构化图像（插画/图标/信息图/像素风/UI线框/示意图/海报/标志），自动渲染成 PNG 并让多模态模型自评、按意见改源码迭代（≤N 轮，低分会换方案重写），同时产出 PNG 与可再编辑源码；写实照片/复杂质感请改用 image_generate",
+            "description": "代码生图：用自包含 HTML/CSS/SVG/Canvas（可内联 JS 程序化绘制）确定性生成结构化图像（插画/图标/信息图/像素风/UI线框/示意图/海报/标志），渲染成 PNG 并附一次客观自评（可选：按自评修正一轮），同时产出 PNG 与可再编辑源码；写实照片/复杂质感请改用 image_generate",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -144,7 +144,7 @@ def _call(client, system, user, max_tokens=6000):
                     "width": {"type": "integer", "description": "可选：画布宽 px（默认 1024，128-2048）"},
                     "height": {"type": "integer", "description": "可选：画布高 px（默认 1024，128-2048）"},
                     "output": {"type": "string", "description": "可选：输出 PNG 绝对路径（须在允许目录内；默认工作区 codegen/）"},
-                    "max_rounds": {"type": "integer", "description": "可选：生成-自评-修正最大轮数 1-4（默认 2；1=只生成不自评，省成本）"},
+                    "max_rounds": {"type": "integer", "description": "可选：生成与修正的最大轮数 1-4（默认 1=只生成不自评、一轮即交付；确有客观问题时才调高，最多再修正一轮即可）"},
                     "refine_source": {"type": "string", "description": "可选：已有 .html 源码路径，在其基础上迭代（不从头生成）"},
                     "background": {"type": "string", "description": "可选：背景要求（如「深色渐变」「透明」「纯白」）"},
                 },
@@ -157,8 +157,8 @@ def _call(client, system, user, max_tokens=6000):
     preactivate=(('代码生图', '画个插画', '生成插画', '画个图标', '做个信息图', '画个示意图', '像素画', '画个海报'),),
 )
 def image_codegen(brief="", kind="illustration", width=1024, height=1024,
-                  output="", max_rounds=2, refine_source="", background=""):
-    """代码优先 + 视觉自评闭环的结构化图像生成。返回产物路径 / 自评 / 错误。"""
+                  output="", max_rounds=1, refine_source="", background=""):
+    """代码优先的结构化图像生成，默认一轮即交付；可选一次客观自评修正。返回产物路径 / 自评 / 错误。"""
     brief = str(brief or "").strip()
     if not brief:
         return "错误：brief 必填（要画什么）"
@@ -629,7 +629,7 @@ def image_inpaint(image="", prompt="", region="", mask="", output="", feather=12
     permissions.audit("image_inpaint", out, prompt[:80])
     return (
         f"已局部重绘（{'图生图' if mode == 'edits' else '补丁合成兜底'}）：{out}\n"
-        f"掩膜：{mask_path}\n（如需先看效果再决定，可再用 image_understand 复核）"
+        f"掩膜：{mask_path}（重绘已完成；如需核对仅在结果异常时再看）"
     )
 
 

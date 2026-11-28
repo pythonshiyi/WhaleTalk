@@ -6279,7 +6279,8 @@ class DeepSeekClient:
                     if name in _EXTERNAL_SOURCE_TOOLS:
                         text = _wrap_external(text, name)
                     # 视觉自审（config vision_self_review 开启且为视觉模型）：工具产出图片时，
-                    # 自动调用视觉模型审图，把审阅意见附在结果里，模型据此迭代（B 自我审图闭环）。
+                    # 只做一次性客观核验（空白/损坏/尺寸异常），结论附在结果里即止。
+                    # 不再要求审美评分或修改建议——那会诱导模型反复审图改图，与任务纪律第 9 条冲突。
                     if (
                         VISION_SELF_REVIEW
                         and name in _IMAGE_PRODUCING_TOOLS
@@ -6291,14 +6292,14 @@ class DeepSeekClient:
                                 review = image_understand(
                                     img_path,
                                     question=(
-                                        "（自动审图）请审阅这张图片：评估清晰度、构图、文字是否完整准确、"
-                                        "是否完全满足创作/数据要求；若发现问题，给出具体、可执行的修改建议。"
+                                        "只做客观核验：这张图片是否空白、损坏、尺寸明显异常或文字被截断？"
+                                        "正常就回「正常」；只有客观异常才说明具体问题。不要做审美评分，不要给修改建议。"
                                     ),
                                 )
                                 if review and not review.startswith("错误"):
-                                    text = text + "\n\n【AI 自审】\n" + review
+                                    text = text + "\n\n【图片客观核验】\n" + review
                             except Exception:
-                                logger.exception("视觉自审失败: %s", img_path)
+                                logger.exception("视觉核验失败: %s", img_path)
                     # 循环「提醒」（不拦截）：本轮检测到重复调用时，把一句轻量提示附在
                     # 结果尾部，让模型自行判断是否空转（判断权归模型，系统不裁决）。
                     if loop_notice and isinstance(text, str):
