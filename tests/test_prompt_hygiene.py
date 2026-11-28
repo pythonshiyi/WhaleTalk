@@ -104,16 +104,18 @@ def test_guides_stay_within_budget():
 # ── 6. 两种模式的初始提示词 ────────────────────────────────
 
 def test_dialog_prompt_forbids_fake_execution():
-    """对话模式没有工具：它必须明确「不许假装查/跑/发」。"""
+    """对话模式没有工具：必须明确「不许假装查/跑/发」，并给出正确出口。"""
     d = cd.DIALOG_SYSTEM_PROMPT
-    assert "没有可调用的工具" in d
-    assert "不要声称" in d
-    assert "任务模式" in d          # 给了正确的出口，而不是死路
+    assert "无可调用工具" in d
+    assert "不要假装" in d
+    assert "任务模式" in d          # 出口，而不是死路
 
 
 def test_dialog_prompt_controls_length():
-    """对话模式最容易长篇大论，需要篇幅约束。"""
-    assert "篇幅" in cd.DIALOG_SYSTEM_PROMPT or "一句话" in cd.DIALOG_SYSTEM_PROMPT
+    """长度要跟信息量走，但不能一律短（复杂问题要完整推理）。"""
+    d = cd.DIALOG_SYSTEM_PROMPT
+    assert "长度跟信息量走" in d
+    assert "简单问题" in d and "复杂问题" in d
 
 
 def test_both_prompts_inject_current_date():
@@ -143,3 +145,41 @@ def test_clock_provider_has_no_file_dependency():
     prov = next(p for p in cp.providers() if p.name == "context.clock")
     assert not prov.deps
     assert prov.priority < 40          # 紧跟基础提示词之后
+
+
+# ── 7. 对话模式：能力优先于人设 ────────────────────────────
+
+def test_dialog_prompt_declares_capability():
+    """历史缺陷：对话模式提示词只讲「博学/文采/伙伴」，一个能力词都没有，
+    模型就按人设演，而不是按能力答——表现为「切到对话就变傻」。"""
+    d = cd.DIALOG_SYSTEM_PROMPT
+    assert "推理" in d
+    assert "原生多模态" in d or "看图片" in d
+    assert "写代码" in d or "代码" in d
+    assert "关掉了工具调用" in d and "脑子" in d   # 明确「关的是工具，不是智力」
+
+
+def test_dialog_prompt_has_quality_priority():
+    """质量要有优先级，否则「文采」会盖过「准确」。"""
+    d = cd.DIALOG_SYSTEM_PROMPT
+    assert "按优先级" in d
+    assert d.index("准确") < d.index("文采"), "准确必须排在文采之前"
+
+
+def test_dialog_prompt_allows_disagreement():
+    """旧版「不居高临下」会压制纠错；新版必须明确允许直接指出用户前提错误。"""
+    d = cd.DIALOG_SYSTEM_PROMPT
+    assert "直接指出" in d
+    assert "附和" in d
+
+
+def test_dialog_prompt_no_longer_literary_first():
+    """「富有文采」不再作为首要人设（它会诱导修饰性输出）。"""
+    d = cd.DIALOG_SYSTEM_PROMPT
+    assert "富有文采" not in d
+    assert d.startswith("你是一位专业可靠的对话伙伴")
+
+
+def test_dialog_prompt_length_is_bounded():
+    """对话模式没有工具与尾部注入，system 可以稍长，但不应失衡。"""
+    assert 300 <= len(cd.DIALOG_SYSTEM_PROMPT) <= 600
