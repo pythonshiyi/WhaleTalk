@@ -134,6 +134,16 @@ def normalize_config(cfg):
     cfg["check_update"] = as_bool(cfg.get("check_update", False))
     cfg["welcomed"] = as_bool(cfg.get("welcomed", False))
     cfg["browser_headless"] = as_bool(cfg.get("browser_headless", True), True)
+    # 采样参数：规范键是 custom_temperature / custom_top_p。
+    # 历史坑：设置页写的是 temperature / top_p（预置方案也写这两个），而这里是
+    # custom_*，于是滑块与「创作」预置的 1.3 温度一直空转。这里做一次性兼容迁移：
+    # 若只有旧键就迁到新键，旧键保留（旧前端仍能读，不会显示成默认值）。
+    for legacy, canon in (("temperature", "custom_temperature"),
+                          ("top_p", "custom_top_p")):
+        if cfg.get(canon) is None and cfg.get(legacy) is not None:
+            cfg[canon] = cfg.get(legacy)
+        if cfg.get(legacy) is None and cfg.get(canon) is not None:
+            cfg[legacy] = cfg.get(canon)
     try:
         cfg["custom_temperature"] = max(0.0, min(2.0, float(cfg.get("custom_temperature", 1.0))))
     except (TypeError, ValueError):
@@ -142,6 +152,8 @@ def normalize_config(cfg):
         cfg["custom_top_p"] = max(0.0, min(1.0, float(cfg.get("custom_top_p", 1.0))))
     except (TypeError, ValueError):
         cfg["custom_top_p"] = 1.0
+    cfg["temperature"] = cfg["custom_temperature"]
+    cfg["top_p"] = cfg["custom_top_p"]
     # 单条消息工具轮数上限：0 = 不限（默认不限）；不设人为上界
     try:
         cfg["max_tool_rounds"] = max(0, int(cfg.get("max_tool_rounds", 0)))

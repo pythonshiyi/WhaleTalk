@@ -32,10 +32,10 @@ function useBlockFilter(keys) {
 // 统一模型（v3.10.0）：DeepSeek 已把快速/专家/识图模式合并为统一的智能模式，
 // V4.1 Flash 原生多模态——预设之间只差「思考档 / 输出上限 / 温度」，不再切换模型。
 const PRESETS = [
-  { id: "balanced", name: "🎯 均衡", desc: "高思考，全能平衡，日常推荐（原生视觉内含）", cfg: { model: "deepseek-flash", thinking: "high", max_tokens: 16384, temperature: 1.0, top_p: 1.0, json_output: false } },
-  { id: "save", name: "💰 省钱", desc: "低思考，token 最省（新价已下调 + KV 缓存更省）", cfg: { model: "deepseek-flash", thinking: "low", max_tokens: 8192, temperature: 1.0, top_p: 1.0 } },
+  { id: "balanced", name: "🎯 均衡", desc: "高思考，全能平衡，日常推荐（原生视觉内含）", cfg: { model: "deepseek-flash", thinking: "high", max_tokens: 16384, custom_temperature: 1.0, custom_top_p: 1.0, json_output: false } },
+  { id: "save", name: "💰 省钱", desc: "低思考，token 最省（新价已下调 + KV 缓存更省）", cfg: { model: "deepseek-flash", thinking: "low", max_tokens: 8192, custom_temperature: 1.0, custom_top_p: 1.0 } },
   { id: "power", name: "🚀 性能", desc: "最大思考，最强推理输出", cfg: { model: "deepseek-flash", thinking: "max", max_tokens: 32768 } },
-  { id: "creative", name: "✍️ 创作", desc: "无思考 + 高温度，写作与创意", cfg: { model: "deepseek-flash", thinking: "none", max_tokens: 16384, temperature: 1.3, top_p: 0.95 } },
+  { id: "creative", name: "✍️ 创作", desc: "无思考 + 高温度，写作与创意", cfg: { model: "deepseek-flash", thinking: "none", max_tokens: 16384, custom_temperature: 1.3, custom_top_p: 0.95 } },
 ];
 
 // ── 供应商预设（模型无关：一键切 OpenAI 兼容网关 / 本地 Ollama）──────
@@ -1411,10 +1411,10 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
                   <NumInput min={1024} max={393216} step={1024} value={cfg.max_tokens} onChange={(v) => saveField({ max_tokens: v })} />
                 </Row>
                 <Row label="温度" desc="0-2，仅无思考档生效">
-                  <NumInput min={0} max={2} step={0.1} value={cfg.temperature ?? 1.0} onChange={(v) => saveField({ temperature: v })} />
+                  <NumInput min={0} max={2} step={0.1} value={cfg.custom_temperature ?? cfg.temperature ?? 1.0} onChange={(v) => saveField({ custom_temperature: v })} />
                 </Row>
                 <Row label="Top-P" desc="0-1 核采样">
-                  <NumInput min={0} max={1} step={0.05} value={cfg.top_p ?? 1.0} onChange={(v) => saveField({ top_p: v })} />
+                  <NumInput min={0} max={1} step={0.05} value={cfg.custom_top_p ?? cfg.top_p ?? 1.0} onChange={(v) => saveField({ custom_top_p: v })} />
                 </Row>
                 <Row label="Seed" desc="固定随机种子，0=随机">
                   <NumInput min={0} value={cfg.seed ?? 0} onChange={(v) => saveField({ seed: v })} />

@@ -3150,7 +3150,6 @@ def _init_dc_paths():
         dc.IMAGE_GEN_MODEL = str(cfg.get("image_model") or "gpt-image-1").strip()
         dc.VISION_SELF_REVIEW = bool(cfg.get("vision_self_review"))
         dc.BROWSER_HEADLESS = bool(cfg.get("browser_headless"))
-        dc.MEMORY_ENABLED = bool(cfg.get("memory_enabled", True))
         dc.AGENT_MAIL_ENABLED = bool(cfg.get("agent_mail_enabled", False))
         dc.AGENT_MAIL_CLI = str(cfg.get("agent_mail_cli") or "agently-cli").strip() or "agently-cli"
         dc.CHART_THEME = str(cfg.get("theme") or "dark")
@@ -4873,8 +4872,8 @@ def _companion_reply(text, session_id="", persona_id="", images=None):
     kwargs = {
         "thinking": str(cfg.get("thinking") or "high"),
         "max_tokens": min(int(cfg.get("max_tokens") or 16384), 2048),
-        "temperature": float(cfg.get("custom_temperature") or 1.0),
-        "top_p": float(cfg.get("custom_top_p") or 1.0),
+        "temperature": float(cfg["custom_temperature"]) if cfg.get("custom_temperature") is not None else 1.0,
+        "top_p": float(cfg["custom_top_p"]) if cfg.get("custom_top_p") is not None else 1.0,
         "seed": int(cfg.get("seed") or 0) or None,
         "pure_chat": True,
         "tools_enabled": False,
@@ -8547,8 +8546,8 @@ class _Handler(BaseHTTPRequestHandler):
             "has_fallback_key": bool(str(cfg.get("fallback_api_key") or "").strip()),
             "fallback_key_hint": (lambda k: (f"{k[:3]}***{k[-4:]}" if len(k) >= 8 else ("***" if k else "")))(str(cfg.get("fallback_api_key") or "")),
             "system_prompt": str(cfg.get("system_prompt") or ""),
-            "temperature": float(cfg.get("custom_temperature") or 1.0),
-            "top_p": float(cfg.get("custom_top_p") or 1.0),
+            "temperature": float(cfg["custom_temperature"]) if cfg.get("custom_temperature") is not None else 1.0,
+            "top_p": float(cfg["custom_top_p"]) if cfg.get("custom_top_p") is not None else 1.0,
             "seed": int(cfg.get("seed") or 0),
             "json_output": bool(cfg.get("json_output")),
             "beta_api": bool(cfg.get("beta_api")),
@@ -10338,8 +10337,8 @@ class _Handler(BaseHTTPRequestHandler):
             "tool_choice": None if (pure or not tools) else (cfg.get("tool_choice") or "auto"),
             "continue_prefix": bool(body.get("continue_prefix")),
             # 采样参数：显式透传用户配置（无思考档时生效）；seed 恒传（0=随机）
-            "temperature": float(cfg.get("custom_temperature") or 1.0),
-            "top_p": float(cfg.get("custom_top_p") or 1.0),
+            "temperature": float(cfg["custom_temperature"]) if cfg.get("custom_temperature") is not None else 1.0,
+            "top_p": float(cfg["custom_top_p"]) if cfg.get("custom_top_p") is not None else 1.0,
             "seed": int(cfg.get("seed") or 0) or None,
             # 输出与工具模式：无条件透传（client.chat 内部判断生效场景）
             "json_output": bool(cfg.get("json_output")),

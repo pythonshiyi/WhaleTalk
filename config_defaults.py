@@ -413,6 +413,10 @@ DEFAULT_CONFIG = {
     "live_max_lines_per_minute": 6,     # 台词限速（含回复与自主开麦）
     "pure_chat": False,
     "web_search": False,  # 对话模式联网开关：开启后纯对话注入 search_web 等联网工具（仅搜索，克制注入）
+    # 原生联网（服务端检索）：auto=仅官方端点启用 / on=强制（网关确认支持时）/ off=禁用。
+    # 2026-11-18 起官方对「模型触发的服务端检索」免工具费（只算 Token），故优先原生；
+    # 第三方兼容网关多半不认 {"type": "deepseek_web_search"}，auto 时自动退回抓取工具。
+    "native_search": "auto",
     "quiet_mode": False,  # 纯净对话总开关：开启后停止全部个性上下文注入（长期记忆/核心自我/大脑）与对话回写，AI 只带基础系统提示
     # v2 能力层配置
     "inbound_port": 0,        # Webhook 接收端端口（0=关闭）

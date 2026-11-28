@@ -1286,7 +1286,6 @@ def _strip_html_tags(html_text):
 
 # ===== 长期记忆（与 main 的 memory.json 兼容：{"enabled", "facts":[{key,value}], "notes":[{text,tags,ts}]}）=====
 MEMORY_FILE = None  # 由 main 初始化时注入（DATA_DIR/memory.json）
-MEMORY_ENABLED = True  # 长期记忆总开关（api_server 启动时按 config.memory_enabled 注入；False 时停止写入）
 BUILD_SITUATION = None  # 由 api_server 注入的态势快照函数（get_status 工具调用，人+AI 同源）
 SESSIONS_DIR = None  # 由 api_server 注入（会话库目录，recall_session 回溯历史用）
 WATCH_STATE_PATH = None  # 由 api_server 注入（watch_files/track_web 状态持久化）
@@ -4489,6 +4488,31 @@ WEB_SEARCH_HINT = (
     "搜索可能失败或返回无关结果，此时如实说明，不要编造搜索不到的内容。"
 )
 
+# ── DeepSeek 原生联网（服务端检索）────────────────────────────────────────
+# 2026-11-18 12:00 起，模型触发的服务端检索/抓取不再单独计费（只算 Token）。
+# 声明方式不是 function 工具，而是 tools 里的 {"type": "deepseek_web_search"}。
+# 优点相对于我们自己的 search_web：服务端执行、结果带引用、不占工具 schema、
+# 也不需要在提示词里教它"先搜再答"（那套 225 字符的说明可以退休）。
+NATIVE_WEB_TOOLS = (
+    {"type": "deepseek_web_search", "name": "deepseek_web_search"},
+)
+NATIVE_WEB_HINT = (
+    "【联网已开启】检索由服务端执行：需要实时信息时直接检索，结果自带引用；"
+    "不需要时不要为每个问题都检索。"
+)
+# 回退时用来替换原生提示（原生工具被端点拒绝后改走抓取工具）
+_NATIVE_HINT_PREFIX = "【联网已开启】检索由服务端执行"
+
+
+def native_search_mode():
+    """native_search 配置：auto（默认，仅官方端点）/ on（强制）/ off（禁用）。"""
+    try:
+        import config_utils
+        mode = str(config_utils.load_config().get("native_search") or "auto").strip().lower()
+    except Exception:
+        return "auto"
+    return mode if mode in ("auto", "on", "off") else "auto"
+
 # ===== 智能工具调取（smart_tools）：索引 + 按需激活 =====
 # 完全智能模式不再一次性注入全部工具 schema（≈15k token），
 # 改为：常驻注入精简「工具索引」+ activate_tools 点菜工具；
@@ -5229,6 +5253,25 @@ def _safe_cb(cb, *args, default=None):
         return default
 
 
+def _use_native_search(client, web_search):
+    """是否用服务端原生检索。
+
+    只在「这一轮确实要联网」且端点支持时启用：
+      - native_search=on  → 强制（用户确认网关支持）
+      - native_search=auto→ 仅官方端点（api.deepseek.com）
+      - native_search=off → 从不
+    第三方兼容网关多半不认 {"type": "deepseek_web_search"}，故 auto 不赌。
+    """
+    if not web_search:
+        return False
+    mode = native_search_mode()
+    if mode == "off":
+        return False
+    if mode == "on":
+        return True
+    return bool(getattr(client, "is_official", False))
+
+
 class DeepSeekClient:
     def __init__(self, api_key, base_url=DEFAULT_BASE_URL, model=DEFAULT_MODEL, timeout=0.0,
                  gateway_session=None):
@@ -5320,6 +5363,11 @@ class DeepSeekClient:
         # strict 工具 schema（strict:true）是 DeepSeek 官方 Beta 特性；第三方
         # OpenAI 兼容网关多数不接受，非官方端点一律关闭，避免 400。
         if strict_tools and not self.is_official:
+            # 设置里开了 strict、但当前是第三方网关：该能力依赖官方 response_format
+            # 严格模式，静默失效会让人以为"开了更准"。留痕且每次会话只提醒一次。
+            if not getattr(self, "_strict_warned", False):
+                self._strict_warned = True
+                logger.warning("strict_tools 仅官方端点生效，当前网关已忽略该设置")
             strict_tools = False
 
         prepared = PromptBuilder(
@@ -5445,10 +5493,14 @@ class DeepSeekClient:
             # web_search 开启时仅注入 search_web 这一个联网工具 + 使用提示——
             # 对话仍保持纯粹（无其他 100+ 工具），但涉及实时信息时可搜索最新数据，大幅减弱幻觉。
             if web_search:
-                _web_tools = [t for t in all_tools if t["function"]["name"] in WEB_SEARCH_TOOLS]
-                if _web_tools:
-                    kwargs["tools"] = _strictify_tools(_web_tools) if strict_tools else _web_tools
-                    work = work + [{"role": "system", "content": WEB_SEARCH_HINT}]
+                if _use_native_search(self, web_search):
+                    kwargs["tools"] = list(NATIVE_WEB_TOOLS)
+                    work = work + [{"role": "system", "content": NATIVE_WEB_HINT}]
+                else:
+                    _web_tools = [t for t in all_tools if t["function"]["name"] in WEB_SEARCH_TOOLS]
+                    if _web_tools:
+                        kwargs["tools"] = _strictify_tools(_web_tools) if strict_tools else _web_tools
+                        work = work + [{"role": "system", "content": WEB_SEARCH_HINT}]
         elif tools_enabled:
             tools = all_tools
             if enabled_tools is not None:
@@ -5459,7 +5511,12 @@ class DeepSeekClient:
                 ]
                 smart_avail = False  # 显式子集时不启用点菜
             if tools:
-                kwargs["tools"] = _strictify_tools(tools) if strict_tools else tools
+                _tool_list = _strictify_tools(tools) if strict_tools else tools
+                if _use_native_search(self, web_search):
+                    # 任务模式也能用服务端检索：function 工具照旧，另加原生检索工具
+                    _tool_list = list(_tool_list) + list(NATIVE_WEB_TOOLS)
+                    work = work + [{"role": "system", "content": NATIVE_WEB_HINT}]
+                kwargs["tools"] = _tool_list
         elif any(t["function"]["name"] in SELF_EVOLUTION_TOOLS for t in all_tools):
             # 工具总开关关闭时，自我进化工具仍可用（自我审查是安全只读+分支提案）
             kwargs["tools"] = [
@@ -6200,7 +6257,29 @@ class DeepSeekClient:
                 logger.warning("网络错误，第 %s 次重试", i)
             except APIError as e:
                 status = getattr(e, "status_code", None)
-                if status == 400 and kwargs.get("extra_body"):
+                _tools = kwargs.get("tools") or []
+                _has_native = any(not t.get("function") for t in _tools if isinstance(t, dict))
+                if status == 400 and _has_native:
+                    # 端点不认服务端检索工具（第三方网关常见）：剥掉原生工具，
+                    # 换成我们自己的抓取工具，并把提示词同步换掉，随后重试。
+                    logger.warning("端点不支持原生联网工具（%s），回退到抓取工具", e)
+                    kwargs["tools"] = [t for t in _tools if t.get("function")] or [
+                        t for t in TOOLS if t["function"]["name"] in WEB_SEARCH_TOOLS
+                    ]
+                    kwargs["messages"] = [
+                        {"role": "system", "content": WEB_SEARCH_HINT}
+                        if (isinstance(m, dict) and str(m.get("content") or "").startswith(_NATIVE_HINT_PREFIX))
+                        else m
+                        for m in kwargs.get("messages") or []
+                    ]
+                    last_error = e
+                elif status == 400 and kwargs.get("response_format"):
+                    # 网关不认 response_format：去掉后重试（JSON 提示仍在 system 消息里，
+                    # 只是失去服务端强制，属于降级而非失败）。
+                    logger.warning("端点拒绝 response_format（%s），已去掉该字段重试", e)
+                    kwargs = {k: v for k, v in kwargs.items() if k != "response_format"}
+                    last_error = e
+                elif status == 400 and kwargs.get("extra_body"):
                     # 端点不认 thinking 等 extra_body 字段：去掉后重试一次（降级不硬失败）。
                     logger.warning("端点拒绝 extra_body（%s），已去掉该字段重试", e)
                     kwargs = {k: v for k, v in kwargs.items() if k != "extra_body"}
