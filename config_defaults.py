@@ -416,7 +416,10 @@ DEFAULT_CONFIG = {
     # 原生联网（服务端检索）：auto=仅官方端点启用 / on=强制（网关确认支持时）/ off=禁用。
     # 2026-11-18 起官方对「模型触发的服务端检索」免工具费（只算 Token），故优先原生；
     # 第三方兼容网关多半不认 {"type": "deepseek_web_search"}，auto 时自动退回抓取工具。
-    "native_search": "auto",
+    "native_search": "auto",  # 兼容旧键：off→crawler / on→hybrid
+    # 联网策略：auto=官方混合、网关爬虫 / hybrid=原生+爬虫 / native=只原生 / crawler=只爬虫。
+    # 混合的理由：原生方便、带引用，但检索源由服务端定；爬虫粗暴、能拿更广更新的原文。
+    "search_mode": "auto",
     "quiet_mode": False,  # 纯净对话总开关：开启后停止全部个性上下文注入（长期记忆/核心自我/大脑）与对话回写，AI 只带基础系统提示
     # v2 能力层配置
     "inbound_port": 0,        # Webhook 接收端端口（0=关闭）

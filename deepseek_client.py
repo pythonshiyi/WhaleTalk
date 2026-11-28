@@ -4504,6 +4504,48 @@ NATIVE_WEB_HINT = (
 _NATIVE_HINT_PREFIX = "【联网已开启】检索由服务端执行"
 
 
+HYBRID_SEARCH_HINT = (
+    "【联网已开启·原生＋爬虫】常规事实、要引用时用原生检索（结果自带来源）。"
+    "需要更多来源、更新内容、原文细节，或原生结果过薄时，用 search_web 自己抓"
+    "（可换引擎、翻页、限定站点）。两者冲突时以原始页面为准，引用给链接。"
+)
+
+
+def search_mode():
+    """联网策略：auto / hybrid / native / crawler（默认 auto）。
+
+    auto = 官方端点用 hybrid（原生＋爬虫互补），第三方网关退回 crawler。
+    为什么默认混合：原生方便、结果带引用，但检索源由服务端决定；
+    爬虫更粗暴、能拿到更广更新的原文。两者互有长短，同时给模型才谈得上取舍。
+    兼容旧键 native_search：off→crawler，on→hybrid。
+    """
+    try:
+        import config_utils
+        cfg = config_utils.load_config()
+        mode = str(cfg.get("search_mode") or "").strip().lower()
+        if not mode:
+            legacy = str(cfg.get("native_search") or "auto").strip().lower()
+            mode = {"off": "crawler", "on": "hybrid"}.get(legacy, "auto")
+    except Exception:
+        return "auto"
+    return mode if mode in ("auto", "hybrid", "native", "crawler") else "auto"
+
+
+def _search_plan(client, web_search):
+    """返回 off / native / crawler / hybrid（一次请求内固定，供工具装配与提示词共用）。"""
+    if not web_search:
+        return "off"
+    mode = search_mode()
+    official = bool(getattr(client, "is_official", False))
+    if getattr(client, "_native_disabled", False):
+        # 本会话已被端点拒绝过一次原生工具：不再每轮重试 400
+        return "crawler"
+    if mode == "auto":
+        # auto 才按端点猜；显式 native/hybrid 尊重用户选择（400 时由回退兜底）
+        return "hybrid" if official else "crawler"
+    return mode
+
+
 def native_search_mode():
     """native_search 配置：auto（默认，仅官方端点）/ on（强制）/ off（禁用）。"""
     try:
@@ -5254,6 +5296,11 @@ def _safe_cb(cb, *args, default=None):
 
 
 def _use_native_search(client, web_search):
+    """兼容封装：是否启用原生检索（native 或 hybrid）。"""
+    return _search_plan(client, web_search) in ("native", "hybrid")
+
+
+def _use_native_search_legacy(client, web_search):
     """是否用服务端原生检索。
 
     只在「这一轮确实要联网」且端点支持时启用：
@@ -5468,6 +5515,15 @@ class DeepSeekClient:
         else:
             smart_avail = True
         smart_avail = bool(smart_tools and tools_enabled and smart_avail)
+        # 联网策略：一次请求内固定，工具装配与提示词共用同一判定
+        _plan = _search_plan(self, web_search)
+        _extra_native = list(NATIVE_WEB_TOOLS) if _plan in ("native", "hybrid") else []
+        _extra_crawl_allowed = _plan in ("crawler", "hybrid")
+        _search_hint = (
+            NATIVE_WEB_HINT if _plan == "native"
+            else HYBRID_SEARCH_HINT if _plan == "hybrid"
+            else WEB_SEARCH_HINT
+        )
         activated = set(preset_tools or ())  # 预激活（关键词预筛）+ AI 点菜
         if smart_avail:
             # chat 层关键词预激活兜底：所有调用方（main/api_server/子代理等）受益，
@@ -5492,15 +5548,14 @@ class DeepSeekClient:
             # 纯对话模式：默认完全不传 tools schema（避免工具提示词污染对话能力）。
             # web_search 开启时仅注入 search_web 这一个联网工具 + 使用提示——
             # 对话仍保持纯粹（无其他 100+ 工具），但涉及实时信息时可搜索最新数据，大幅减弱幻觉。
-            if web_search:
-                if _use_native_search(self, web_search):
-                    kwargs["tools"] = list(NATIVE_WEB_TOOLS)
-                    work = work + [{"role": "system", "content": NATIVE_WEB_HINT}]
-                else:
-                    _web_tools = [t for t in all_tools if t["function"]["name"] in WEB_SEARCH_TOOLS]
-                    if _web_tools:
-                        kwargs["tools"] = _strictify_tools(_web_tools) if strict_tools else _web_tools
-                        work = work + [{"role": "system", "content": WEB_SEARCH_HINT}]
+            if web_search and _plan != "off":
+                _tools = list(_extra_native)
+                if _extra_crawl_allowed:
+                    _crawl = [_t for _t in all_tools if _t["function"]["name"] in WEB_SEARCH_TOOLS]
+                    _tools += _strictify_tools(_crawl) if strict_tools else list(_crawl)
+                if _tools:
+                    kwargs["tools"] = _tools
+                    work = work + [{"role": "system", "content": _search_hint}]
         elif tools_enabled:
             tools = all_tools
             if enabled_tools is not None:
@@ -5511,12 +5566,18 @@ class DeepSeekClient:
                 ]
                 smart_avail = False  # 显式子集时不启用点菜
             if tools:
-                _tool_list = _strictify_tools(tools) if strict_tools else tools
-                if _use_native_search(self, web_search):
-                    # 任务模式也能用服务端检索：function 工具照旧，另加原生检索工具
-                    _tool_list = list(_tool_list) + list(NATIVE_WEB_TOOLS)
-                    work = work + [{"role": "system", "content": NATIVE_WEB_HINT}]
+                _tool_list = _strictify_tools(tools) if strict_tools else list(tools)
+                _names = {t["function"]["name"] for t in _tool_list if t.get("function")}
+                if _extra_crawl_allowed:
+                    _tool_list += [
+                        t for t in all_tools
+                        if t["function"]["name"] in WEB_SEARCH_TOOLS
+                        and t["function"]["name"] not in _names
+                    ]
+                _tool_list += list(_extra_native)
                 kwargs["tools"] = _tool_list
+                if _plan != "off":
+                    work = work + [{"role": "system", "content": _search_hint}]
         elif any(t["function"]["name"] in SELF_EVOLUTION_TOOLS for t in all_tools):
             # 工具总开关关闭时，自我进化工具仍可用（自我审查是安全只读+分支提案）
             kwargs["tools"] = [
@@ -5572,10 +5633,27 @@ class DeepSeekClient:
                         # （此前此处会移除点菜工具，模型再用不到的能力只能谎报「我没有」）
                         sel = [t for t in all_tools if t["function"]["name"] in activated]
                         kw_tools = [ACTIVATE_TOOL] + (normalize_tools_list(sel) if sel else [])
+                    # 联网工具必须「开箱可用」：混合/爬虫模式下不能要求模型先
+                    # activate_tools 才能搜——那是把「我需要查」和「我得先点菜」
+                    # 绑在一起，实测会退化成"我不查了，直接答"。
+                    _names = {t["function"]["name"] for t in kw_tools if t.get("function")}
+                    if _extra_crawl_allowed:
+                        kw_tools = kw_tools + [
+                            t for t in all_tools
+                            if t["function"]["name"] in WEB_SEARCH_TOOLS
+                            and t["function"]["name"] not in _names
+                        ]
+                    if _extra_native:
+                        kw_tools = kw_tools + list(_extra_native)
                     if kw_tools:
                         kwargs["tools"] = _strictify_tools(kw_tools) if strict_tools else kw_tools
                     else:
                         kwargs.pop("tools", None)
+                    if _plan != "off" and not any(
+                        str((m or {}).get("content") or "").startswith("【联网已开启")
+                        for m in work if isinstance(m, dict)
+                    ):
+                        work = work + [{"role": "system", "content": _search_hint}]
                     # 首轮（尚未产生工具调用）注入完整能力地图；之后降级为精简能力提示，
                     # 而不是彻底移除——彻底移除会让模型丢失「我拥有全部能力」的自我认知。
                     if not _index_shown and index_msg is not None:
@@ -6263,12 +6341,14 @@ class DeepSeekClient:
                     # 端点不认服务端检索工具（第三方网关常见）：剥掉原生工具，
                     # 换成我们自己的抓取工具，并把提示词同步换掉，随后重试。
                     logger.warning("端点不支持原生联网工具（%s），回退到抓取工具", e)
+                    # 记住这次失败：本会话后续轮次不再尝试原生，避免每轮都吃一次 400
+                    setattr(self, "_native_disabled", True)
                     kwargs["tools"] = [t for t in _tools if t.get("function")] or [
                         t for t in TOOLS if t["function"]["name"] in WEB_SEARCH_TOOLS
                     ]
                     kwargs["messages"] = [
                         {"role": "system", "content": WEB_SEARCH_HINT}
-                        if (isinstance(m, dict) and str(m.get("content") or "").startswith(_NATIVE_HINT_PREFIX))
+                        if (isinstance(m, dict) and str(m.get("content") or "").startswith("【联网已开启"))
                         else m
                         for m in kwargs.get("messages") or []
                     ]

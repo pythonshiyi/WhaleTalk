@@ -31,33 +31,59 @@ def test_hint_much_shorter_than_scraping_hint():
     assert len(dc.NATIVE_WEB_HINT) < len(dc.WEB_SEARCH_HINT) / 3
 
 
-def test_official_endpoint_uses_native_by_default(monkeypatch):
-    monkeypatch.setattr(dc, "native_search_mode", lambda: "auto")
-    assert dc._use_native_search(_Client(True), True) is True
-    assert dc._use_native_search(_Client(False), True) is False
+def test_auto_mode_splits_by_endpoint(monkeypatch):
+    """auto：官方走混合（原生＋爬虫），第三方网关只走爬虫（不赌兼容性）。"""
+    monkeypatch.setattr(dc, "search_mode", lambda: "auto")
+    assert dc._search_plan(_Client(True), True) == "hybrid"
+    assert dc._search_plan(_Client(False), True) == "crawler"
 
 
-def test_forced_modes(monkeypatch):
-    monkeypatch.setattr(dc, "native_search_mode", lambda: "on")
-    assert dc._use_native_search(_Client(False), True) is True
-    monkeypatch.setattr(dc, "native_search_mode", lambda: "off")
-    assert dc._use_native_search(_Client(True), True) is False
+def test_explicit_modes_are_respected(monkeypatch):
+    """显式选 native/hybrid 时尊重用户（网关兼容性由 400 回退兜底）。"""
+    for mode, expect in (("native", "native"), ("hybrid", "hybrid"), ("crawler", "crawler")):
+        monkeypatch.setattr(dc, "search_mode", lambda m=mode: m)
+        assert dc._search_plan(_Client(False), True) == expect
 
 
-def test_no_search_requested_means_no_native(monkeypatch):
-    monkeypatch.setattr(dc, "native_search_mode", lambda: "on")
-    assert dc._use_native_search(_Client(True), False) is False
+def test_session_falls_back_after_native_rejected(monkeypatch):
+    """端点拒绝过一次原生工具后，本会话不再重试（否则每轮吃一次 400）。"""
+    class Rejected(_Client):
+        _native_disabled = True
+
+    monkeypatch.setattr(dc, "search_mode", lambda: "hybrid")
+    assert dc._search_plan(Rejected(True), True) == "crawler"
+
+
+def test_no_search_requested_means_off(monkeypatch):
+    monkeypatch.setattr(dc, "search_mode", lambda: "hybrid")
+    assert dc._search_plan(_Client(True), False) == "off"
+
+
+def test_hybrid_hint_covers_both_paths():
+    """混合提示必须同时提到原生与爬虫，并说明何时换路、冲突以原文为准。"""
+    h = dc.HYBRID_SEARCH_HINT
+    assert "原生" in h and "search_web" in h
+    assert "更多来源" in h or "更新" in h
+    assert "原文" in h
+
+
+def test_crawler_tools_do_not_require_activation():
+    """联网工具必须开箱可用：混合/爬虫模式下不能要求先 activate_tools。"""
+    src = open("deepseek_client.py", encoding="utf-8").read()
+    assert src.count("_extra_crawl_allowed") >= 2
+    assert "联网工具必须「开箱可用」" in src
 
 
 def test_config_default_is_auto():
-    """默认 auto：只在官方端点启用，避免第三方网关首请求即 400。"""
-    assert cd.DEFAULT_CONFIG.get("native_search") == "auto"
+    """默认 auto：官方混合、网关爬虫；避免第三方网关首请求即 400。"""
+    assert cd.DEFAULT_CONFIG.get("search_mode") == "auto"
 
 
 def test_both_paths_are_wired():
-    """源码接线：纯对话与任务分支都要引用原生判定（防止只改一半）。"""
+    """源码接线：纯对话与任务分支都要用同一个策略判定（防止只改一半）。"""
     src = open("deepseek_client.py", encoding="utf-8").read()
-    assert src.count("_use_native_search(self, web_search)") >= 2
+    assert src.count("_plan = _search_plan(self, web_search)") == 1
+    assert src.count("_extra_native") >= 2      # 至少两处装配点
     assert "NATIVE_WEB_HINT" in src and "NATIVE_WEB_TOOLS" in src
 
 
