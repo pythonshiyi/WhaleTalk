@@ -103,12 +103,15 @@ def test_guides_stay_within_budget():
 
 # ── 6. 两种模式的初始提示词 ────────────────────────────────
 
-def test_dialog_prompt_forbids_fake_execution():
-    """对话模式没有工具：必须明确「不许假装查/跑/发」，并给出正确出口。"""
+def test_dialog_prompt_gives_execution_exit():
+    """缺少执行能力时必须给出真实出口（联网 / 任务模式），而不是让模型自己编。
+
+    注：不再要求「不要假装…」这类负面句式——点名某个行为等于把它放进候选集，
+    用户已明确删掉这类句子。这里只锁「有没有出口」。
+    """
     d = cd.DIALOG_SYSTEM_PROMPT
-    assert "无可调用工具" in d
-    assert "不要假装" in d
-    assert "任务模式" in d          # 出口，而不是死路
+    assert "任务模式" in d
+    assert "联网" in d             # 对话模式可开联网，是真实可用的出口
 
 
 def test_dialog_prompt_controls_length():
@@ -156,7 +159,6 @@ def test_dialog_prompt_declares_capability():
     assert "推理" in d
     assert "原生多模态" in d or "看图片" in d
     assert "写代码" in d or "代码" in d
-    assert "关掉了工具调用" in d and "脑子" in d   # 明确「关的是工具，不是智力」
 
 
 def test_dialog_prompt_has_quality_priority():
