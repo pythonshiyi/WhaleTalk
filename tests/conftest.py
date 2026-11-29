@@ -10,6 +10,11 @@ import tempfile
 
 import pytest
 
+# test_web_search.py 是脚本式自检（模块级执行 + sys.exit，文件头写明用 `python tests/test_web_search.py` 运行），
+# 不是 pytest 用例。被 pytest 收集时它的 sys.exit(1) 会抛 SystemExit 中断整个收集阶段。
+# 这里显式排除；需要验证联网注入时按文件头注释手动运行该脚本。
+collect_ignore = ["test_web_search.py"]
+
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
