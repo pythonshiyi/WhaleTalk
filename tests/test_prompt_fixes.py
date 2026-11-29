@@ -54,15 +54,6 @@ def test_wechat_run_once_passes_config_path(monkeypatch):
     assert seen.get("overrides") == {"chars": 1800, "audience": "geek"}
 
 
-def test_skill_factory_masks_secrets():
-    import skill_factory as sf
-    src = 'call_api(url="https://x", headers={"Authorization": "Bearer sk-abc1234567890XYZ"})'
-    out = sf.mask_paths(src)
-    assert "sk-abc1234567890XYZ" not in out
-    out2 = sf.mask_paths("api_key=abcdef123456")
-    assert "abcdef123456" not in out2
-
-
 def test_topic_related_is_one_based():
     import wechat_writer.topic as topic
 

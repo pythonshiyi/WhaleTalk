@@ -146,8 +146,7 @@ def test_both_prompts_inject_current_date():
                   "data_dir": ".", "active_dir": ".", "persona_prompt": "",
                   "persona_memory_load": lambda *a, **k: None,
                   "trust_notice": lambda: "", "degrade_notice": lambda: "",
-                  "egress_notice": lambda: "", "failures_text": lambda: "",
-                  "patterns_load": lambda: []}))
+                  "egress_notice": lambda: ""}))
         text = out["text"] or ""
         assert re.search(r"\d{4}-\d{2}-\d{2}", text), f"pure={pure} 未注入日期"
 

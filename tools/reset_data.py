@@ -56,7 +56,6 @@ LEGACY = [
 ]
 BUSINESS = [
     "sessions_index.json", "history", "sessions", "memory.json", "self_profile.json",
-    "patterns.json", "failures.json", "failures_archive.json", "tasklog.json",
     "stats.json", "approvals.json", "checkpoints", "workflows.json", "prompts.json",
     "recent_outputs.json", "uploads", "workspace", "exports", "draft.json",
     "watch_state.json", "flybot.db", "egress.jsonl", "degradations.json",

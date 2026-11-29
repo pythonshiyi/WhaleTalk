@@ -1232,7 +1232,7 @@ function toolIconName(tool) {
   if (/^(image_|ocr_|screen_|vision_|chart_|media_|qrcode|mv_|sprite|make_gif|tts_|speech_)/.test(t)) return "image";
   if (/^(read_excel|write_excel|database_|pdf_|docx_|pptx_|html_to_|create_doc|read_csv|write_csv)/.test(t)) return "table";
   if (/^(schedule_|run_workflow|task_checkpoint|watch_files|recall_)/.test(t)) return "calendar";
-  if (/^(get_date|get_weather|notify_|git|usage_report|list_my_capabilities|capability_heatmap|self_report|create_evolution|self_evolve|hardware_accel|app_manage)/.test(t)) return "settings";
+  if (/^(get_date|get_weather|notify_|git|usage_report|list_my_capabilities|create_evolution|self_evolve|hardware_accel|app_manage)/.test(t)) return "settings";
   if (/^(run_|exec|code_|dev_|test_|verify_|project_|find_symbol|write_code|pip_|subagent)/.test(t)) return "code";
   if (/^(read_|write_|edit_|file_|list_|find_|asset_|clipboard|delete_|archive_|snapshot|batch_|start_process|stop_process|list_processes|environment)/.test(t)) return "folder";
   return "command";
@@ -1454,13 +1454,11 @@ function ActivityTab({ activity, products, onGoFiles, onInject, active, sessionI
   // 运行事件合流：降级 / 出网 / 信任 / 未消解失败模式（P1）
   const [evCtx, setEvCtx] = React.useState(null);
   const [evSt, setEvSt] = React.useState(null);
-  const [evFail, setEvFail] = React.useState(null);
   const [evOpen, setEvOpen] = React.useState(false);
   const [dlvItems, setDlvItems] = React.useState(null);
   usePoll(() => {
     api.getContext().then((d) => d && setEvCtx(d)).catch(() => {});
     api.getStatus().then((d) => d && setEvSt(d)).catch(() => {});
-    api.getFailures().then((d) => d && setEvFail(d)).catch(() => {});
     api.getDeliverables(sessionId).then((d) => d && setDlvItems(d.items || [])).catch(() => {});
   }, 10000, { enabled: active });
 
@@ -1476,11 +1474,10 @@ function ActivityTab({ activity, products, onGoFiles, onInject, active, sessionI
   const egressSum = (evSt && evSt.egress) || (evCtx && evCtx.egress && evCtx.egress.summary) || null;
   const egressRecent = (evCtx && evCtx.egress && evCtx.egress.recent) || [];
   const trust = evSt && evSt.trust;
-  const unresolvedFailures = ((evFail && evFail.failures) || []).filter((f) => !f.resolved);
   const critDeg = degradations.filter((d) => d.critical).length;
   const trustPending = (trust && trust.state === "unconfirmed") ? (trust.pending || (trust.files || []).length) : 0;
   const egressCount = egressSum ? (egressSum.count || 0) : 0;
-  const hasEvents = degradations.length > 0 || egressCount > 0 || trustPending > 0 || unresolvedFailures.length > 0;
+  const hasEvents = degradations.length > 0 || egressCount > 0 || trustPending > 0;
 
   const turns = (activity && activity.turns) || [];
   const streaming = !!(activity && activity.streaming);
@@ -1538,7 +1535,6 @@ function ActivityTab({ activity, products, onGoFiles, onInject, active, sessionI
               {degradations.length > 0 && <em className={critDeg ? "is-warn" : ""}>降级 {degradations.length}{critDeg ? `·关键${critDeg}` : ""}</em>}
               {egressCount > 0 && <em>出网 {egressCount}</em>}
               {trustPending > 0 && <em className="is-warn">信任 {trustPending}</em>}
-              {unresolvedFailures.length > 0 && <em className="is-warn">失败 {unresolvedFailures.length}</em>}
             </span>
           </button>
           {evOpen && (
@@ -1569,17 +1565,6 @@ function ActivityTab({ activity, products, onGoFiles, onInject, active, sessionI
                 <div className="act-ev-group">
                   <div className="act-ev-title"><Icon name="shield" size={12} /> 自我完整性</div>
                   <div className="act-ev-row"><span className="act-ev-v">{(trust.files || []).join("、") || `${trustPending} 处改动待确认`}</span></div>
-                </div>
-              )}
-              {unresolvedFailures.length > 0 && (
-                <div className="act-ev-group">
-                  <div className="act-ev-title"><Icon name="warning" size={12} /> 未消解失败模式</div>
-                  {unresolvedFailures.slice(0, 10).map((f) => (
-                    <div className="act-ev-row" key={f.fingerprint || f.tool}>
-                      <span className="act-ev-k">{f.tool} ×{f.hits || 1}</span>
-                      <span className="act-ev-v" title={f.error}>{String(f.error || "").slice(0, 80)}</span>
-                    </div>
-                  ))}
                 </div>
               )}
             </div>

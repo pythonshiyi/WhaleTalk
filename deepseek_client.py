@@ -2919,11 +2919,7 @@ KNOWLEDGE_INDEX_FILE = None  # DATA_DIR/knowledge_index.json
 WORKFLOWS_FILE = None        # DATA_DIR/workflows.json
 CHECKPOINT_FILE = None       # DATA_DIR/task_checkpoint.json
 STATS_FILE = None            # DATA_DIR/stats.json
-PATTERNS_FILE = None         # DATA_DIR/patterns.json（成功模式配方，run_workflow 的 recipe 步骤用）
-PROMPTS_FILE = None          # DATA_DIR/prompts.json（指令库；技能结晶草稿也写这里，self_report/heatmap 用）
-TASKLOG_FILE = None          # <active_dir>/.whaletalk/tasklog.json（任务链记录，随工作目录切换而更新）
-FAILURES_FILE = None         # DATA_DIR/failures.json（失败模式库，failure_memory 工具用）
-FAILURES_ARCHIVE_FILE = None  # DATA_DIR/failures_archive.json（失败模式溢出归档）
+PROMPTS_FILE = None          # DATA_DIR/prompts.json（指令库）
 HINT_HITS_FILE = None        # DATA_DIR/preactivate_hits.json（预激活关键词命中计数，数据驱动维护 _HINT_ORDER）
 IMAGE_GEN_BASE = None        # 图片生成端点（默认 = base_url）
 IMAGE_GEN_KEY = None         # 图片生成 API Key（默认 = api_key）
@@ -3437,38 +3433,12 @@ def task_checkpoint_clear():
 _WORKFLOW_RUNNING = False  # 流程防重：同一时刻只允许一个流程运行
 
 
-def _recipe_chain(name):
-    """按配方名读取成功模式工具链（patterns.json 的 name 字段）。"""
-    if not PATTERNS_FILE or not os.path.exists(PATTERNS_FILE):
-        return []
-    try:
-        with open(PATTERNS_FILE, encoding="utf-8") as f:
-            pats = json.load(f)
-        for p in pats if isinstance(pats, list) else []:
-            if isinstance(p, dict) and str(p.get("name") or "") == str(name or "").strip():
-                return [str(c) for c in (p.get("chain") or []) if str(c).strip()]
-    except Exception:
-        logging.exception("读取配方失败")
-    return []
 
 
 def _workflow_step_text(st, name=""):
-    """把单个流程步骤解析为待发送指令。
-
-    dict 步骤支持：
-    - text：指令原文（必填或与 recipe 二选一）
-    - recipe：配方名（patterns.json）——发送时注入已验证的工具链，text 作为任务目标
-    """
+    """把单个流程步骤解析为待发送指令。dict 步骤只取 text。"""
     if isinstance(st, dict):
-        text = str(st.get("text") or "").strip()
-        recipe = str(st.get("recipe") or "").strip()
-        if recipe:
-            chain = _recipe_chain(recipe)
-            if chain:
-                prefix = "请按以下已验证成功的工具链顺序执行任务：\n" + " → ".join(chain)
-                return f"{prefix}\n\n任务目标：{text}" if text else prefix
-            return f"[配方「{recipe}」不存在或为空，请直接完成以下任务]\n{text}" if text else ""
-        return text
+        return str(st.get("text") or "").strip()
     return str(st or "").strip()
 
 
@@ -4352,7 +4322,7 @@ from agent_tools import *  # noqa: F401,F403
 
 _TOOL_ORDER = [
     'get_date', 'ask_user', 'request_permission',
-    'failure_memory', 'get_weather', 'run_python', 'read_file', 'fetch_url', 'fetch_blocked', 'search_web', 'search_github',
+    'get_weather', 'run_python', 'read_file', 'fetch_url', 'fetch_blocked', 'search_web', 'search_github',
     'search_realtime', 'call_api', 'get_status', 'git', 'project_map', 'find_symbol', 'run_lint', 'verify_project',
     'project_scaffold', 'dev_plan', 'database_query', 'send_email', 'pip_install', 'write_file', 'edit_file', 'list_dir', 'find_images', 'asset_import', 'asset_list', 'asset_organize',
     'watch_files', 'track_web', 'recall_session', 'run_command', 'search_local', 'code_lookup', 'create_doc', 'write_code_project',
@@ -4368,7 +4338,7 @@ _TOOL_ORDER = [
     'knowledge_search', 'database_execute', 'read_email', 'email_summary', 'agent_mail', 'task_checkpoint_save', 'task_checkpoint_load', 'task_step_done', 'run_workflow',
     'image_generate', 'usage_report', 'pdf_extract', 'pdf_create', 'pdf_visual_check', 'docx_read', 'docx_edit', 'pptx_read', 'pptx_create', 'rss_fetch', 'qrcode',
     'secret_store', 'kv_store', 'media_ffmpeg', 'mv_compose', 'mv_produce', 'webdav', 'run_wechat_writer', 'daily_brief', 'create_capability', 'html_render', 'html_to_ppt', 'html_to_pdf', 'ppt_layout_check',
-    'list_my_capabilities', 'capability_heatmap', 'self_report',
+    'list_my_capabilities',
     'chart_render', 'pdf_toolkit', 'design_kit', 'image_codegen',
     'image_inpaint', 'control_map', 'sprite_sheet', 'make_gif', 'image_hybrid',
     'hardware_accel',
@@ -4412,9 +4382,8 @@ _HINT_ORDER = [
     ('每日简报', '今日简报', '晨报', '简报生成'), ('坚果云', 'nextcloud', 'webdav', '云盘同步'), ('批量看图', '批量分析图片', '批量识别', '整理图库'),
     ('建索引', '知识库索引', '语义检索', '知识库搜索'), ('剪贴板', '复制到剪贴板', '粘贴出来', '读剪贴板'), ('批量改名', '批量重命名'),
     ('查看定时', '我的定时任务', '取消定时', '列出定时'), ('点击屏幕', '移动鼠标', '键盘输入', '模拟按键', '屏幕坐标', '模拟滚轮', '桌面自动化'), ('朗读', '语音播报', '文字转语音', '读给我听', '停止朗读', 'tts'),
-    ('执行流程', '运行工作流', '跑流程', '流程模板'), ('失败模式', '失败记忆', '老是报错', '已修复', '消解'),
+    ('执行流程', '运行工作流', '跑流程', '流程模板'),
     ('有哪些能力', '有什么能力', '有什么工具', '能力清单', '我的能力', '会哪些能力'),
-    ('能力热力图', '能力画像', '擅长什么', '弱项', '哪里不行', '能力统计'), ('自我述职', '周报', '我这周做了什么', '工作总结', '述职', '复盘'),
     ('画图', '数据图', '柱状图', '折线图', '饼图', '散点图', '可视化'),
     ('合并pdf', '拆分pdf', 'pdf水印', 'pdf页码', 'pdf加密', 'pdf压缩', 'pdf目录'),
     ('设计规范', '版式检查', '配色检查', '设计模板', '品牌套件'),

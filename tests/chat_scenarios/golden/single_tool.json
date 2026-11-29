@@ -78,7 +78,7 @@
         }
       ],
       "tools": {
-        "count": 160,
+        "count": 157,
         "has": [
           "get_date",
           "write_file"
@@ -141,7 +141,7 @@
         }
       ],
       "tools": {
-        "count": 160,
+        "count": 157,
         "has": [
           "get_date",
           "write_file"

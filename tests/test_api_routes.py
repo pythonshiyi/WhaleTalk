@@ -171,7 +171,6 @@ def test_get_exact_match():
         "/v1/sessions": "_g_v1_sessions",
         "/v1/models": "_g_v1_models",
         "/v1/config": "_g_v1_config",
-        "/v1/failures": "_g_v1_failures",
         "/v1/evolutions": "_g_v1_evolutions",
         "/v1/capabilities": "_g_v1_capabilities",
         "/v1/context": "_g_v1_context",
@@ -201,7 +200,6 @@ def test_get_qpath_matcher():
     """qpath 型：去查询串后精确匹配（带不带 ?query 都命中同一端点）。"""
     # 大脑/记忆端点已随能力裁剪移除，qpath 用例改用仍存在的知识检索端点。
     for p, expect in (("/v1/files", "_g_v1_files"), ("/v1/files?dir=/tmp", "_g_v1_files"),
-                      ("/v1/failures", "_g_v1_failures"), ("/v1/failures?unresolved=1", "_g_v1_failures"),
                       ("/v1/sessions", "_g_v1_sessions"), ("/v1/sessions?limit=5", "_g_v1_sessions")):
         assert api_server._match_get_route(p) == expect, p
 

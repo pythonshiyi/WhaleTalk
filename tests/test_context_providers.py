@@ -27,8 +27,6 @@ FIXED_DEPS = {
     "trust_notice": lambda: "",
     "degrade_notice": lambda: "",
     "egress_notice": lambda: "",
-    "failures_text": lambda: "",
-    "patterns_load": lambda: [],
 }
 
 
@@ -60,7 +58,8 @@ def test_injection_order_follows_priority():
 def test_removed_providers_are_gone():
     """记忆 / 自我状态 / 大脑 / 生命 四个注入源必须已整体移除。"""
     names = {p.name for p in cp.providers()}
-    for gone in ("context.memory", "context.self_profile", "context.brain", "context.life"):
+    for gone in ("context.memory", "context.self_profile", "context.brain", "context.life",
+                 "context.success_patterns", "context.failure_patterns", "context.tasklog"):
         assert gone not in names
 
 
@@ -87,6 +86,6 @@ def test_non_critical_failure_does_not_enter_notice():
     def boom():
         raise RuntimeError("x")
 
-    cp.assemble(_ctx(deps={"patterns_load": boom}))
+    cp.assemble(_ctx(deps={"trust_notice": boom}))
     assert degrade.critical_notice() == ""
     assert degrade.summary()["count"] == 1

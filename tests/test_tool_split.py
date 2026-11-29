@@ -269,8 +269,7 @@ def test_agent_tools_all_reexports_every_domain_impl():
     """域模块内定义的每个工具实现都必须经 __all__ re-export。
 
     否则 `from agent_tools import *` 不会绑定该名，`dc.<tool_name>` 旧访问路径
-    静默失效（failure_memory 曾漏：工具可经 TOOL_CALL_MAP 触发，但 dc 命名空间
-    拿不到）。此断言即 island_check 第 10 层的运行时等价物。
+    会静默失效。此断言即 island_check 第 10 层的运行时等价物。
     """
     import agent_tools
 
@@ -280,13 +279,6 @@ def test_agent_tools_all_reexports_every_domain_impl():
         if mod.startswith("agent_tools.") and getattr(impl, "__name__", "") not in agent_tools.__all__:
             missing.append("%s->%s" % (name, getattr(impl, "__name__", "?")))
     assert not missing, "agent_tools.__all__ 漏 re-export: %s" % missing
-
-
-def test_failure_memory_reexported():
-    """failure_memory 属 agent_tools.tool_task，必须在 dc 命名空间可达。"""
-    assert hasattr(dc, "failure_memory"), "deepseek_client.failure_memory 应经 agent_tools re-export"
-    assert dc.failure_memory.__module__ == "agent_tools.tool_task"
-    assert dc.TOOL_CALL_MAP["failure_memory"] is dc.failure_memory
 
 
 def test_island_check_strict_passes():

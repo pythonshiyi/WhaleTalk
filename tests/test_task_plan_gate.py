@@ -54,16 +54,6 @@ def test_prepare_skips_plan_for_simple_goal(tmp_path, monkeypatch):
     assert not called, "简单任务不应进入规划器"
 
 
-def test_prepare_ignores_recipe_for_simple_goal(tmp_path, monkeypatch):
-    """一次过度拆步沉淀的配方，不能反过来把简单请求继续拆成工程。"""
-    task_plan.configure(str(tmp_path / "plans"), str(tmp_path))
-    called = []
-    monkeypatch.setattr(task_plan, "match_recipe", lambda goal: {"recipe_id": "bad", "steps": [{"title": "x"}]})
-    monkeypatch.setattr(task_plan, "create", lambda *a, **k: called.append(a) or None)
-    assert task_plan.prepare(None, "sess-simple2", "列出前 5 个文件并告诉我总数") is None
-    assert not called
-
-
 def test_prepare_still_plans_multi_step_goal(tmp_path, monkeypatch):
     task_plan.configure(str(tmp_path / "plans"), str(tmp_path))
     called = []

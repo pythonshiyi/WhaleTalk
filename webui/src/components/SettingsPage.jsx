@@ -692,7 +692,6 @@ function CleanupBlock() {
     _archives: "上下文归档",
     logs: "日志",
     prompts: "提示词库",
-    failures: "失败模式",
     schedules: "定时任务",
   };
   return (

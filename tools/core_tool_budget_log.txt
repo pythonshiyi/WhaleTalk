@@ -6,3 +6,5 @@
   removed: create_plugin
 2026-11-27 02:32:51 | pythonshiyi | +1 -0 | 长任务计划验收闸门：需与 task_plan 状态在同进程原子更新，并在 smart_tools 首轮预加载；做成可卸载能力包会让模型缺少强制验收工具，计划可被口头绕过
   added: task_step_done
+2026-11-29 17:33:57 | pythonshiyi | +0 -13 | 移除经验库：失败记忆/能力热力图/自我述职 3 项工具；经验沉淀整体删除
+  removed: capability_heatmap, community_cycle, community_post, community_save, community_status, delete_memory, failure_memory, query_memory_graph, read_memory, self_profile, self_report, update_memory, write_memory

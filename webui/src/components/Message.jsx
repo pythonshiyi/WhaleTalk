@@ -266,27 +266,6 @@ function TaskPlanBlock({ plan, onControl }) {
         )}
       </div>
       {plan.goal && <div className="task-plan-goal">{plan.goal}</div>}
-      {(plan.recipe_name || (Array.isArray(plan.pitfalls_applied) && plan.pitfalls_applied.length > 0)) && (
-        <div className="task-plan-provenance">
-          {plan.recipe_name && <span className="task-plv task-plv-recipe" title={plan.recipe_id}>复用配方「{plan.recipe_name}」</span>}
-          {Array.isArray(plan.pitfalls_applied) && plan.pitfalls_applied.length > 0 && (
-            <span className="task-plv task-plv-pitfall">套用 {plan.pitfalls_applied.length} 条避坑经验</span>
-          )}
-        </div>
-      )}
-      {plan.skill_preview && plan.skill_preview.call_count > 0 && (
-        <div className="task-plan-skill-preview">
-          <span className="task-plv task-plv-skill">确定性执行 · 零模型调用</span>
-          {plan.skill_preview.match_mode === "template" && (
-            <span className="task-plv task-plv-recipe">参数化命中</span>
-          )}
-          <span className="task-plan-preview-text">
-            开工前预览：将改动 {(plan.skill_preview.paths || []).length} 个文件
-            {(plan.skill_preview.paths || []).length > 0 &&
-              `（${(plan.skill_preview.paths || []).slice(0, 4).map((p) => String(p).replace(/\\/g, "/").split("/").pop()).join("、")}）`}
-          </span>
-        </div>
-      )}
       <ol className="task-plan-list">
         {plan.steps.map((s, i) => {
           const st = (s && s.status) || "pending";

@@ -902,41 +902,6 @@ export async function getTaskQueue() {
   return api("/v1/task_queue");
 }
 
-/** P4-1：可复用任务配方列表（完成过的任务沉淀的步骤模板）。 */
-export async function listTaskRecipes(limit = 50) {
-  return api(`/v1/task_recipes?limit=${Number(limit) || 50}`);
-}
-
-/** P4-3：历史失败经验库（开工前避坑清单）。 */
-export async function listTaskPitfalls(limit = 50) {
-  return api(`/v1/task_pitfalls?limit=${Number(limit) || 50}`);
-}
-
-/** P4-1：删除一条配方。 @param {string} recipeId */
-export async function deleteTaskRecipe(recipeId) {
-  return api("/v1/task_recipes/delete", {
-    method: "POST",
-    body: JSON.stringify({ recipe_id: String(recipeId || "") }),
-  });
-}
-
-/** P6-3：确定性技能库 + 累计省下模型轮次统计。 @param {number} [limit] */
-export async function listTaskSkills(limit = 50) {
-  return api(`/v1/task_skills?limit=${Number(limit) || 50}`);
-}
-
-/**
- * P6-3：技能停用 / 启用 / 删除 / 轨迹预览（预览不写文件）。
- * @param {string} recipeId
- * @param {"disable"|"enable"|"delete"|"preview"} action
- */
-export async function controlTaskSkill(recipeId, action) {
-  return api("/v1/task_skills/control", {
-    method: "POST",
-    body: JSON.stringify({ recipe_id: String(recipeId || ""), action }),
-  });
-}
-
 // ── 任务 / 执行历史 ─────────────────────────────
 /**
  * 执行历史列表。
@@ -1110,12 +1075,6 @@ export async function mergeEvolveBranch(name) {
 export async function deleteEvolveBranch(name) {
   return api("/v1/evolve_branches/delete", { method: "POST", body: JSON.stringify({ name }) });
 }
-/** @returns {Promise<Object>} 核心自我状态 */
-/** @returns {Promise<Object>} 失败模式库 */
-export async function getFailures() {
-  return api("/v1/failures");
-}
-
 /**
  * 交付物清单（规范化去重 + 类型/大小/时间）。
  * @param {string} [sessionId] 传入时只列该会话产出，缺省为跨会话最近产出
@@ -1125,38 +1084,9 @@ export async function getDeliverables(sessionId) {
   if (sessionId != null) return api(`/v1/deliverables?session=${encodeURIComponent(sessionId)}`);
   return api("/v1/deliverables");
 }
-/**
- * 失败记忆生命周期动作（G18）：resolve=标记已修复 / reopen=撤销消解 / forget=彻底移除。
- * @param {{fingerprint?: string, tool?: string, note?: string}} body
- * @param {"resolve"|"reopen"|"forget"} [action]
- * @returns {Promise<Object>} {ok, affected, failures, stats}
- */
-export async function resolveFailure(body, action = "resolve") {
-  return api(`/v1/failures/${action}`, { method: "POST", body: JSON.stringify(body || {}) });
-}
-/** @returns {Promise<Object>} 任务链日志 */
-export async function getTasklog() {
-  return api("/v1/tasklog");
-}
 /** @returns {Promise<Object>} 审计日志 */
 export async function getAudit() {
   return api("/v1/audit");
-}
-/**
- * 能力热力图：工具使用频率 / 失败率 / 技能结晶 / 预激活命中。
- * @param {number} [days] 统计窗口天数（0=全部）
- * @returns {Promise<Object>} {ok, heatmap:{summary, tools, hot, struggles, crystallized, preactivate}}
- */
-export async function getHeatmap(days = 30) {
-  return api(`/v1/insight/heatmap?days=${days}`);
-}
-/**
- * 自我述职：汇总决策/目标/进化/任务/成长/用量。
- * @param {number} [days] 统计窗口天数
- * @returns {Promise<Object>} {ok, report:{summary, decisions, goals, evolution, tasks, growth, usage, self_model}}
- */
-export async function getSelfReport(days = 7) {
-  return api(`/v1/insight/report?days=${days}`);
 }
 /**
  * 信任内核状态 + 故事线时间轴（账本 + 未声明事件合并，新→旧）。

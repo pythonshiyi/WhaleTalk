@@ -625,7 +625,6 @@ def _make_permission_cb(send, stop_event):
 _TOOL_DOMAIN = {
     "get_date": "系统与基础", "get_weather": "系统与基础",
     "list_my_capabilities": "系统与基础",
-    "capability_heatmap": "系统与基础", "self_report": "系统与基础",
     "environment_info": "系统与基础", "call_api": "系统与基础", "usage_report": "系统与基础",
     "hardware_accel": "系统与基础",
     "secret_store": "系统与基础", "kv_store": "系统与基础",
@@ -684,7 +683,6 @@ _TOOL_DOMAIN = {
     "run_workflow": "定时与任务", "daily_brief": "定时与任务",
     "knowledge_index": "记忆与知识",
     "knowledge_search": "记忆与知识",
-    "failure_memory": "记忆与知识",
     "ask_user": "AI 与智能", "request_permission": "AI 与智能",
     "run_wechat_writer": "AI 与智能", "publish_draft": "AI 与智能",
     "subagent_run": "AI 与智能", "team_run": "AI 与智能",
@@ -904,7 +902,7 @@ def _role_name(prompt):
             return str(r.get("name") or "自定义")
     try:
         import stores
-        items = stores.load_patterns(USER_ROLES_PATH)
+        items = stores.load_json_list(USER_ROLES_PATH)
         for r in items:
             if isinstance(r, dict) and str(r.get("prompt") or "") == prompt:
                 return str(r.get("name") or "自定义")
@@ -1567,38 +1565,6 @@ def _evolutions():
     return {"evolutions": out[:40], "ignored": _evo_ignored_list()}
 
 
-def _failures_action(body, action):
-    """失败模式生命周期动作（resolve/reopen/forget）。
-
-    resolve/reopen 支持 fingerprint 精确命中或 tool 批量命中（该工具全部记录）；
-    forget 彻底移除。返回 (结果, 错误)。
-    """
-    import stores
-    fp = str((body or {}).get("fingerprint") or "").strip()
-    tool = str((body or {}).get("tool") or "").strip()
-    if not fp and not tool:
-        return None, "需要 fingerprint 或 tool 之一"
-    note = str((body or {}).get("note") or "")[:200]
-    if action == "resolve":
-        n, items = stores.resolve_failures(FAILURES_PATH, fingerprint=fp or None,
-                                          tool=tool or None, note=note,
-                                          archive_path=FAILURES_ARCHIVE_PATH)
-        _audit("failure_resolved", fp or tool, f"manual x{n}")
-    elif action == "reopen":
-        n, items = stores.reopen_failures(FAILURES_PATH, fingerprint=fp or None, tool=tool or None)
-        _audit("failure_reopened", fp or tool, f"manual x{n}")
-    elif action == "forget":
-        n, items = stores.forget_failures(FAILURES_PATH, fingerprint=fp or None, tool=tool or None)
-        _audit("failure_forgotten", fp or tool, f"manual x{n}")
-    else:
-        return None, f"未知动作：{action}"
-    return {
-        "ok": True,
-        "action": action,
-        "affected": n,
-        "failures": items,
-        "stats": stores.failure_stats(FAILURES_PATH),
-    }, None
 
 
 # ── 指令库（prompts.json：用户指令 + 内置指令，统一管理与调用）──────────
@@ -1641,10 +1607,6 @@ def _prompt_normalize(p):
         "created": str(p.get("created") or ""),
         "updated": str(p.get("updated") or ""),
     }
-    # 技能结晶（G14）来源标记：normalize 是白名单式重建，不透传会被静默丢弃
-    for extra in ("auto_skill", "source_chain", "source_sig", "hits"):
-        if extra in p:
-            item[extra] = p[extra]
     from datetime import datetime
     now = datetime.now().isoformat(timespec="seconds")
     if not item["created"]:
@@ -1656,7 +1618,7 @@ def _prompt_normalize(p):
 def _prompts_load_user():
     """用户指令（prompts.json），已规范化。"""
     import stores
-    items = stores.load_patterns(PROMPTS_PATH)
+    items = stores.load_json_list(PROMPTS_PATH)
     out = []
     for p in items:
         n = _prompt_normalize(p)
@@ -1690,7 +1652,7 @@ def _prompts_save_user(items):
         if n:
             n.pop("builtin", None)
             clean.append(n)
-    stores.save_patterns(PROMPTS_PATH, clean)
+    stores.save_json_list(PROMPTS_PATH, clean)
     return clean
 
 
@@ -1837,10 +1799,6 @@ def _set_dir(body):
     config_utils.save_config(cfg)
     try:
         dc.WORKING_DIR = p
-    except Exception:
-        pass
-    try:
-        dc.TASKLOG_FILE = _tasklog_path()  # 任务链随工作目录切换（heatmap/self_report 读它）
     except Exception:
         pass
     try:
@@ -2156,7 +2114,6 @@ def _tool_invoke(name, args):
     except TypeError as e:
         return f"工具参数错误: {e}"
     except Exception as e:
-        _record_failure(name, str(e))
         return f"工具执行失败: {e}"
 
 
@@ -2168,14 +2125,14 @@ def _roles():
     for name, r in roles_mod.ROLES.items():
         out.append({"name": str(name), "prompt": str(r.get("prompt") or ""), "thinking": str(r.get("thinking") or "high")})
     try:
-        for r in stores.load_patterns(USER_ROLES_PATH):
+        for r in stores.load_json_list(USER_ROLES_PATH):
             if isinstance(r, dict) and r.get("name"):
                 out.append({
                     "name": str(r.get("name") or ""),
                     "prompt": str(r.get("prompt") or ""),
                     "thinking": str(r.get("thinking") or "high"),
                 })
-    except Exception:
+    except Exception:  # silent-except: 自定义角色文件损坏不应影响内置角色
         pass
     cfg_prompt = ""
     try:
@@ -3088,11 +3045,7 @@ def _dc_wiring_table():
         ("WORKFLOWS_FILE", WORKFLOWS_PATH),
         ("CHECKPOINT_FILE", CHECKPOINT_PATH),
         ("STATS_FILE", STATS_PATH),
-        ("PATTERNS_FILE", PATTERNS_PATH),
         ("PROMPTS_FILE", PROMPTS_PATH),
-        ("TASKLOG_FILE", _tasklog_path()),
-        ("FAILURES_FILE", FAILURES_PATH),
-        ("FAILURES_ARCHIVE_FILE", FAILURES_ARCHIVE_PATH),
         ("HINT_HITS_FILE", os.path.join(DATA_DIR, "preactivate_hits.json")),
         ("RSS_SOURCES_FILE", os.path.join(DATA_DIR, "rss_sources.json")),
         ("KV_CACHE_DIR", os.path.join(DATA_DIR, "kv_cache")),
@@ -3264,44 +3217,8 @@ def _clear_auto_checkpoint():
         return False
 
 
-def _record_failure(name, result):
-    """工具失败记录（failures.json：指纹归并 + 复现计数 + 溢出归档）。
-
-    生命周期见 stores：记录 → 复现计数 → 修复验证（同工具后续成功自动消解）
-    → 归档。已消解项不再注入上下文，避免过期结论持续误导判断。
-    """
-    try:
-        import stores
-        stores.record_failures(
-            FAILURES_PATH,
-            [{"tool": str(name), "error": str(result or "")}],
-            archive_path=FAILURES_ARCHIVE_PATH,
-        )
-    except Exception as e:  # noqa: BLE001
-        # 此前是 except: pass —— 失败经验写不进去（盘满/JSON 损坏/字段异常）时
-        # 毫无痕迹，表现为「失败模式库永远是空的，AI 同一个坑反复踩」。
-        logger.warning("失败模式写入失败（本次失败经验未沉淀）：%s", e)
-        import degrade as _dg
-        # degrade 自身保证不抛出（内部吞异常并计数），无需再包一层 try
-        _dg.degrade("failures.record", e,
-                    "工具失败未写入失败模式库，同类问题下次仍可能重犯", critical=False)
 
 
-def _auto_resolve_failure(name):
-    """修复验证：工具本次调用成功 → 该工具未消解的失败记录视为已修复。
-
-    AI 不必记得回收——"能用了"本身就是证据。
-    """
-    try:
-        import stores
-        n = stores.auto_resolve_on_success(
-            FAILURES_PATH, str(name), archive_path=FAILURES_ARCHIVE_PATH
-        )
-        if n:
-            _audit("failure_resolved", str(name), f"auto:success x{n}")
-        return n
-    except Exception:
-        return 0
 
 
 # 成功模式库容量。20 条在实测频次下偏小：一次含 15 次 run_python 的长任务就能把库
@@ -3311,102 +3228,6 @@ _PATTERN_CAP = 50
 _PATTERN_KEEP_PER_TOOL = 3
 
 
-def _record_success_pattern(name, args, result):
-    """成功模式记录（patterns.json：复用已验证工具链，上限 50）。
-
-    准入（详见 shared 的同名常量注释）：
-      ① 一次性参数工具不记账（search_web / read_file / run_python …）；
-      ② 参数全是易变字段 → 不记账；
-      ③ 同一形状需累计出现 ≥2 次才允许注入（首次只积累 hits）。
-    """
-    try:
-        import hashlib
-        import shared as _shared
-        import stores
-
-        tool = str(name or "").strip()
-        if not tool or tool in _shared.PATTERN_SKIP_TOOLS:
-            return
-        parsed = args if isinstance(args, dict) else None
-        if parsed is None:
-            try:
-                import json as _json
-                parsed = _json.loads(str(args or "{}"))
-            except Exception:
-                parsed = None
-        shape = _shared.pattern_shape(tool, parsed or {})
-        if not shape:
-            return
-        # 结果为空或只有 "ok" 这类无信息量回执 → 无复用价值
-        raw_result = str(result or "").strip()
-        if not raw_result or raw_result.lower() in ("ok", "success", "true", "done"):
-            return
-        # 失败结果绝不能沉淀成「成功模式」：历史 self_evolve 回滚信息就是这样
-        # 被当成已验证工具链，下一次又引导模型复用坏补丁。
-        if _shared.is_tool_failure(raw_result):
-            return
-        if tool.lower().startswith("tool") and tool[4:].isdigit():
-            return
-
-        pats = stores.load_patterns(PATTERNS_PATH)
-        shape_sig = hashlib.md5(shape.encode("utf-8")).hexdigest()[:12]
-        entry = {
-            "tool": tool,
-            "shape": shape,
-            "shape_sig": shape_sig,
-            "args": str(parsed)[:200],
-            "result": raw_result[:200],
-            "hits": 1,
-            "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        kept, merged = [], False
-        for p in pats:
-            if not isinstance(p, dict):
-                continue
-            sig = p.get("shape_sig") or hashlib.md5(
-                str(p.get("shape") or p.get("tool") or "").encode("utf-8")).hexdigest()[:12]
-            if sig == shape_sig and str(p.get("tool") or "") == tool:
-                # 同形状：只累加频次并刷新样例，不新增条目
-                p = dict(p)
-                p["hits"] = int(p.get("hits") or 1) + 1
-                p["result"] = entry["result"]
-                p["args"] = entry["args"]
-                p["ts"] = entry["ts"]
-                kept.append(p)
-                merged = True
-            else:
-                kept.append(p)
-        if not merged:
-            kept.append(entry)
-
-        # 容量：先给每个工具保底（防低频专业工具被通用工具冲掉），剩余按时间补齐。
-        def _ts(x):
-            return str((x or {}).get("ts") or "")
-
-        by_tool = {}
-        for p in kept:
-            by_tool.setdefault(str((p or {}).get("tool") or ""), []).append(p)
-        final = []
-        for items in by_tool.values():
-            final.extend(items[-_PATTERN_KEEP_PER_TOOL:])
-        if len(final) >= _PATTERN_CAP:
-            final = sorted(final, key=_ts)[-_PATTERN_CAP:]
-        else:
-            kept_ids = {id(x) for x in final}
-            rest = sorted((p for p in kept if id(p) not in kept_ids), key=_ts)
-            need = _PATTERN_CAP - len(final)
-            if need > 0 and rest:
-                final = final + rest[-need:]
-        stores.save_patterns(PATTERNS_PATH, sorted(final, key=_ts))
-    except Exception as e:  # noqa: BLE001
-        # 不再静默：写盘失败 / JSON 损坏 / 字段类型异常此前被 except: pass 吞掉
-        logger.warning("成功模式记账失败（本次不沉淀）：%s", e)
-        try:
-            import degrade
-            degrade.degrade("api.success_pattern", e,
-                            "成功模式未沉淀（下次同类任务少一条已验证路径）", critical=False)
-        except Exception:  # silent-except: 记账失败不得掩盖原始异常
-            pass
 
 
 def _audit(action, target, detail=""):
@@ -3422,75 +3243,10 @@ def _audit(action, target, detail=""):
         degrade.degrade("api.audit", e, "审计日志未落盘（合规留痕缺失）", critical=False)
 
 
-def _record_tasklog(title, chain):
-    """任务记录写入（工作目录 .whaletalk/tasklog.json，上限 20）。
-
-    写入后顺带跑一次技能结晶：重复出现的成功工具链固化为指令库草稿（G14）。
-    """
-    try:
-        import stores
-        active_dir = _status()["active_dir"]
-        path = os.path.join(active_dir, ".whaletalk", "tasklog.json")
-        data = stores.load_tasklog(path)
-        tasks = data.get("tasks") or []
-        tasks.append({"title": str(title or "")[:200], "chain": [str(c)[:60] for c in (chain or [])][:20], "ts": time.strftime("%Y-%m-%d %H:%M:%S")})
-        tasks = tasks[-20:]
-        data["tasks"] = tasks
-        stores.save_tasklog(path, data)
-    except Exception as e:  # noqa: BLE001
-        import degrade
-        degrade.degrade("tasklog.save", e, "任务链未落盘，重启后任务统计丢失", critical=False)
-    try:
-        _crystallize_skills()
-    except Exception as e:  # noqa: BLE001
-        import degrade
-        degrade.degrade("skills.crystallize", e,
-                        "技能结晶未执行，本次成功经验不会沉淀为技能", critical=False)
 
 
-def _crystallize_skills():
-    """技能结晶（G14）：把重复出现的成功工具链固化为指令库草稿。返回新增条数。
-
-    原料已有（tasklog 的链 + patterns 的成功调用），这里补上"工厂"：
-    链 → 参数化技能模板（category=自动技能，enabled=False 草稿态，待审阅启用）。
-    """
-    import skill_factory
-    import stores
-    active_dir = _status()["active_dir"]
-    tasklog = stores.load_tasklog(os.path.join(active_dir, ".whaletalk", "tasklog.json"))
-    patterns = stores.load_patterns(PATTERNS_PATH)
-    existing = _prompts_load_user()
-    drafts = skill_factory.crystallize(tasklog.get("tasks") or [], patterns, existing)
-    if not drafts:
-        return 0
-    items = [p for p in stores.load_patterns(PROMPTS_PATH) if isinstance(p, dict)]
-    items.extend(drafts)
-    stores.save_patterns(PROMPTS_PATH, items)
-    _audit("skill_crystallized", ", ".join(d["name"] for d in drafts), f"{len(drafts)} 条草稿")
-    return len(drafts)
 
 
-def _crystallize_workflows():
-    """宏录制（③a）：把成功工具链固化为 workflows.json 中可 run_workflow 执行的宏。
-
-    与 _crystallize_skills 同源（tasklog 链 + patterns 参数），但产出可顺序执行的流程；
-    阈值更宽（≥2 步、出现 1 次即可），支持「录制一次成功操作」。
-    """
-    import skill_factory
-    import stores
-    active_dir = _status()["active_dir"]
-    tasklog = stores.load_tasklog(os.path.join(active_dir, ".whaletalk", "tasklog.json"))
-    patterns = stores.load_patterns(PATTERNS_PATH)
-    existing = _load_workflows()
-    drafts = skill_factory.workflow_drafts(tasklog.get("tasks") or [], existing, patterns)
-    if not drafts:
-        return []
-    for d in drafts:
-        existing[d["name"]] = {"steps": d["steps"], "auto": True,
-                               "source_sig": d["source_sig"], "hits": d["hits"]}
-    _atomic_write_json(WORKFLOWS_PATH, existing)
-    _audit("workflow_crystallized", ", ".join(d["name"] for d in drafts), f"{len(drafts)} 个宏")
-    return drafts
 
 
 def _active_dir():
@@ -3505,77 +3261,27 @@ def _active_dir():
     return os.path.join(DATA_DIR, "workspace")
 
 
-def _tasklog_path():
-    """任务链记录路径（工作目录 .whaletalk/tasklog.json）。"""
-    return os.path.join(_active_dir(), ".whaletalk", "tasklog.json")
 
 
-def _read_tasklog_tasks():
-    try:
-        import stores
-        return stores.load_tasklog(_tasklog_path()).get("tasks") or []
-    except Exception:
-        return []
 
 
-def _read_failures_items():
-    try:
-        import stores
-        items = stores.load_failures(FAILURES_PATH)
-        return items if isinstance(items, list) else []
-    except Exception:
-        return []
 
 
-def _read_pattern_items():
-    try:
-        import stores
-        items = stores.load_patterns(PATTERNS_PATH)
-        return items if isinstance(items, list) else []
-    except Exception:
-        return []
 
 
 def _read_prompt_items():
     try:
         import stores
-        items = stores.load_patterns(PROMPTS_PATH)
+        items = stores.load_json_list(PROMPTS_PATH)
         return items if isinstance(items, list) else []
     except Exception:
         return []
 
 
-def _read_hint_hits():
-    try:
-        import deepseek_client as dc
-        return dc.hint_hits_snapshot()
-    except Exception:
-        return {}
 
 
-def _insight_heatmap(days=30):
-    """能力热力图（工具使用/失败率/结晶/预激活命中）。"""
-    import insight
-    return insight.build_heatmap(
-        tasks=_read_tasklog_tasks(), failures=_read_failures_items(),
-        patterns=_read_pattern_items(), prompt_items=_read_prompt_items(),
-        hint_hits=_read_hint_hits(), days=days)
 
 
-def _insight_report(days=7):
-    """自我述职（决策/目标/进化/任务/成长/用量）。"""
-    import insight
-    decisions, goals, evolution, self_model = [], [], {}, {}
-    usage = {}
-    try:
-        import stats as stats_mod
-        usage = stats_mod.load_stats(STATS_PATH)
-    except Exception:
-        pass
-    return insight.build_self_report(
-        decisions=decisions, goals=goals, evolution=evolution,
-        tasks=_read_tasklog_tasks(), usage=usage, prompt_items=_read_prompt_items(),
-        self_model=self_model, days=days)
 
 
 def _is_system_path(p):
@@ -4866,7 +4572,6 @@ def _companion_reply(text, session_id="", persona_id="", images=None):
     messages, memory_text = _Handler._inject_system_messages(
         _CompanionCtx(), messages, cfg, True, False
     )
-    memory_text = _Handler._append_task_recall(messages, memory_text, False)
 
     client = dc.DeepSeekClient(
         key,
@@ -5212,12 +4917,6 @@ def _checkpoint_clear():
         return None, str(e)
 
 
-def _tasklog_get():
-    """任务记录（工作目录 .whaletalk/tasklog.json）。"""
-    import stores
-    active_dir = _status()["active_dir"]
-    tl = stores.load_tasklog(os.path.join(active_dir, ".whaletalk", "tasklog.json"))
-    return {"tasks": tl.get("tasks") or []}
 
 
 def _knowledge_get():
@@ -5295,7 +4994,7 @@ def _roles_save(body):
             "desc": str(r.get("desc") or "")[:200],
             "category": str(r.get("category") or "我的")[:40],
         })
-    stores.save_patterns(USER_ROLES_PATH, clean)
+    stores.save_json_list(USER_ROLES_PATH, clean)
     return {"ok": True, "count": len(clean)}, None
 
 
@@ -6244,7 +5943,6 @@ def _cleanup_items(body):
         "permissions": os.path.join(DATA_DIR, "permissions.json"),
         "schedules": SCHEDULES_PATH,
         "memory": MEMORY_PATH,
-        "failures": FAILURES_PATH,
     }
     items = body.get("items") or []
     for key in items:
@@ -6473,7 +6171,7 @@ def _apply_autostart(enabled):
 
 
 def _tool_bookkeeping(name, args, result):
-    """工具记账：失败/成功模式 + 审计 + 最近产物（对齐原程序记录体系）。"""
+    """工具记账：审计 + 工具链 + 自动断点 + 最近产物（不再沉淀经验库）。"""
     try:
         _audit("tool", str(name), str(args or "")[:100])
     except Exception as e:  # noqa: BLE001
@@ -6490,20 +6188,10 @@ def _tool_bookkeeping(name, args, result):
         _auto_checkpoint(name)
     except Exception:
         pass
-    rs = str(result or "")
-    # 统一走 shared 的失败前缀（含工具异常包装「工具执行失败」/「工具参数」），勿再本地维护
-    import shared as _shared
-    failed = rs.startswith(_shared.TOOL_RESULT_FAIL_PREFIXES)
-    if failed:
-        _record_failure(name, rs)
-    else:
-        _record_recent_output(rs)
-        # 修复验证：工具本次成功 → 该工具的失败记录自动消解（失败记忆能过期）
-        _auto_resolve_failure(name)
-        try:
-            _record_success_pattern(name, args, rs)
-        except Exception:
-            pass
+    try:
+        _record_recent_output(str(result or ""))
+    except Exception:  # silent-except: 最近产物仅用于界面展示，失败不影响工具结果
+        pass
     return None
 
 
@@ -6709,10 +6397,7 @@ task_plan.configure(os.path.join(DATA_DIR, "task_plans"), WORKSPACE_DIR)
 EVOLUTIONS_DIR = os.path.join(_ORIG_DIR, "evolutions")
 ARCHIVES_DIR = os.path.join(DATA_DIR, "archives")
 SUMMARIES_DIR = os.path.join(DATA_DIR, "summaries")  # 滚动摘要持久化（按会话增量更新）
-FAILURES_PATH = os.path.join(DATA_DIR, "failures.json")
-FAILURES_ARCHIVE_PATH = os.path.join(DATA_DIR, "failures_archive.json")  # 溢出归档（G18）
 APPROVALS_PATH = os.path.join(DATA_DIR, "approvals.json")  # 审批/询问历史（上限 200 条）
-PATTERNS_PATH = os.path.join(DATA_DIR, "patterns.json")
 WORKFLOWS_PATH = os.path.join(DATA_DIR, "workflows.json")
 CHECKPOINT_PATH = os.path.join(DATA_DIR, "task_checkpoint.json")
 PROFILES_PATH = os.path.join(DATA_DIR, "profiles.json")
@@ -7973,9 +7658,6 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, _checkpoint_get())
 
 
-    @_get_route("/v1/tasklog")
-    def _g_v1_tasklog(self):
-        self._json(200, _tasklog_get())
 
 
     @_get_route("/v1/knowledge")
@@ -8003,34 +7685,6 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, _evolve_branches())
 
 
-    @_get_route(("qpath", "/v1/failures"))
-    def _g_v1_failures(self):
-        """失败模式列表（含生命周期状态）。
-
-        查询参数：unresolved=1 只返回未消解项；tool=<名> 过滤工具。
-        """
-        import urllib.parse
-
-        import app_utils
-        import stores
-        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        items = [x for x in (stores.normalize_failure(i) for i in stores.load_failures(FAILURES_PATH)) if x]
-        if app_utils.as_bool((qs.get("unresolved") or ["0"])[0]):
-            items = [it for it in items if not it.get("resolved")]
-        tool = str((qs.get("tool") or [""])[0] or "").strip()
-        if tool:
-            items = [it for it in items if it.get("tool") == tool]
-        items.sort(key=lambda x: str(x.get("last_ts") or ""), reverse=True)
-        self._json(200, {
-            "failures": items[:100],
-            "stats": stores.failure_stats(FAILURES_PATH),
-            "dashboard": stores.failure_dashboard(FAILURES_PATH),
-            # 观测层：失败结构化诊断（按工具/按错误类型/常见误传参数），
-            # 供「自主」栏目与可靠性优化读数据——不新增端点，复用本端点。
-            "diagnosis": stores.failure_diagnosis_summary(FAILURES_PATH),
-            "active_path": FAILURES_PATH,
-            "archive_path": FAILURES_ARCHIVE_PATH,
-        })
 
 
     @_get_route("/v1/schedules")
@@ -8254,46 +7908,10 @@ class _Handler(BaseHTTPRequestHandler):
         })
 
 
-    @_get_route(("qpath", "/v1/task_recipes"))
-    def _g_v1_task_recipes(self):
-        """P4-1：可复用任务配方列表（成功过的步骤模板）。"""
-        from urllib.parse import parse_qs, urlparse
-        qs = parse_qs(urlparse(self.path).query)
-        try:
-            limit = int((qs.get("limit") or ["50"])[0])
-        except (TypeError, ValueError):
-            limit = 50
-        recipes = task_plan.list_recipes(limit)
-        self._json(200, {"recipes": recipes, "count": len(recipes)})
 
 
-    @_get_route(("qpath", "/v1/task_pitfalls"))
-    def _g_v1_task_pitfalls(self):
-        """P4-3：历史失败经验库（避坑清单）。"""
-        from urllib.parse import parse_qs, urlparse
-        qs = parse_qs(urlparse(self.path).query)
-        try:
-            limit = int((qs.get("limit") or ["50"])[0])
-        except (TypeError, ValueError):
-            limit = 50
-        pitfalls = task_plan.list_pitfalls(limit)
-        self._json(200, {"pitfalls": pitfalls, "count": len(pitfalls)})
 
 
-    @_get_route(("qpath", "/v1/task_skills"))
-    def _g_v1_task_skills(self):
-        """P6-3：确定性技能库 + 累计省下的模型轮次统计。"""
-        from urllib.parse import parse_qs, urlparse
-        qs = parse_qs(urlparse(self.path).query)
-        try:
-            limit = int((qs.get("limit") or ["50"])[0])
-        except (TypeError, ValueError):
-            limit = 50
-        skills = task_plan.list_skills(limit)
-        self._json(200, {
-            "skills": skills, "count": len(skills),
-            "totals": task_plan.skill_totals(),
-        })
 
 
     @_get_route("/v1/evolutions")
@@ -8491,42 +8109,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._fail_soft(e, state="unknown", changed=[], protected=[])
 
 
-    @_get_route(("qpath", "/v1/insight/heatmap"))
-    def _g_v1_insight_heatmap(self):
-        """能力热力图：工具使用频率 / 失败率 / 技能结晶 / 预激活命中。"""
-        try:
-            from urllib.parse import parse_qs, urlparse
-            qs = parse_qs(urlparse(self.path).query)
-            try:
-                days = int((qs.get("days") or ["30"])[0])
-            except (TypeError, ValueError):
-                days = 30
-            days = max(0, min(3650, days))
-            self._json(200, {"ok": True, "heatmap": _insight_heatmap(days)})
-        except Exception as e:  # noqa: BLE001
-            self._fail_soft(e, heatmap=None)
 
 
-    @_get_route(("qpath", "/v1/insight/report"))
-    def _g_v1_insight_report(self):
-        """自我述职：汇总一段时间的决策 / 目标 / 进化 / 任务 / 成长 / 用量。"""
-        try:
-            from urllib.parse import parse_qs, urlparse
-            qs = parse_qs(urlparse(self.path).query)
-            try:
-                days = int((qs.get("days") or ["7"])[0])
-            except (TypeError, ValueError):
-                days = 7
-            days = max(1, min(3650, days))
-            rep = _insight_report(days)
-            try:
-                import insight as _ins
-                md = _ins.render_report(rep, "自我述职")
-            except Exception:  # noqa: BLE001
-                md = ""
-            self._json(200, {"ok": True, "report": rep, "markdown": md})
-        except Exception as e:  # noqa: BLE001
-            self._fail_soft(e, report=None)
 
 
     @_get_route("/v1/situation")
@@ -8735,7 +8319,7 @@ class _Handler(BaseHTTPRequestHandler):
         """OpenAI 兼容端点（⑤b）：让本地 IDE / 其他客户端直接复用本机模型配置。
 
         非流式；鉴权沿用既有的 Bearer token（OpenAI 客户端默认发送 Authorization 头）。
-        insight：不注入工具循环（tools_enabled=False），保持与外部客户端语义一致。
+        API：不注入工具循环（tools_enabled=False），保持与外部客户端语义一致。
         """
         body = self._read_body()
         if body is None:
@@ -9431,18 +9015,6 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self._json(500, {"error": _friendly_error(e)})
 
-    @_post_route("/v1/skills/crystallize")
-    def _p_v1_skills_crystallize(self):
-        """技能结晶（G14）+ 宏录制（③a）：把成功工具链固化为指令库草稿与可执行 workflow。"""
-        n = _crystallize_skills()
-        wf = _crystallize_workflows()
-        self._json(200, {
-            "ok": True,
-            "created": n,
-            "skills": [p for p in _prompts_load_user() if p.get("auto_skill")],
-            "workflows": wf,
-            "workflows_created": len(wf),
-        })
 
 
     @_post_route("/v1/evolutions/restore")
@@ -9459,43 +9031,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, result)
 
 
-    @_post_route("/v1/failures/resolve")
-    def _p_v1_failures_resolve(self):
-        body = self._read_body()
-        if body is None:
-            self._json(400, {"error": "invalid json or body too large"})
-            return
-        result, err = _failures_action(body, "resolve")
-        if err:
-            self._json(400, {"error": err})
-        else:
-            self._json(200, result)
 
 
-    @_post_route("/v1/failures/reopen")
-    def _p_v1_failures_reopen(self):
-        body = self._read_body()
-        if body is None:
-            self._json(400, {"error": "invalid json or body too large"})
-            return
-        result, err = _failures_action(body, "reopen")
-        if err:
-            self._json(400, {"error": err})
-        else:
-            self._json(200, result)
 
 
-    @_post_route("/v1/failures/forget")
-    def _p_v1_failures_forget(self):
-        body = self._read_body()
-        if body is None:
-            self._json(400, {"error": "invalid json or body too large"})
-            return
-        result, err = _failures_action(body, "forget")
-        if err:
-            self._json(400, {"error": err})
-        else:
-            self._json(200, result)
 
 
     @_post_route("/v1/evolve_branches/detail")
@@ -9762,29 +9301,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True, "message": msg, "results": results, "plan": plan.payload()})
 
 
-    @_post_route("/v1/task_recipes/delete")
-    def _p_v1_task_recipe_delete(self):
-        """删除一条配方：body {recipe_id}。"""
-        body = self._read_body()
-        if body is None:
-            self._json(400, {"error": "invalid json or body too large"})
-            return
-        recipe_id = str(body.get("recipe_id") or "").strip()
-        ok = task_plan.delete_recipe(recipe_id)
-        self._json(200 if ok else 404, {"ok": ok})
 
 
-    @_post_route("/v1/task_skills/control")
-    def _p_v1_task_skills_control(self):
-        """P6-3：停用 / 启用 / 删除 / 预览技能轨迹。预览只计算，不写文件。"""
-        body = self._read_body()
-        if body is None:
-            self._json(400, {"error": "invalid json or body too large"})
-            return
-        ok, data, msg = task_plan.control_skill(
-            str(body.get("recipe_id") or ""), str(body.get("action") or ""),
-            str(body.get("goal") or ""))
-        self._json(200 if ok else 400, {"ok": ok, "data": data, "message": msg})
 
 
     @_post_route("/v1/config")
@@ -10417,49 +9935,8 @@ class _Handler(BaseHTTPRequestHandler):
         }
 
     @staticmethod
-    def _direct_task_recall(messages, mode, quiet_mode=False):
-        """P6-2：普通对话里历史任务追问强命中时，直接取归档结果，零模型调用。
-
-        任务模式、安静模式一律不直达；弱命中/歧义返回 None，继续走召回注入 + 模型路径。
-        """
-        if quiet_mode or str(mode or "") == "task":
-            return None
-        try:
-            users = [m for m in messages
-                     if isinstance(m, dict) and m.get("role") == "user"]
-            if not users:
-                return None
-            return task_plan.recall_direct(_msg_text(users[-1]))
-        except Exception as e:  # 召回失败不得影响正常对话
-            logger.warning("产物直达判定失败（降级模型路径）：%s", e)
-            return None
 
     @staticmethod
-    def _append_task_recall(messages, memory_text, quiet_mode=False):
-        """P5-2：把与当前问题相关的已完成任务摘要并入 memory_text 通道。
-
-        不改动 _inject_system_messages 的二元组契约；quiet_mode 时不注入（尊重安静模式）。
-        只注入一次，避免多轮对话重复占用上下文。
-        """
-        if quiet_mode:
-            return memory_text
-        try:
-            _user_texts = [
-                _msg_text(m) for m in messages
-                if isinstance(m, dict) and m.get("role") == "user"
-            ]
-            if not _user_texts:
-                return memory_text
-            recall = task_plan.recall_text(_user_texts[-1], limit=3)
-            if not recall:
-                return memory_text
-            existing = str(memory_text or "")
-            if "历史任务召回" in existing:
-                return memory_text
-            return f"{existing}\n\n{recall}" if existing else recall
-        except Exception:
-            logger.debug("任务召回注入失败（不影响对话）", exc_info=True)
-            return memory_text
 
     def _inject_system_messages(self, messages, cfg, pure_chat, quiet_mode=False):
         """系统提示与上下文装配（Provider 表驱动，见 context_providers.py）。
@@ -10472,7 +9949,6 @@ class _Handler(BaseHTTPRequestHandler):
         保持本方法的参数契约不变；仅在对话模式且非 quiet_mode 时替换基础 prompt。
         """
         import config_defaults
-        import stores as stores_mod
         # 设计决策：调用方（外部集成 / 直接调 /v1/chat 的第三方）若自带 system 消息，
         # 则尊重其自定义系统提示，**不再注入**任何 Provider 上下文（记忆/大脑/失败模式/
         # 自我状态/装配回执全跳过）——避免用本程序上下文覆盖调用方的系统设定。
@@ -10518,8 +9994,6 @@ class _Handler(BaseHTTPRequestHandler):
                 "trust_notice": _context_trust_notice,
                 "degrade_notice": _context_degrade_notice,
                 "egress_notice": _context_egress_notice,
-                "failures_text": lambda: stores_mod.failure_patterns_text(FAILURES_PATH),
-                "patterns_load": lambda: stores_mod.load_patterns(PATTERNS_PATH),
             },
         )
         out = _cp.assemble(ctx)
@@ -10554,14 +10028,6 @@ class _Handler(BaseHTTPRequestHandler):
             messages, memory_text = self._inject_system_messages(
                 messages, cfg, kwargs.get("pure_chat", False), quiet_mode
             )
-            # P6-2 产物直达：强命中的历史追问直接返回归档结果，本轮不调用模型
-            _direct = self._direct_task_recall(messages, body.get("mode"), quiet_mode)
-            if _direct is not None:
-                _answer, _card = _direct
-                self._json(200, {"content": _answer, "task_recall": _card,
-                                 "zero_model": True, "usage": None})
-                return
-            memory_text = self._append_task_recall(messages, memory_text, quiet_mode)
             if memory_text:
                 kwargs["memory_text"] = memory_text
             messages, comp_info = _compress_messages(
@@ -10666,21 +10132,6 @@ class _Handler(BaseHTTPRequestHandler):
             messages, memory_text = self._inject_system_messages(
                 messages, cfg, kwargs.get("pure_chat", False), quiet_mode
             )
-            # P6-2 产物直达：强命中的历史追问直接返回归档结果，本轮不调用模型
-            _direct = self._direct_task_recall(messages, body.get("mode"), quiet_mode)
-            if _direct is not None:
-                _answer, _card = _direct
-                reply_parts.append(_answer)
-                generated.append({"role": "assistant", "content": _answer})
-                send("content", {"text": _answer})
-                send("task_recall", _card)
-                send("metrics", {"zero_model": True, "rounds": 0, "gen_ms": 0})
-                _save_progress(force=True)
-                _notify_completed(ok=True)
-                send("done", {"session_id": job.sid})
-                job.finish("done")
-                return
-            memory_text = self._append_task_recall(messages, memory_text, quiet_mode)
             if memory_text:
                 kwargs["memory_text"] = memory_text
             messages, comp_info = _compress_messages(
@@ -10718,19 +10169,6 @@ class _Handler(BaseHTTPRequestHandler):
                             send("notice", {
                                 "text": (f"已恢复上次任务计划（{task_plan_obj.done_count()}/"
                                          f"{len(task_plan_obj.steps)}），继续执行未完成步骤。"),
-                                "level": "info",
-                            })
-                        # P4：配方复用 / 避坑套用对用户可见（一次做对，不返工）
-                        if task_plan_obj.recipe_id:
-                            send("notice", {
-                                "text": (f"命中已验证配方「{task_plan_obj.recipe_name}」，直接沿用步骤模板，"
-                                         "省去重复规划。"),
-                                "level": "info",
-                            })
-                        if task_plan_obj.pitfalls_applied:
-                            send("notice", {
-                                "text": (f"已套用 {len(task_plan_obj.pitfalls_applied)} 条历史避坑经验，"
-                                         "第一步就绕开已知的失败路径。"),
                                 "level": "info",
                             })
                         # P3-3：并发上限 + 同文件冲突避让；等待期间不阻塞其它会话。
@@ -10777,20 +10215,10 @@ class _Handler(BaseHTTPRequestHandler):
                 # 步骤验收工具执行后，立刻把最新计划推给前端（进度条实时更新）
                 if n == "task_step_done" and task_plan_obj is not None:
                     task_plan.clear_runtime_error(task_plan_obj.plan_id)
-                    # P5-1：把自上次验收以来累积的可重放工具调用归到本步，供技能沉淀
-                    try:
-                        _done_step = int((a or {}).get("step") or 0) if isinstance(a, dict) else 0
-                        if _done_step:
-                            task_plan.flush_tool_calls(task_plan_obj.plan_id, _done_step)
-                    except Exception as e:
-                        logger.warning("工具轨迹归属失败（不影响验收）：%s", e)
                     updated = task_plan.load(task_plan_obj.plan_id)
                     if updated is not None:
                         task_plan_obj = updated
                         send("task_plan", updated.payload())
-                elif n != "task_step_done" and task_plan_obj is not None:
-                    # P5-1：收集本步的真实工具调用（白名单内），等 task_step_done 归属
-                    task_plan.buffer_tool_call(task_plan_obj.plan_id, n, a)
 
             # 本轮「未正常完成」提示的去重标记：具体原因（截断/循环防护等）由
             # on_truncated 给出更精确的说明，避免再叠一句泛化提示。
@@ -10828,53 +10256,7 @@ class _Handler(BaseHTTPRequestHandler):
                 # 本轮新增消息（供断连兜底做「只追加本轮」的落盘，避免长会话丢历史）
                 "new_messages_out": generated,
             })
-            # P5-1 确定性技能：精确命中已验证技能时直接重放工具轨迹，零模型调用。
-            # 任一前置校验/执行失败 → 降级回模型路径（不返工、不假装完成）。
-            _skill_ok = None
-            if (_slot_ok and task_plan_obj is not None
-                    and getattr(task_plan_obj, "execution_mode", "model") == "deterministic"
-                    and not job.stop_event.is_set()):
-                _skill = task_plan.match_skill(task_plan_obj.goal)
-                if _skill is not None:
-                    # P6-4：开工前一次性告知将改动的文件（只告知，不追加复核轮）
-                    _pv = task_plan.preview_skill(_skill)
-                    if _pv.get("paths"):
-                        send("notice", {
-                            "text": (f"开工前预览：确定性技能将改动 {len(_pv['paths'])} 个文件"
-                                     f"（{'、'.join(os.path.basename(str(p)) for p in _pv['paths'][:4])}），零模型调用。"),
-                            "level": "info",
-                        })
-                    try:
-                        _sok, _smsg = task_plan.execute_skill(
-                            task_plan_obj, _skill,
-                            emit=lambda ev, data: send(ev, data))
-                        send("notice", {"text": _smsg, "level": "info" if _sok else "warn"})
-                        # P6-3：命中/失败记账；连续失败自动停用，坏技能不再反复占位
-                        try:
-                            _, _account_msg = task_plan.record_skill_outcome(
-                                str(_skill.get("recipe_id") or ""), _sok,
-                                len(_skill.get("_skill_calls") or []))
-                            if not _sok:
-                                send("notice", {"text": _account_msg, "level": "warn"})
-                        except Exception as e:
-                            logger.warning("技能结果记账失败（不影响执行）：%s", e)
-                        if _sok:
-                            _skill_ok = True
-                            ok = True
-                            _latest = task_plan.load(task_plan_obj.plan_id)
-                            if _latest is not None:
-                                task_plan_obj = _latest
-                                send("task_plan", _latest.payload())
-                        # 失败时 ok 保持初值，自然落入下方 client.chat 模型路径
-                    except Exception as e:
-                        logger.warning("确定性技能执行失败，降级模型路径：%s", e)
-                        task_plan.drop_tool_buffer(task_plan_obj.plan_id)
-                else:
-                    # 技能在两次调用之间被删/失效：降级为普通配方执行
-                    task_plan_obj.execution_mode = "model"
-                    task_plan.save(task_plan_obj)
-            if _skill_ok is None:
-                ok = client.chat(messages, **kwargs) if _slot_ok else False
+            ok = client.chat(messages, **kwargs) if _slot_ok else False
             if (_slot_ok and task_plan_obj is not None and not ok
                     and not job.stop_event.is_set()):
                 # 429 / 超时 / 断网等生成层异常：记录退避，交给续跑循环换方法重试。
@@ -10952,20 +10334,6 @@ class _Handler(BaseHTTPRequestHandler):
                 try:
                     final_plan, just_done = task_plan.finalize(task_plan_obj.plan_id)
                     final_plan = final_plan or task_plan_obj
-                    if just_done:
-                        # 沉淀配方：完成过的任务成为下次同类任务的已验证模板，省重复规划
-                        try:
-                            _recipe, _rnote = task_plan.save_recipe(final_plan)
-                            if _recipe:
-                                # 把配方 ID 回写计划：任务中心/归档据此显示「复用自哪个配方」，
-                                # 也让二次同类任务能在 from_dict 后带上 provenance。
-                                final_plan.recipe_id = str(_recipe.get("recipe_id") or "")
-                                final_plan.recipe_name = str(_recipe.get("name") or "")
-                                task_plan.save(final_plan)
-                            if _rnote:
-                                send("notice", {"text": _rnote, "level": "info"})
-                        except Exception as e:
-                            logger.warning("任务配方沉淀失败（不影响结果）：%s", e)
                     send("task_plan", final_plan.payload())
                     if not final_plan.all_done():
                         left = len(final_plan.steps) - final_plan.done_count()
@@ -10983,17 +10351,6 @@ class _Handler(BaseHTTPRequestHandler):
                                             "level": "warn"})
                 except Exception:
                     logger.exception("任务计划收尾失败（不影响本轮回复）")
-            # 任务记录：工具链写入工作目录 tasklog（对齐原程序 _record_tasklog）
-            try:
-                with _TOOL_CHAIN_LOCK:
-                    chain = list(_tool_chain()[:20])
-                user_msgs = [m for m in messages if m.get("role") == "user"]
-                if chain and user_msgs:
-                    _record_tasklog(str(user_msgs[-1].get("content") or "")[:40], chain)
-            except Exception as e:  # noqa: BLE001
-                import degrade
-                degrade.degrade("tasklog.record", e,
-                                "任务链未写入 tasklog，热图/任务统计会缺本次记录", critical=False)
             # 作业私有工具链随作业态回收（不再 clear 全局，避免清掉并发会话的链）
             st = _job_state()
             made_checkpoint = bool(st and st.checkpoint)

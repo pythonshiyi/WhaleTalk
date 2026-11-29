@@ -115,7 +115,6 @@ def _stub_pipeline(monkeypatch):
     monkeypatch.setattr(api_server, "_compress_messages", lambda m, cfg, client, *a, **k: (m, None))
     monkeypatch.setattr(api_server, "_record_usage", lambda *a, **k: None)
     monkeypatch.setattr(api_server, "_tool_bookkeeping", lambda *a, **k: None)
-    monkeypatch.setattr(api_server, "_record_tasklog", lambda *a, **k: None)
     monkeypatch.setattr(api_server, "_clear_auto_checkpoint", lambda: None)
     monkeypatch.setattr(api_server, "_notify_completed", lambda ok=True: None)
     monkeypatch.setattr(api_server, "_set_current_task", lambda title: None)

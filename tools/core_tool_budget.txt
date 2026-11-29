@@ -1,6 +1,6 @@
 # 核心工具预算清单（tools/check_tool_budget.py 维护）
 # 每行 = 一个内置工具（源码 @tool() 声明、进 _TOOL_ORDER）。
-# 当前共 170 项。新增/删除都必须走 waive 并留痕，理由见 core_tool_budget_log.txt。
+# 当前共 157 项。新增/删除都必须走 waive 并留痕，理由见 core_tool_budget_log.txt。
 agent_mail
 app_manage
 archive_files
@@ -13,17 +13,12 @@ batch_rename
 browser_navigate
 call_api
 cancel_schedule
-capability_heatmap
 chart_data
 chart_read
 chart_render
 clipboard_get
 clipboard_set
 code_lookup
-community_cycle
-community_post
-community_save
-community_status
 control_map
 create_capability
 create_doc
@@ -35,7 +30,6 @@ database_query_mysql
 database_query_postgres
 debug_screenshot
 delete_file
-delete_memory
 design_kit
 dev_plan
 doc_read
@@ -47,7 +41,6 @@ email_summary
 environment_info
 epub_read
 extract_archive
-failure_memory
 fetch_blocked
 fetch_url
 fetch_url_smart
@@ -101,12 +94,10 @@ project_map
 project_scaffold
 publish_draft
 qrcode
-query_memory_graph
 read_csv
 read_email
 read_excel
 read_file
-read_memory
 read_project_file
 recall_session
 request_permission
@@ -137,8 +128,6 @@ search_realtime
 search_web
 secret_store
 self_evolve
-self_profile
-self_report
 send_email
 send_webhook
 speech_to_text
@@ -155,7 +144,6 @@ track_web
 tts_save
 tts_speak
 tts_stop
-update_memory
 usage_report
 verify_files
 verify_output
@@ -169,5 +157,4 @@ write_code_project
 write_csv
 write_excel
 write_file
-write_memory
 xlsx_edit

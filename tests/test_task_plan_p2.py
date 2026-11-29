@@ -70,14 +70,11 @@ def test_control_pause_resume_retry_skip(tmp_path, monkeypatch):
     assert plan.all_done() is True
 
 
-def test_list_and_archive(tmp_path, monkeypatch):
+def test_list_plans(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     task_plan.complete_step("p2abc123", 1, "done", "已写入 a.txt")
     items = task_plan.list_plans(status="active", session_id="sess-1")
     assert len(items) == 1
     assert items[0]["done"] == 1
-
     plan = task_plan.load("p2abc123")
-    text = task_plan.archive_text(plan)
-    assert "任务归档" in text
-    assert "已写入 a.txt" in text
+    assert plan is not None and plan.done_count() == 1
