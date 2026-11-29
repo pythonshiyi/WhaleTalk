@@ -2,8 +2,10 @@
 
 全部题材无关：用合成镜头 / 合成 Ctx，不依赖任何外部工程与音频。
 """
-import numpy as np
 import pytest
+
+pytest.importorskip("numpy", reason="低分辨率渲染测试需要 numpy")
+import numpy as np  # noqa: E402
 
 from mvrender.lowres import LowResCanvas, LowResRenderer, get_style, plan, style
 from mvrender.lowres.synth import SyntheticCtx, synthetic_shots

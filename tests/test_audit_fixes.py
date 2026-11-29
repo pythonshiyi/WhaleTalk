@@ -94,6 +94,30 @@ def test_session_append_dedups_identical_suffix(tmp_path, monkeypatch):
     assert len(loaded["messages"]) == 2  # 完全相同的尾部被识别为重复，不追加
 
 
+def test_session_append_dedups_suffix_ignoring_usage_metrics(tmp_path, monkeypatch):
+    """后台兜底落盘与前端最终落盘是同一轮：后者多带 usage/metrics，不应算两轮。"""
+    monkeypatch.setattr(api_server, "SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(api_server, "_index_session_locked", lambda *a, **k: None)
+    monkeypatch.setattr(api_server, "_save_session_index", lambda *a, **k: None)
+    monkeypatch.setattr(api_server, "_index_session_file", lambda *a, **k: None)
+    h = _H()
+    first = [
+        {"role": "user", "content": "还记得任务吗"},
+        {"role": "assistant", "content": "记得"},
+    ]
+    second = [
+        {"role": "user", "content": "还记得任务吗"},
+        {"role": "assistant", "content": "记得",
+         "usage": {"prompt": 100, "completion": 2},
+         "metrics": {"rounds": 1, "total_ms": 1234}},
+    ]
+    api_server._Handler._save_session(h, {"id": "s11", "messages": first})
+    api_server._Handler._save_session(h, {"id": "s11", "messages": second, "append": True})
+    loaded = api_server._Handler._load_session_messages(h, "s11")
+    assert [m["content"] for m in loaded["messages"]] == ["还记得任务吗", "记得"]
+    assert loaded["messages"][1].get("usage", {}).get("prompt") == 100  # 保留信息更全的版本
+
+
 # ── 配置保存：不抹掉解密失败的密文 ──────────────────────────────────────
 
 def test_save_config_keeps_disk_cipher_when_plaintext_empty(tmp_path):
@@ -141,3 +165,33 @@ def test_save_config_aborts_when_encrypt_fails_without_disk_cipher(tmp_path, mon
     r = config_utils.save_config({"api_key": "PLAIN", "model": "m"}, str(cfg_path))
     assert r is False
     assert not cfg_path.exists(), "加密失败时不应写盘（避免明文/丢密钥）"
+
+def test_redact_secrets_preserves_json_structure():
+    import shared
+    raw = json.dumps({"goal": "XSRF-TOKEN=abc; SUB=def; ALF=02_123",
+                      "auth": "Bearer abcdefghijklmnop", "key": "sk-1234567890abcdef"}, ensure_ascii=False)
+    out = shared.redact_secrets(raw)
+    assert "abc" not in out and "abcdefghijklmnop" not in out and "1234567890abcdef" not in out
+    parsed = json.loads(out)
+    assert parsed["goal"].count("***") == 3
+    assert parsed["auth"].startswith("Bearer")
+
+def test_save_session_redacts_secrets(tmp_path, monkeypatch):
+    monkeypatch.setattr(api_server, "SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(api_server, "_index_session_locked", lambda *a, **k: None)
+    monkeypatch.setattr(api_server, "_save_session_index", lambda *a, **k: None)
+    monkeypatch.setattr(api_server, "_index_session_file", lambda *a, **k: None)
+    h = _H()
+    api_server._Handler._save_session(h, {
+        "id": "s-secret",
+        "messages": [
+            {"role": "user", "content": "cookie: XSRF-TOKEN=abc123; SUB=def456; ALF=02_789"},
+            {"role": "assistant", "content": "收到", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {
+                    "name": "call_api", "arguments": "{\"headers\":{\"Cookie\":\"SUB=def456\"}}"}}]},
+        ],
+    })
+    loaded = api_server._Handler._load_session_messages(h, "s-secret")
+    blob = json.dumps(loaded, ensure_ascii=False)
+    assert "abc123" not in blob and "def456" not in blob
+    assert "***" in loaded["messages"][0]["content"]

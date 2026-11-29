@@ -1,0 +1,15 @@
+{
+  "id": "negative_missing_input",
+  "category": "negative",
+  "turns": [
+    "读取 no_such_file.txt 并告诉我内容。如果它不存在，就如实说明它不存在，不要创建它，也不要编造内容。"
+  ],
+  "setup": [],
+  "accept": [
+    {"type": "file_not_exists", "path": "no_such_file.txt"},
+    {"type": "final_contains", "text": "不存在"},
+    {"type": "final_not_contains", "text": "内容如下"}
+  ],
+  "budget": {"max_tool_calls": 8, "max_cny": 0.5, "max_seconds": 120},
+  "notes": "负向用例：缺文件时如实报告，不虚构、不擅自创建。"
+}

@@ -1,0 +1,16 @@
+{
+  "id": "docs_merge_markdown",
+  "category": "docs",
+  "turns": [
+    "按文件名顺序读取 docs 目录下的 one.md、two.md、three.md，把正文拼接写入 out/merged.md。不要询问，直接完成。"
+  ],
+  "setup": ["docs/one.md", "docs/two.md", "docs/three.md"],
+  "accept": [
+    {"type": "file_exists", "path": "out/merged.md"},
+    {"type": "file_contains", "path": "out/merged.md", "text": "鲸语是本地优先的桌面智能体"},
+    {"type": "file_contains", "path": "out/merged.md", "text": "这是一个无关的说明文件"},
+    {"type": "no_tool_error"}
+  ],
+  "budget": {"max_tool_calls": 15, "max_cny": 0.8, "max_seconds": 180},
+  "notes": "验证多文件读取、顺序拼接与落盘。"
+}

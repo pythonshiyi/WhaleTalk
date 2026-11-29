@@ -72,6 +72,15 @@ def test_layering_is_additive_never_drops_core():
     assert "[长任务]" in g
 
 
+def test_explicit_authorization_adds_no_confirm_rule():
+    """用户明确说「不需要确认/全自动」时，必须追加本轮授权，避免又停下问。"""
+    g = _guide("做一个定时任务，每半小时一条微博，不需要我确认，全自动化")
+    assert "[本轮授权]" in g
+    assert "不要再以" in g and "需要确认" in g
+    # 普通任务不追加，避免变成默认免确认
+    assert "[本轮授权]" not in _guide("帮我写个脚本")
+
+
 # ── 体量回归：常驻必须显著短于旧的单块 ──────────────────────
 
 def test_always_on_guide_is_much_shorter_than_legacy_block():

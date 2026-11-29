@@ -321,7 +321,7 @@ function SchedulesBlock() {
   const [schedules, setSchedules] = React.useState([]);
   const [loaded, setLoaded] = React.useState(false);
   const [err, setErr] = React.useState("");
-  const [newS, setNewS] = React.useState({ action: "message", time: "09:00", text: "", name: "", off_peak: false, every: "", cron: "" });
+  const [newS, setNewS] = React.useState({ action: "message", time: "09:00", text: "", name: "", off_peak: false, every: "", cron: "", command: "" });
 
   const refetch = () => api.getSchedules()
     .then((d) => { setSchedules((d && d.schedules) || []); setErr(""); })
@@ -342,19 +342,21 @@ function SchedulesBlock() {
   };
 
   const add = () => {
-    if (!newS.text && newS.action !== "notify") return;
+    const isCommand = newS.action === "command";
+    if (isCommand ? !newS.command.trim() : (!newS.text && newS.action !== "notify")) return;
     const item = {
       name: newS.name || "定时任务",
       enabled: true,
       action: newS.action,
       off_peak: newS.off_peak,
-      text: newS.text || (newS.action === "notify" ? "定时提醒" : ""),
+      text: isCommand ? "" : (newS.text || (newS.action === "notify" ? "定时提醒" : "")),
+      ...(isCommand ? { command: newS.command.trim() } : {}),
     };
     if (newS.cron) item.cron = newS.cron;
     else if (newS.every) item.every = newS.every;
     else item.time = newS.time;
     save([...schedules, item]);
-    setNewS({ action: "message", time: "09:00", text: "", name: "", off_peak: false, every: "", cron: "" });
+    setNewS({ action: "message", time: "09:00", text: "", name: "", off_peak: false, every: "", cron: "", command: "" });
   };
 
   const del = (idx) => save(schedules.filter((_, i) => i !== idx));
@@ -392,6 +394,7 @@ function SchedulesBlock() {
               <button className="msg-op" onClick={() => del(i)}>✕</button>
             </div>
             {s.text && <div className="sched-text">{s.text}</div>}
+            {s.command && <div className="sched-text">命令：{s.command}</div>}
             {s.last_status && s.last_status !== "running" && (
               <div className={`sched-text ${s.last_status === "error" ? "is-err" : ""}`}>
                 上次结果：{s.last_status === "ok" ? "成功" : "失败"}
@@ -410,6 +413,7 @@ function SchedulesBlock() {
           <option value="notify">推送提醒</option>
           <option value="backup">备份</option>
           <option value="workflow">流程</option>
+          <option value="command">本机命令</option>
         </select>
         <select className="set-select" value={newS.every ? "every" : newS.cron ? "cron" : "time"} onChange={(e) => setNewS({ ...newS, every: "", cron: "", time: e.target.value === "time" ? "09:00" : newS.time })}>
           <option value="time">每日时间</option>
@@ -419,7 +423,9 @@ function SchedulesBlock() {
         {!newS.every && !newS.cron && <input className="set-select set-combo" value={newS.time} onChange={(e) => setNewS({ ...newS, time: e.target.value })} />}
         {newS.every !== "" && <input className="set-select set-combo" type="number" placeholder="分钟" value={newS.every} onChange={(e) => setNewS({ ...newS, every: e.target.value })} />}
         {newS.cron && <input className="set-select set-combo" placeholder="分 时 日 月 周，如 30 9 * * 1" value={newS.cron} onChange={(e) => setNewS({ ...newS, cron: e.target.value })} />}
-        <input className="set-select set-combo" placeholder="内容" value={newS.text} onChange={(e) => setNewS({ ...newS, text: e.target.value })} />
+        {newS.action === "command"
+          ? <input className="set-select set-combo" placeholder="本机命令（如 python run_once.py --any-topic）" value={newS.command} onChange={(e) => setNewS({ ...newS, command: e.target.value })} />
+          : <input className="set-select set-combo" placeholder="内容" value={newS.text} onChange={(e) => setNewS({ ...newS, text: e.target.value })} />}
         <button className="msg-op" onClick={() => setNewS({ ...newS, off_peak: !newS.off_peak })}>{newS.off_peak ? "🌙 错峰 ✓" : "🌙 高峰错峰"}</button>
         <button className="confirm-btn confirm-primary" onClick={add}>＋ 添加</button>
       </div>

@@ -1,10 +1,10 @@
-"""POST /v1/config 的记忆/大脑分层键持久化回归（修复「设置页开关不落盘」）。
+"""配置迁移回归：旧版默认 thinking=none 必须升级，用户显式选择必须尊重。
 
-背景：memory_enabled / auto_memory / quiet_mode 此前**不在** `_p_v1_config` 的白名单里，
-设置页点开关只改了前端乐观状态，后端静默丢弃 → 刷新即回弹。本测试锁定：
-- 新键（memory_harvest_mode / brain_persona_enabled / brain_continuity_enabled /
-  memory_inject_limit / memory_min_score）能写入并落盘；
-- 枚举/数值做校验（memory_harvest_mode 只收 pending/auto/off；min_score 夹到 [0,1]）。
+背景：v3.16.17 起产品默认思考档从 none 改为 auto，但 `config.json` 是用户本地文件，
+老配置里仍存着 none。任务模式的规划/选工具/自检都依赖推理，关闭后表现为「明显变笨」；
+而绝大多数用户不会主动去设置页改这一项。这里锁定两条边界：
+- 没有 `thinking_explicit` 标记的旧配置：none → auto（一次性迁移）；
+- 设置页保存过 thinking（含 none）：写 `thinking_explicit=True`，之后不再迁移。
 """
 import sys
 from pathlib import Path
@@ -44,30 +44,19 @@ def _run(monkeypatch, body):
     return captured
 
 
-def test_memory_brain_keys_persist(monkeypatch):
-    saved = _run(monkeypatch, {
-        "memory_enabled": False,
-        "auto_memory": False,
-        "quiet_mode": True,
-        "brain_persona_enabled": True,
-        "brain_continuity_enabled": False,
-        "memory_inject_limit": 3,
+def test_legacy_none_thinking_migrates_to_auto():
+    cfg = config_utils.normalize_config({"thinking": "none"})
+    assert cfg["thinking"] == "auto"
+
+
+def test_explicit_none_thinking_is_respected():
+    cfg = config_utils.normalize_config({
+        "thinking": "none",
+        "thinking_explicit": True,
     })
-    assert saved["memory_enabled"] is False
-    assert saved["auto_memory"] is False
-    assert saved["quiet_mode"] is True
-    assert saved["brain_persona_enabled"] is True
-    assert saved["brain_continuity_enabled"] is False
-    assert saved["memory_inject_limit"] == 3
+    assert cfg["thinking"] == "none"
 
 
-def test_harvest_mode_only_accepts_enum(monkeypatch):
-    assert _run(monkeypatch, {"memory_harvest_mode": "off"})["memory_harvest_mode"] == "off"
-    assert _run(monkeypatch, {"memory_harvest_mode": "AUTO"})["memory_harvest_mode"] == "auto"
-    # 非法值被忽略（不写入）
-    assert "memory_harvest_mode" not in _run(monkeypatch, {"memory_harvest_mode": "bogus"})
-
-
-def test_min_score_clamped(monkeypatch):
-    assert _run(monkeypatch, {"memory_min_score": 5})["memory_min_score"] == 1.0
-    assert _run(monkeypatch, {"memory_min_score": -3})["memory_min_score"] == 0.0
+def test_saving_thinking_marks_it_explicit(monkeypatch):
+    assert _run(monkeypatch, {"thinking": "none"})["thinking_explicit"] is True
+    assert _run(monkeypatch, {"thinking": "high"})["thinking_explicit"] is True

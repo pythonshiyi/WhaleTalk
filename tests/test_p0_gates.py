@@ -33,8 +33,7 @@ def test_golden_tasks_are_valid_and_unique():
         assert t.turns and all(x.strip() for x in t.turns)
         assert t.accept
         assert t.budget.get("max_seconds", 0) > 0
-    by_id = {t.id: t for t in tasks}
-    assert by_id["memory_update"].fresh_session_at == [3]
+    assert len({t.category for t in tasks}) >= 5, "黄金任务应覆盖多个能力域"
 
 
 def test_unknown_only_task_is_rejected():

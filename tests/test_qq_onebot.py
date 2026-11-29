@@ -113,11 +113,9 @@ def test_companion_reply_pipeline(tmp_path, monkeypatch):
                         lambda self, messages, cfg, pure, quiet: (messages, "MEM"))
     monkeypatch.setattr(api_server, "_compress_messages",
                         lambda messages, cfg, client, session_id=None, pure_chat=False: (messages, None))
-    saved, harvested = [], []
+    saved = []
     monkeypatch.setattr(api_server, "_save_session_detached",
                         lambda body: (saved.append(body), (body["id"], None))[1])
-    monkeypatch.setattr(api_server, "_chat_harvest",
-                        lambda *a, **k: harvested.append(k))
     captured = {}
 
     class _FakeClient:
@@ -143,7 +141,6 @@ def test_companion_reply_pipeline(tmp_path, monkeypatch):
     assert saved and saved[0]["persona_id"] == "p_xiaojing"
     assert saved[0]["messages"][0]["content"] == "在吗"
     assert saved[0]["messages"][0]["images"] == ["C:/tmp/a.jpg"]
-    assert harvested and harvested[0]["persona_id"] == "p_xiaojing"
 
 
 def test_handle_event_routes_private_message(tmp_path, monkeypatch):

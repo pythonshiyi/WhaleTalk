@@ -29,6 +29,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+import shared as _shared
+
 logger = logging.getLogger("whaletalk")
 
 _PLAN_DIR: Optional[str] = None
@@ -89,8 +91,11 @@ _QUEUE: List[Dict[str, Any]] = []
 _ACTIVE: Dict[str, Dict[str, Any]] = {}
 
 PLANNER_PROMPT = (
-    "你是任务规划器。只有目标需要多步执行/多次工具调用时才拆步，拆成 3-8 个可验收步骤，每步一句话，按执行顺序。"
-    "如果目标只需一次回答、简单查询，或用户明确要求不要调用工具，输出空计划。"
+    "你是任务规划器。先判断目标是否真的需要多步执行："
+    "只需一次回答、一次查询、一次读取/列出/统计，或用户明确说只读/不要调用工具时，"
+    "必须输出 {\"strategy\":\"general\",\"steps\":[]}，不要拆步。"
+    "只有确实需要多次工具调用、跨文件改动或长流程时，才拆成 3-8 个可验收步骤，每步一句话，按执行顺序。"
+    "用户明确说不需要确认/全自动时，不要把「先确认/等用户批准」写成步骤；直接执行并验收。"
     "步骤要具体到能判断是否完成；不要写“继续处理”这类空话。"
     "可并行、互不依赖的步骤给同一个 parallel_group；确实要等前一步结果的，用 depends_on 写前置步骤编号（从 1 开始）。"
     "同时给出 strategy：code/docs/data/research/general 之一。"
@@ -106,7 +111,57 @@ REPLAN_PROMPT = (
 
 NEW_TASK_HINTS = ("新任务", "重新开始", "换个任务", "重开一个任务")
 CONTINUE_HINTS = ("继续", "接着", "然后", "下一步", "剩下的", "没做完", "未完成", "恢复任务")
-SIMPLE_HINTS = ("只回复", "不要调用工具", "直接回答", "一句话回答", "简单说")
+SIMPLE_HINTS = ("只回复", "不要调用工具", "直接回答", "一句话回答", "简单说",
+                "just answer", "no tools", "one sentence", "keep it simple")
+
+# 「是否需要计划」的确定性判定（v3.28.1）。
+# 历史缺陷：任务模式对**每一条**消息都调用规划器，规划器返回空时还会用
+# _heuristic_steps 兜底；而兜底对「一句话目标」也会按分号/顺序词拆出 2+ 步。
+# 结果是「列出前 5 个文件」也会生成 5 步计划、读 69 个文件、跑几十轮工具——
+# 用户看到的是「很忙但没做对」。计划是长任务增强，不是任务模式的入口门槛。
+_PLAN_MULTI_HINTS = (
+    "首先", "然后", "接着", "最后", "第一步", "第二步", "第三步", "第四步", "第五步",
+    "再", "之后", "并且", "同时", "分别", "逐个", "逐条", "批量", "全部", "完整",
+    "全流程", "端到端", "调研", "研究", "分析", "实现", "开发", "重构", "迁移",
+    "部署", "修复", "排查", "测试", "验证", "搭建", "集成", "定时", "每半小时",
+    "每小时", "每天",
+    "first", "then", "next", "finally", "step 1", "step 2", "research", "analyze",
+    "implement", "refactor", "migrate", "deploy", "fix", "test", "verify", "build",
+    "integrate", "schedule", "every ",
+)
+_PLAN_SIMPLE_HINTS = (
+    "只读", "查看", "列出", "告诉我", "查一下", "统计一下", "读取", "显示",
+    "解释", "是什么", "多少", "几个", "几条", "哪些", "是否", "能否", "怎么",
+    "为什么", "翻译", "总结一下", "一句话",
+    "read-only", "list", "show me", "tell me", "what is", "how many", "which",
+    "read ", "explain", "translate", "summarize", "one-line",
+)
+
+
+def needs_plan(goal: str) -> bool:
+    """目标是否值得开长任务计划（纯函数，供 prepare 与测试使用）。
+
+    原则：**宁可不计划，也不要给简单任务套 5 步计划**。不计划时模型仍可
+    直接调工具完成任务；计划缺失的代价远小于「简单任务被拆成工程」。
+    """
+    text = str(goal or "").strip()
+    if not text:
+        return False
+    low = text.lower()
+    if any(h in low for h in SIMPLE_HINTS):
+        return False
+    if "只读" in text:
+        return False
+    # 用户已经写出显式步骤 → 值得建计划（按原文拆，贴合预期）
+    if _explicit_steps(text) or _heuristic_steps(text):
+        return True
+    # 短句 + 只读/问答意图 → 直接做，不规划
+    if len(text) <= 60 and any(h in text for h in _PLAN_SIMPLE_HINTS):
+        return False
+    # 长目标通常确实包含多个动作/约束
+    if len(text) >= 160:
+        return True
+    return any(h in low for h in _PLAN_MULTI_HINTS)
 
 _STEP_MARKERS = (
     "首先", "第一步", "第二步", "第三步", "第四步", "第五步",
@@ -161,6 +216,17 @@ def _workspace() -> str:
 
 def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _redact_obj(obj):
+    """递归脱敏嵌套结构（工具轨迹/证据里可能带 Cookie）。"""
+    if isinstance(obj, str):
+        return _shared.redact_secrets(obj)
+    if isinstance(obj, list):
+        return [_redact_obj(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _redact_obj(v) for k, v in obj.items()}
+    return obj
 
 
 def _norm_ids(value: Any) -> List[int]:
@@ -267,6 +333,21 @@ class TaskPlan:
         if not self.updated_at:
             self.updated_at = self.created_at
         self.steps = [_norm_step(s, i) for i, s in enumerate(self.steps, 1)]
+        # 计划会落盘并在下次注入；用户可能把 Cookie/API Key 粘进目标或证据。
+        # 落盘前统一脱敏，防止凭据长期留在 task_plans / recipes / 会话历史。
+        _raw_goal = str(self.goal or "")
+        _safe_goal = _shared.redact_secrets(_raw_goal)
+        self._secret_redacted = _safe_goal != _raw_goal
+        self.goal = _safe_goal[:500]
+        for _s in self.steps:
+            if isinstance(_s, dict):
+                _s["title"] = _shared.redact_secrets(str(_s.get("title") or ""))[:120]
+                if _s.get("evidence"):
+                    _s["evidence"] = _shared.redact_secrets(str(_s.get("evidence")))
+                if _s.get("last_error"):
+                    _s["last_error"] = _shared.redact_secrets(str(_s.get("last_error")))
+        self.step_traces = _redact_obj(self.step_traces)
+        self.recipe_name = _shared.redact_secrets(str(self.recipe_name or ""))[:120]
         self.strategy = str(self.strategy or "general")[:30]
         try:
             self.priority = int(self.priority or 0)
@@ -1316,6 +1397,12 @@ def save_recipe(plan: TaskPlan) -> Tuple[Optional[Dict[str, Any]], str]:
     """任务完成后沉淀配方：同名目标的步骤模板 + 成功证据，下次同类任务直接复用。"""
     if plan is None or not plan.all_done():
         return None, "任务未完成，不沉淀配方"
+    if getattr(plan, "_secret_redacted", False):
+        return None, "目标含敏感凭据，已脱敏且不沉淀配方"
+    if len(plan.steps) < 2:
+        return None, "单步任务不沉淀配方"
+    if not needs_plan(plan.goal):
+        return None, "简单任务不沉淀配方"
     tokens = sorted(_goal_tokens(plan.goal))
     if len(tokens) < 2:
         return None, "目标信息过少，不沉淀配方"
@@ -1512,7 +1599,11 @@ def match_recipe(goal: str) -> Optional[Dict[str, Any]]:
         rows = _load_store(_recipes_path())
         best, hit = 0.0, None
         for row in rows:
-            if not row.get("steps"):
+            if not row.get("steps") or row.get("disabled"):
+                continue
+            # 历史坏数据防御：名字里带凭据的配方永不参与匹配/注入。
+            _name = str(row.get("name") or "")
+            if _shared.redact_secrets(_name) != _name:
                 continue
             score = _jaccard(tokens, set(row.get("tokens") or []))
             if score > best:
@@ -2206,28 +2297,30 @@ def _parse_steps(text: str, goal: str) -> Tuple[List[Dict[str, Any]], str]:
 def create(client, goal: str, session_id: str, priority: Optional[int] = None) -> TaskPlan:
     """配方命中直接套用已验证步骤模板（省一次模型规划）；否则模型拆步/本地兜底。"""
     goal = str(goal or "").strip()
+    # 规划只需要任务意图，不需要凭证：先脱敏，避免 Cookie/API Key 进入规划请求与计划文件。
+    goal_safe = _shared.redact_secrets(goal)
     parts: List[str] = []
-    recipe = match_recipe(goal)  # P4-1：同类任务复用，跳过规划调用，也不撞 429
+    recipe = match_recipe(goal_safe)  # P4-1：同类任务复用，跳过规划调用，也不撞 429
     # P6-1：技能判定独立于配方阈值——换了文件名/内容后 Jaccard 可能掉到配方阈值以下，
     # 但结构骨架仍可命中；此时也必须跳过规划，直接确定性执行。
-    skill = match_skill(goal)
+    skill = match_skill(goal_safe)
     steps: List[Dict[str, Any]] = []
     strategy = ""
     source = skill or recipe
-    explicit = _explicit_steps(goal)
+    explicit = _explicit_steps(goal_safe)
     if source is not None:
         steps = [dict(s) for s in (source.get("steps") or [])]
         strategy = str(source.get("strategy") or "general")
     elif explicit:
         # 用户已给出显式步骤：按原文拆，跳过规划模型（贴合预期 + 省一次调用）
         steps = explicit
-        strategy = _guess_strategy(goal)
-    elif not any(h in goal for h in SIMPLE_HINTS):
+        strategy = _guess_strategy(goal_safe)
+    elif not any(h in goal_safe for h in SIMPLE_HINTS):
         try:
             client.chat(
                 [
                     {"role": "system", "content": PLANNER_PROMPT},
-                    {"role": "user", "content": goal[:2000]},
+                    {"role": "user", "content": goal_safe[:2000]},
                 ],
                 tools_enabled=False,
                 json_output=True,
@@ -2238,22 +2331,22 @@ def create(client, goal: str, session_id: str, priority: Optional[int] = None) -
         except Exception as e:
             logger.warning("任务规划模型不可用，改用本地拆步：%s", e)
             parts = []
-        steps, strategy = _parse_steps("".join(parts), goal)
+        steps, strategy = _parse_steps("".join(parts), goal_safe)
     if not steps:
-        steps = _heuristic_steps(goal)
+        steps = _heuristic_steps(goal_safe)
     plan_id = uuid.uuid4().hex[:12]
     if steps:
         capture_workspace_baseline(plan_id)
     return TaskPlan(
         plan_id=plan_id,
         session_id=str(session_id or ""),
-        goal=goal[:500],
+        goal=goal_safe[:500],
         steps=steps,
         strategy=strategy or "general",
-        priority=priority if priority is not None else priority_from_goal(goal),
+        priority=priority if priority is not None else priority_from_goal(goal_safe),
         recipe_id=str((source or {}).get("recipe_id") or ""),
         recipe_name=str((source or {}).get("name") or ""),
-        pitfalls_applied=[str(p.get("pitfall_id") or "") for p in match_pitfalls(goal)],
+        pitfalls_applied=[str(p.get("pitfall_id") or "") for p in match_pitfalls(goal_safe)],
         execution_mode="deterministic" if skill is not None else "model",
         skill_preview=preview_skill(skill) if skill is not None else {},
     )
@@ -2291,6 +2384,11 @@ def prepare(client, session_id: str, goal: str, priority: Optional[int] = None) 
             prev.status = "cancelled"
             prev.updated_at = _now()
             save(prev)
+    # 简单任务不建计划：直接让模型调工具做完。
+    # 注意：这里**不能**给配方/技能开例外——否则一次被过度拆步的任务会沉淀成
+    # 配方，之后同类简单请求继续复用那套 5 步计划，形成自我强化的「越做越大」。
+    if not needs_plan(text):
+        return None
     plan = create(client, text, session_id, priority=priority)
     if not plan.steps:
         return None

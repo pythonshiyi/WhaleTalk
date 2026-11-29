@@ -52,6 +52,22 @@ def _upgrade_legacy_system_prompt(value: str) -> str:
         return DEFAULT_SYSTEM_PROMPT
     return value
 
+
+def _upgrade_legacy_thinking(cfg) -> None:
+    """旧版默认思考档是 none；升级后若用户从未显式改过，自动切到 auto。
+
+    为什么必须迁移：none 会彻底关闭推理，任务模式却仍按多步工具调用设计——
+    结果是模型在规划/选工具/自检上明显变笨，而用户通常不会去设置页改这一项。
+    判定「显式改过」靠 `thinking_explicit`：设置页保存过 thinking 才会写该标记；
+    老配置没有标记，按旧默认处理。用户之后主动选 none 会被尊重。
+    """
+    if str(cfg.get("thinking") or "") != "none":
+        return
+    if cfg.get("thinking_explicit"):
+        return
+    cfg["thinking"] = "auto"
+    logger.info("检测到旧版默认思考档 none，已自动升级为 auto（可在设置页改回）")
+
 # ── 配置进程内缓存 ──────────────────────────────────────
 # 键 = 配置文件绝对路径；值 = (stat 签名, 规范化+解密后的 dict)。
 # 每次 load 仅 stat（廉价）：签名命中则返回深拷贝，跳过读盘 + DPAPI 解密 + 规范化。
@@ -116,6 +132,7 @@ def normalize_config(cfg):
             seed = ""
     cfg["seed"] = seed
 
+    _upgrade_legacy_thinking(cfg)
     if cfg.get("thinking") not in THINKING_MODES:
         cfg["thinking"] = "high"
     if cfg.get("scenario") not in SCENARIOS:

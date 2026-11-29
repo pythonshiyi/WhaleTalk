@@ -98,7 +98,7 @@ def test_failure_action_requires_selector(fail_paths):
 
 
 def test_failure_memory_tool_roundtrip(fail_paths):
-    from agent_tools.tool_brain import failure_memory
+    from agent_tools.tool_task import failure_memory
 
     empty = failure_memory("list")
     assert "没有" in empty
@@ -120,7 +120,7 @@ def test_failure_memory_tool_roundtrip(fail_paths):
 
 
 def test_failure_memory_tool_requires_injected_path(monkeypatch):
-    from agent_tools.tool_brain import failure_memory
+    from agent_tools.tool_task import failure_memory
 
     monkeypatch.setattr(dc, "FAILURES_FILE", None)
     assert "路径未注入" in failure_memory("list")

@@ -1,7 +1,10 @@
 """mv_scene（题材无关场景基元库）回归：契约（形状/范围/确定性/动画）+ 选景。"""
-import numpy as np
+import pytest
 
-import mv_scene as S
+pytest.importorskip("numpy", reason="MV 场景测试需要 numpy")
+import numpy as np  # noqa: E402
+
+import mv_scene as S  # noqa: E402
 
 
 def test_all_scenes_contract():

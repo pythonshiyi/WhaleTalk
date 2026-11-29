@@ -202,6 +202,68 @@ register(Provider(
 ))
 
 
+def _persona_memory_enabled(ctx):
+    """角色记忆只在「对话模式 + 绑定了角色 + 非纯净模式」注入。"""
+    return bool(ctx.pure_chat and not ctx.quiet_mode and ctx.dep("persona_id"))
+
+
+def _provide_persona_memory(ctx):
+    """当前角色自己的记忆：与全局事实隔离，按本轮问题做简单相关度排序。
+
+    历史回归：移除大脑/长期记忆时，把这个 Provider 一并删了，但产品明确保留
+    「角色卡与角色记忆」。结果是角色能记住（写入正常）却在对话里永远想不起来。
+    """
+    pid = str(ctx.dep("persona_id") or "").strip()
+    loader = ctx.dep("persona_memory_load")
+    if not pid or not callable(loader):
+        return None
+    try:
+        items = loader(pid) or []
+    except Exception as e:  # noqa: BLE001 - 读角色记忆失败不应影响对话
+        import degrade
+        degrade.degrade("context.persona_memory.load", e,
+                        "角色记忆读取失败，本轮不注入（角色会暂时失忆）", critical=False)
+        return None
+    if not items:
+        return None
+    try:
+        limit = int(ctx.cfg.get("memory_inject_limit") or 6)
+    except (TypeError, ValueError):
+        limit = 6
+    limit = max(1, min(20, limit))
+    query = _last_user_query(ctx)
+    try:
+        import persona_memory as _pm
+        picked = _pm.rank(pid, query, limit=limit)
+    except Exception:
+        # 排序失败退回最近条目；不因检索层不可用而完全不注入。
+        picked = items[-limit:]
+    if not picked:
+        return None
+
+    def _text(f):
+        return str(f.get("text") or f.get("value") or "").strip()
+
+    lines = [
+        "[角色记忆] 以下是「{}」与用户相处中记下的事，只属于当前角色；"
+        "可自然使用，但不要逐条复述，也不要当成全局事实。".format(
+            str(ctx.dep("persona_name") or "当前角色")[:40])
+    ]
+    for f in picked:
+        text = _text(f)
+        if text:
+            lines.append(f"- {text[:200]}")
+    return "\n".join(lines) if len(lines) > 1 else None
+
+
+register(Provider(
+    name="context.persona_memory", priority=12, provide=_provide_persona_memory,
+    enabled=_persona_memory_enabled, budget=3000, critical=False,
+    deps=("persona_id", "persona_memory_load"),
+    skip_reason="未绑定角色、纯净对话，或非对话模式",
+))
+
+
 def _provide_trust(ctx):
     """信任内核自我完整性：仅存在未声明改动/告警时非空（干净时零 token）。"""
     notice = ctx.dep("trust_notice")()
@@ -288,6 +350,8 @@ def _provide_patterns(ctx):
         # 不进注入。旧数据没有 hits 字段 → 视为 1，同样不注入（存量噪声自然失效）。
         if tool in getattr(_shared, "PATTERN_SKIP_TOOLS", ()):
             continue
+        if _shared.is_tool_failure(str(p.get("result") or "")):
+            continue  # 历史坏数据：失败结果不得作为「已验证工具链」注入
         if int(p.get("hits") or 1) < _min_hits:
             continue
         if tool in _GENERIC_TOOLS:

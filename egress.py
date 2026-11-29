@@ -68,6 +68,10 @@ EGRESS_SPECS = {
         "channel": "publish", "target": ("platform", "title"),
         "payload": ("title", "content"),
     },
+    "weibo_publish": {
+        "channel": "publish", "target": ("platform", "target"),
+        "payload": ("text",),
+    },
     "send_webhook": {
         "channel": "webhook", "target": ("url", "channel", "webhook"),
         "payload": ("title", "text"),

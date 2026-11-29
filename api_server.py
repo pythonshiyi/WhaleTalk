@@ -3341,6 +3341,10 @@ def _record_success_pattern(name, args, result):
         raw_result = str(result or "").strip()
         if not raw_result or raw_result.lower() in ("ok", "success", "true", "done"):
             return
+        # 失败结果绝不能沉淀成「成功模式」：历史 self_evolve 回滚信息就是这样
+        # 被当成已验证工具链，下一次又引导模型复用坏补丁。
+        if _shared.is_tool_failure(raw_result):
+            return
         if tool.lower().startswith("tool") and tool[4:].isdigit():
             return
 
@@ -3397,6 +3401,12 @@ def _record_success_pattern(name, args, result):
     except Exception as e:  # noqa: BLE001
         # 不再静默：写盘失败 / JSON 损坏 / 字段类型异常此前被 except: pass 吞掉
         logger.warning("成功模式记账失败（本次不沉淀）：%s", e)
+        try:
+            import degrade
+            degrade.degrade("api.success_pattern", e,
+                            "成功模式未沉淀（下次同类任务少一条已验证路径）", critical=False)
+        except Exception:  # silent-except: 记账失败不得掩盖原始异常
+            pass
 
 
 def _audit(action, target, detail=""):
@@ -4660,6 +4670,9 @@ def _schedules_save(body):
             "last_result": str(s.get("last_result") or "")[:300],
             "last_duration": round(float(s.get("last_duration") or 0), 2) if str(s.get("last_duration") or "0").replace(".", "", 1).isdigit() else 0,
             "text": str(s.get("text") or ""),
+            # action=command 时执行的本机命令（如定时跑 run_once.py）。
+            # 与 text 分开存，避免长命令挤占消息内容，也便于前端以后单独展示。
+            "command": str(s.get("command") or "")[:1000],
             "name": str(s.get("name") or "")[:40],
         }
         if s.get("off_peak"):
@@ -4961,6 +4974,24 @@ def _dispatch_schedule(s, action):
                 result = f"流程已执行：{name}"
             else:
                 result = "流程名为空，已跳过"
+        elif action == "command":
+            # 定时跑本机命令（不进模型，适合 run_once.py 这类已固化的流水线）。
+            # 命令来自本机 schedules.json，与 run_command 工具同属「用户授权本机执行」；
+            # 这里仍加超时/无窗口/输出截断，避免挂死调度线程。
+            cmd = str(s.get("command") or "").strip()
+            if not cmd:
+                return False, "command 为空"
+            try:
+                proc = subprocess.run(
+                    cmd, shell=True, capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=600,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except subprocess.TimeoutExpired:
+                return False, "命令执行超时（600 秒）"
+            out = ((proc.stdout or "") + (proc.stderr or "")).strip()
+            result = f"退出码 {proc.returncode}" + (f"：{out[:400]}" if out else "")
+            return proc.returncode == 0, result
         else:
             _headless_chat(str(s.get("text") or "").strip())
             result = "消息任务已执行"
@@ -7636,9 +7667,11 @@ class _Handler(BaseHTTPRequestHandler):
                 return None, "非法消息结构"
             item = {
                 "role": str(m.get("role") or ""),
-                "content": str(m.get("content") or "")[:MAX_MSG_CHARS],
+                # 历史落盘前脱敏：用户粘过的 Cookie/API Key 不应长期留在会话库，
+                # 更不应在下次会话被当成上下文重新注入。
+                "content": shared.redact_secrets(str(m.get("content") or ""))[:MAX_MSG_CHARS],
             }
-            rc = str(m.get("reasoning_content") or "")
+            rc = shared.redact_secrets(str(m.get("reasoning_content") or ""))
             if rc:
                 item["reasoning_content"] = rc[:MAX_MSG_CHARS]
             tc = m.get("tool_calls")
@@ -7646,6 +7679,11 @@ class _Handler(BaseHTTPRequestHandler):
                 # 不截断 tool_calls：条数必须与随后保存的 tool 结果一一对应，
                 # 截到 16 条会让 17+ 条 tool 结果变成孤儿（重载后错挂到别的回合，
                 # 重发时被 `_sanitize_messages` 丢弃 → 长任务历史失忆）。
+                try:
+                    tc = json.loads(shared.redact_secrets(
+                        json.dumps(tc, ensure_ascii=False)))
+                except (TypeError, ValueError):  # silent-except: 脱敏失败保留原结构，避免丢 tool_calls
+                    pass
                 item["tool_calls"] = tc
             if m.get("role") == "tool" and m.get("tool_call_id"):
                 item["tool_call_id"] = str(m["tool_call_id"])[:128]
@@ -7746,12 +7784,40 @@ class _Handler(BaseHTTPRequestHandler):
                 # 最终保存：用最终回合就地替换生成期的在制回合（不重复追加 user）。
                 saved_msgs = _replace_inprogress(old_msgs, clean)
             else:
-                # 防重复：**仅当本轮消息恰好是既有会话的尾部**（完全相同的最后 N 条）才跳过。
+                # 防重复：**仅当本轮消息恰好是既有会话的尾部**才跳过。
                 # 旧实现按「首条 user 内容在最近 50 条里出现过」判定，会把用户合法的重复回合
                 # （「继续」「好的」）整轮丢弃（含助手回复与工具结果）——是数据丢失，已改。
+                #
+                # 比较时忽略 usage/metrics/time/reasoning_content：后台作业兜底落盘
+                # （无订阅者）与前端最终落盘是同一回合的两次保存，后者多带用量统计；
+                # 旧逻辑按完整 dict 比较会判定「不同」→ 同一轮 user+assistant 被存两遍。
+                # 实测长会话因此出现重复问答，上下文翻倍、模型被自己的旧回答带偏。
+                def _turn_sig(m):
+                    if not isinstance(m, dict):
+                        return ("", "", "", "")
+                    c = m.get("content")
+                    if not isinstance(c, str):
+                        try:
+                            c = json.dumps(c, ensure_ascii=False, sort_keys=True)
+                        except (TypeError, ValueError):
+                            c = str(c)
+                    tc = m.get("tool_calls")
+                    try:
+                        tcs = json.dumps(tc, ensure_ascii=False, sort_keys=True) if tc else ""
+                    except (TypeError, ValueError):
+                        tcs = str(tc)
+                    return (str(m.get("role") or ""), c, tcs,
+                            str(m.get("tool_call_id") or ""))
+
                 n = len(clean)
-                dup_found = bool(n) and len(old_msgs) >= n and old_msgs[-n:] == clean
-                saved_msgs = old_msgs + clean if not dup_found else old_msgs
+                dup_found = False
+                if n and len(old_msgs) >= n:
+                    old_tail = old_msgs[-n:]
+                    dup_found = all(_turn_sig(a) == _turn_sig(b)
+                                    for a, b in zip(old_tail, clean))
+                # 命中重复时用 clean 覆盖旧尾部：同一轮的前端最终保存通常比后台兜底
+                # 多带 usage/metrics，保留信息更全的那份。
+                saved_msgs = (old_msgs[:-n] + clean) if dup_found else (old_msgs + clean)
         # 会话级累计（输入/输出/缓存 + 平均输出速率）：由消息的 usage/metrics 汇总，
         # append 场景下对「旧消息 + 新消息」整体求和，保证连续对话累计正确。
         usage_total = {"prompt": 0, "completion": 0, "cache_hit": 0, "cache_miss": 0}
@@ -9766,6 +9832,9 @@ class _Handler(BaseHTTPRequestHandler):
                             pass
                     else:
                         cfg[k] = str(v)[:500]
+            # 用户显式保存过思考档 → 不再把 none 当旧默认迁移（设置页想关思考是合法选择）
+            if "thinking" in body and body.get("thinking") is not None:
+                cfg["thinking_explicit"] = True
             # 记忆自动提炼落地方式：仅接受枚举值（pending/auto/off）
             if body.get("memory_harvest_mode") is not None:
                 _hvm = str(body["memory_harvest_mode"]).strip().lower()

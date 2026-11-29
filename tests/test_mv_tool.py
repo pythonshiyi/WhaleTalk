@@ -71,7 +71,7 @@ def test_report_pass_and_fail():
     ok = tm._mv_report("plan", {"BPM": 96}, [("甲", True, ""), ("乙", True, "")])
     assert "PASS" in ok and "判定：" in ok
     bad = tm._mv_report("render", {}, [("甲", True, ""), ("乙", False, "缺口 3s")])
-    assert "FAIL" in bad and "不得宣称完成" in bad
+    assert "FAIL" in bad and "不要说成完成" in bad
 
 
 # ── 错误路径（不触网/不跑 MV） ────────────────────────────────────────────

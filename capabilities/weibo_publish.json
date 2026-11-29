@@ -1,0 +1,84 @@
+{
+  "api": "whaletalk.tool/1",
+  "meta": {
+    "name": "微博发布",
+    "version": "1.1.0",
+    "author": "WhaleTalk",
+    "bundled": false,
+    "description": "按需装载的微博发布能力：仅当用户提到「发微博」时才出现在工具列表里"
+  },
+  "capabilities": [
+    {
+      "name": "p_weibo_publish",
+      "description": "发布一条微博。默认只做预检不发送（confirm=true 且 visible=1），要真正公开外发须同时传 confirm=false 与 visible=0。仅在用户明确要求「发微博 / 发一条微博」时使用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "微博正文（≤2000 字，可含 #话题#）"
+          },
+          "visible": {
+            "type": "string",
+            "enum": ["0", "1"],
+            "description": "0=公开 / 1=仅自己可见（默认 1，先自测再公开）"
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "默认 true=只预检不发送；false=真正发布（不可撤销）"
+          }
+        },
+        "required": ["text"]
+      },
+      "exec": {
+        "type": "python",
+        "entry": "weibo_exec:publish"
+      },
+      "perms": {
+        "net": true,
+        "python": true,
+        "files": []
+      },
+      "groups": ["🗣 社交发布"],
+      "phrases": "发微博 发布微博",
+      "preactivate": [["微博", "发微博", "发博"]],
+      "io": {
+        "max_chars": 4000
+      },
+      "budget": {
+        "timeout": 60,
+        "write": false
+      },
+      "examples": []
+    },
+    {
+      "name": "p_weibo_check_login",
+      "description": "检测微博 Cookie 是否仍然有效（发博前预检）。返回「有效」或错误原因。仅在用户提到微博登录状态、或发博前需要确认时使用。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "exec": {
+        "type": "python",
+        "entry": "weibo_exec:check_login"
+      },
+      "perms": {
+        "net": true,
+        "python": true,
+        "files": []
+      },
+      "groups": ["🗣 社交发布"],
+      "phrases": "微博登录状态",
+      "preactivate": [["微博登录", "微博状态"]],
+      "io": {
+        "max_chars": 2000
+      },
+      "budget": {
+        "timeout": 30,
+        "write": false
+      },
+      "examples": []
+    }
+  ]
+}

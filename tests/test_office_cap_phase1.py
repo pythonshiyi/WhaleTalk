@@ -10,9 +10,12 @@
 """
 import os
 
-from openpyxl import Workbook
+import pytest
 
-import deepseek_client as dc
+pytest.importorskip("openpyxl", reason="表格能力测试需要 openpyxl")
+from openpyxl import Workbook  # noqa: E402
+
+import deepseek_client as dc  # noqa: E402
 
 
 def _perm(tmp_path):

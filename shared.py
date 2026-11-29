@@ -398,6 +398,9 @@ TOOL_RESULT_FAIL_PREFIXES = (
     "错误", "权限拒绝", "超时", "（用户停止", "工具执行失败", "工具参数",
     # 工具「未达成目标」的口径（此前这些返回被判成成功，失败记忆/自动消解失真）：
     "未能", "未识别", "未听到", "未检测到", "未能定位",
+    # 自进化/补丁类工具的历史返回没带「错误：」前缀，但语义明确是失败。
+    # 不纳入会让失败被记成「成功模式」，下次还把坏补丁当经验复用。
+    "进化验证未通过", "进化验证通过但", "补丁未能全部应用",
 )
 
 # ── 进程退出码的「语义」判定（run_python / run_command 共用）──────────────
@@ -423,6 +426,44 @@ def is_tool_failure(result):
     """
     s = str(result or "").lstrip()
     return any(s.startswith(p) for p in TOOL_RESULT_FAIL_PREFIXES)
+
+
+# ── 凭据脱敏（任务计划/配方/历史落盘前）────────────────────────────────
+# 用户可能把整段 Cookie 粘进对话；计划/配方会把 goal 落盘并在下次注入。
+# 不脱敏会让 Cookie 永久留在 data/task_plans、配方库和会话历史里。
+_SECRET_KV_RE = re.compile(
+    r"(?i)\b(XSRF-TOKEN|SCF|SUB|SUBP|ALF|WBPSESS|SSOLoginState|"
+    r"api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret)"
+    # 值里排除引号/括号/反斜杠：避免把 JSON 的闭合引号、逗号一起吃掉，
+    # 造成 sessions/task_plans 落盘后 JSON 损坏。
+    r"[ \t]*[=:][ \t]*([^;\s,，。；\"'\\<>{}()\[\]]+)"
+)
+_SECRET_BEARER_RE = re.compile(r"(?i)\b(Bearer)\s+([A-Za-z0-9._\-]{8,})")
+_SECRET_PREFIX_RE = re.compile(r"\b(sk-[A-Za-z0-9._\-]{8,}|oc_[A-Za-z0-9._\-]{8,})\b")
+_COOKIE_SECRET_KEYS = frozenset({
+    "xsrf-token", "scf", "sub", "subp", "alf", "wbpsess", "ssologinstate",
+})
+
+
+def _redact_kv(m):
+    key = m.group(1)
+    val = m.group(2)
+    # Cookie 字段一律脱敏；通用 token/password 只在值足够长时脱敏，
+    # 避免把正常文本里的「token: 100」「password: 短」误伤。
+    if key.lower() not in _COOKIE_SECRET_KEYS and len(val) < 8:
+        return m.group(0)
+    return f"{key}=***"
+
+
+def redact_secrets(text) -> str:
+    """把常见的凭据形态替换成 ***；用于计划/配方/历史落盘，不改变运行凭证。"""
+    s = str(text or "")
+    if not s:
+        return s
+    s = _SECRET_KV_RE.sub(_redact_kv, s)
+    s = _SECRET_BEARER_RE.sub(lambda m: f"{m.group(1)} ***", s)
+    s = _SECRET_PREFIX_RE.sub(lambda m: m.group(1)[:3] + "***", s)
+    return s
 
 
 def format_process_result(rc, output, *, kind="命令", workspace=None, timeout=None):
@@ -560,9 +601,16 @@ _SEARCH_SKIP_DIRS = {".git", "__pycache__", ".venv", "node_modules", "dist", "bu
 #   ③ 频次：同一形状出现 ≥2 次才允许注入（首次只积累，不展示）。
 PATTERN_SKIP_TOOLS = frozenset({
     "search_web", "search_realtime", "search_github", "fetch_url", "fetch_url_smart",
-    "read_file", "list_dir", "search_local", "browser_navigate", "web_screenshot",
+    "read_file", "read_project_file", "list_dir", "search_local",
+    "browser_navigate", "web_screenshot",
     "run_command", "run_python", "image_understand", "get_status", "recall_session",
     "tts_speak", "screen_capture", "ocr_image", "send_email", "read_email",
+    # 编排/交互类：参数是任务上下文而不是可复用形状；especially self_evolve
+    # 的失败结果曾被当成「成功模式」注入，教模型复用占位符补丁。
+    "self_evolve", "create_evolution", "create_capability", "task_step_done",
+    "ask_user", "write_code_project",
+    # 网络请求的参数可能含 Cookie/Token；沉淀进 patterns.json 是敏感信息泄漏。
+    "call_api",
 })
 
 PATTERN_VOLATILE_ARG_KEYS = frozenset({

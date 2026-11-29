@@ -1,4 +1,5 @@
-"""定时任务：稳定 id、启停字段、上次结果回写。"""
+"""定时任务：稳定 id、启停字段、上次结果回写、本机命令动作。"""
+import sys
 import time
 
 import api_server
@@ -29,3 +30,17 @@ def test_schedule_save_get_and_mark_result(tmp_path, monkeypatch):
     assert items[0]["id"] == sid
     assert items[0]["enabled"] is False
     assert items[0]["last_status"] == "error"
+
+
+def test_schedule_command_action_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setattr(api_server, "SCHEDULES_PATH", str(tmp_path / "schedules.json"))
+    cmd = f'"{sys.executable}" -c "print(12345)"'
+    res, err = api_server._schedules_save({"schedules": [{
+        "enabled": True, "action": "command", "name": "命令", "every": "30",
+        "command": cmd,
+    }]})
+    assert err is None and res["ok"] is True
+    item = api_server._schedules_get()["schedules"][0]
+    assert item["command"] == cmd
+    ok, msg = api_server._dispatch_schedule(item, "command")
+    assert ok and "12345" in msg

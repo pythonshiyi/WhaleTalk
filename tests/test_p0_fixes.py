@@ -5,7 +5,7 @@
 2. 插件市场安装 fail-closed：既无 sha256 也无签名 → 拒绝；sha256 不符 → 拒绝。
 3. 批量删除会话：全部失败时不再谎报成功。
 4. 会话落盘走 atomic_json_write；写失败要显式报错，不静默。
-5. 流式作业链路触发自动记忆提炼（此前只在非流式路径调用 → auto_memory 失效）。
+5. 流式作业提前结束原因回传（on_truncated 接线，不再静默结束）。
 """
 import os
 import sys
@@ -97,18 +97,7 @@ def test_save_session_reports_atomic_write_failure(tmp_path, monkeypatch):
     assert sid is None and err and "写入失败" in err
 
 
-# ── 5. 流式作业触发自动记忆提炼 ──────────────────────────────────────
-
-class _MemoClient:
-    def chat(self, messages, **kwargs):
-        cb = kwargs.get("on_content")
-        if cb:
-            cb("记住：我在用鲸语")
-        out = kwargs.get("new_messages_out")
-        if out is not None:
-            out.append({"role": "assistant", "content": "记住：我在用鲸语"})
-        return True
-
+# ── 5. 流式作业提前结束原因回传 ──────────────────────────────────────
 
 class _JobH(api_server._Handler):
     def __init__(self):
@@ -132,18 +121,6 @@ def _stub_pipeline(monkeypatch):
     monkeypatch.setattr(api_server, "_set_current_task", lambda title: None)
     monkeypatch.setattr(api_server, "_LAST_TOOL_CHAIN", [])
     monkeypatch.setattr(api_server, "_save_job_turn", lambda *a, **k: None)
-
-
-def test_stream_job_triggers_memory_harvest(monkeypatch):
-    _stub_pipeline(monkeypatch)
-    called = []
-    monkeypatch.setattr(api_server, "_chat_harvest", lambda *a, **k: called.append(a))
-    h = _JobH()
-    job = api_server._ChatJob("st-mem", "sid-mem", "gw-mem")
-    body = {"messages": [{"role": "user", "content": "hi"}]}
-    api_server._Handler._run_chat_job_thread(
-        h, job, body, [{"role": "user", "content": "hi"}])
-    assert called, "流式作业正常结束后应触发自动记忆提炼（此前从未调用 → auto_memory 失效）"
 
 
 class _TruncClient:

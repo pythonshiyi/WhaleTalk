@@ -6,6 +6,8 @@
 3. 验证链不完整（缺 ruff/pytest）时**拒绝演进**——宁可不动，也不假装验证过；
 4. 边界判定发生在任何 git 操作之前（不合规不留下分支或脏工作区）。
 """
+import os
+
 import config_defaults
 import deepseek_client  # noqa: F401  —— 先建立注册表；agent_tools 的导入顺序是契约
 import agent_tools.tool_system as ts
@@ -72,6 +74,29 @@ def test_self_evolve_auto_guard_blocks_before_any_git(monkeypatch, tmp_path):
     assert "auto 档不接受" in out
     assert not (tmp_path / ".git").exists()
     assert (tmp_path / "permissions.py").exists() is False   # 也没写盘
+
+
+# ── 3b. 带测试的补丁必须只跑该测试，而不是全量套件 ──────────────────────
+
+def test_evolve_failure_is_classified_as_tool_failure():
+    """自进化回滚不能算成功：否则失败记忆不记、成功模式还会把它当经验。"""
+    import shared
+    assert shared.is_tool_failure("进化验证未通过，已回滚到 main 分支")
+    assert shared.is_tool_failure("进化验证通过但分支提交失败，已回滚")
+    assert not shared.is_tool_failure("进化完成：add_weibo_capability_pack")
+
+
+def test_evolve_test_files_detects_tests_dir(tmp_path):
+    rel = "tests/test_capability_pack_weibo.py"
+    files = deepseek_client._evolve_test_files(str(tmp_path), [rel, "capabilities/x.py"])
+    assert files == [os.path.join(str(tmp_path), rel)]
+
+
+def test_evolve_test_files_falls_back_to_all(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_a.py").write_text("", encoding="utf-8")
+    files = deepseek_client._evolve_test_files(str(tmp_path), ["pkg/mod.py"])
+    assert len(files) == 1 and files[0].replace("\\", "/").endswith("tests/test_a.py")
 
 
 # ── 4. 两个工具的分工写在描述里（模型靠它选路）───────────────────────

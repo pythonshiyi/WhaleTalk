@@ -2,10 +2,12 @@
 
 不依赖 cv2（缺失自动回退 PIL/numpy），保证 CI 可跑。
 """
-import numpy as np
 import pytest
 
-import mv_tex as T
+pytest.importorskip("numpy", reason="MV 质感测试需要 numpy")
+import numpy as np  # noqa: E402
+
+import mv_tex as T  # noqa: E402
 
 
 def test_fbm_shape_and_deterministic():

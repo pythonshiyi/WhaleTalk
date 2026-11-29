@@ -1,0 +1,17 @@
+{
+  "id": "files_concat_raw",
+  "category": "files",
+  "turns": [
+    "按文件名顺序读取 raw 目录下的 a.txt、b.txt、c.txt，把内容拼接写入 out/all.txt（每个文件一行）。不要询问，直接完成。"
+  ],
+  "setup": ["raw/a.txt", "raw/b.txt", "raw/c.txt"],
+  "accept": [
+    {"type": "file_exists", "path": "out/all.txt"},
+    {"type": "file_contains", "path": "out/all.txt", "text": "alpha"},
+    {"type": "file_contains", "path": "out/all.txt", "text": "beta"},
+    {"type": "file_contains", "path": "out/all.txt", "text": "gamma"},
+    {"type": "no_tool_error"}
+  ],
+  "budget": {"max_tool_calls": 15, "max_cny": 0.8, "max_seconds": 180},
+  "notes": "验证目录内多文件按序读取与拼接。"
+}

@@ -2543,23 +2543,42 @@ def _evolve_lint(base, rels):
         return f"错误：ruff 执行失败: {e}"
 
 
-def _evolve_tests(base, rels):
-    """跑与改动相关的测试：优先改动中的 test_*.py；改动无测试但仓库存在 tests/ 时跑全量回归
-    （进化不得破坏既有测试，防「改了 A 炸了 B」）。pytest 环境崩溃视为环境不可用，跳过不阻塞。"""
-    test_files = [os.path.join(base, r) for r in rels
-                  if r.startswith("test_") or r.endswith("_test.py")]
+def _evolve_test_files(base, rels):
+    """选出本次改动附带的测试文件（纯路径判定，供 self_evolve 与测试共用）。
+
+    历史缺陷：只认 `r.startswith("test_")`，而项目测试都在 `tests/` 子目录，
+    于是 `tests/test_x.py` 永远匹配不到 → 明明带了测试却退化为跑全量套件，
+    既慢又会被既有失败项误伤。现在按 basename 判定。
+    """
+    test_files = [
+        os.path.join(base, r) for r in rels
+        if os.path.basename(r).startswith("test_") or r.endswith("_test.py")
+    ]
     if not test_files and os.path.isdir(os.path.join(base, "tests")):
         import glob as _glob
         test_files = _glob.glob(os.path.join(base, "tests", "test_*.py"))
         if test_files:
             test_files = [os.path.join("tests", os.path.basename(t)) for t in test_files]
+    return test_files
+
+
+def _evolve_tests(base, rels):
+    """跑与改动相关的测试：优先改动中的 test_*.py；改动无测试但仓库存在 tests/ 时跑全量回归
+    （进化不得破坏既有测试，防「改了 A 炸了 B」）。pytest 环境崩溃视为环境不可用，跳过不阻塞。"""
+    test_files = _evolve_test_files(base, rels)
     if not test_files:
         return "（本次改动未包含测试文件，跳过测试）"
+    import shutil as _shutil
+    import tempfile as _tf
+    # Windows 上 pytest 默认临时目录（用户 AppData）会在 teardown 清理
+    # pytest-current 符号链接时抛 PermissionError → 整个 pytest 以 INTERNALERROR
+    # 退出。self_evolve 会把它误判成「环境不可用，跳过测试」，等于验证层静默失效。
+    # 显式给一个独立 basetemp，并在结束后尽力清理，避免污染仓库与用户目录。
+    _basetemp = _tf.mkdtemp(prefix="wt_evolve_pytest_")
     try:
-        import tempfile as _tf
         with _tf.SpooledTemporaryFile(max_size=1 << 20, mode="w+t", encoding="utf-8", errors="replace") as out:
             proc = subprocess.Popen(
-                [sys.executable, "-m", "pytest", "-q"] + test_files,
+                [sys.executable, "-m", "pytest", "-q", "--basetemp", _basetemp] + test_files,
                 stdout=out, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", cwd=base,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -2581,6 +2600,8 @@ def _evolve_tests(base, rels):
         return f"退出码 {proc.returncode}\n{out_data}"
     except Exception as e:
         return f"错误：运行测试失败: {e}"
+    finally:
+        _shutil.rmtree(_basetemp, ignore_errors=True)
 
 
 def _search_local_result(hits, scanned, limit, query):

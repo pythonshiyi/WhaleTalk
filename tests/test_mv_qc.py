@@ -1,7 +1,10 @@
 """mv_qc（客观质量自检）回归：动感三判据 / 风格指标 / 死白 / 音画同步。"""
-import numpy as np
+import pytest
 
-import mv_qc as Q
+pytest.importorskip("numpy", reason="MV 质检测试需要 numpy")
+import numpy as np  # noqa: E402
+
+import mv_qc as Q  # noqa: E402
 
 
 def _moving(n=14, h=48, w=64, step=0.02):
