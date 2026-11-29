@@ -4,7 +4,7 @@ import { initialRailOpen, railPreview, readRailPref, writeRailPref } from "../to
 import * as api from "../api.js";
 import { unwrapLongText } from "../longTextUtil.js";
 import { cleanForSpeech, speakText, stopSpeak, primeAudio } from "../ttsUtil.js";
-import extractProducts from "../extractProducts.js";
+import { extractTurnArtifacts } from "../extractProducts.js";
 import { buildTurnFlow } from "../segmentNotes.js";
 import { Icon } from "./icons.jsx";
 
@@ -558,19 +558,14 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
   const isStarred = msg.starred;
   const isPinned = msg.pinned;
 
-  // 产物：仅在本回合结束后提取（避免流式每帧重算），来源=工具参数/结果 + 正文
+  // 产物：仅在本回合结束后提取（避免流式每帧重算）。
+  // 来源=产出型工具的结果 + 参数(路径键/code) + 正文。图片/视频/音频/文档多由
+  // run_python 脚本生成，路径只在 args.code 里，旧的「只扫 result + 正文」会全漏掉，
+  // 只剩 write_file/edit_file 的 .py。详见 extractTurnArtifacts。
   const artifacts = React.useMemo(() => {
     if (msg.role !== "assistant" || msg.streaming) return [];
     if (!(msg.tools && msg.tools.length) && !msg.text) return [];
-    // 只扫「产出型工具的结果 + 正文」：工具参数里的路径多为*输入*（如 read_file path=用户文件），
-    // 只读型工具的结果（read_file/list_dir/search_*/ocr_*…）也常回显输入路径——一并排除，
-    // 避免把输入误当本回合产物。
-    const READONLY = /^(read_|list_|get_|search_|find_|query_|show_|environment_|usage_|self_report|capability_|knowledge_|recall_|clipboard_get|database_query|pdf_extract|pdf_visual_check|ocr_|image_understand|screen_|chart_read|net_diagnose|verify_|project_map|find_symbol|code_lookup|list_dir|list_processes)/;
-    const src = (msg.tools || [])
-      .filter((t) => t && t.tool && !READONLY.test(t.tool))
-      .map((t) => (t.result == null ? "" : String(t.result))).join("\n")
-      + "\n" + (msg.text || "");
-    return extractProducts(src, 12);
+    return extractTurnArtifacts(msg.tools, msg.text, 12);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [msg.role, msg.streaming, msg.tools, msg.text]);
 

@@ -2,7 +2,7 @@
 // 且逐条消息各调一次时同样被截断；扩展名列表也偏窄。本测试锁定：不限条数 + 扩展名补全 + 去重 + 误报防护。
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import extractProducts from "../src/extractProducts.js";
+import extractProducts, { extractTurnArtifacts } from "../src/extractProducts.js";
 
 const P = (s) => `D:\\work\\out\\${s}`;
 
@@ -36,5 +36,43 @@ describe("extractProducts 产物提取", () => {
   it("行尾标点会被清理", () => {
     const r = extractProducts(`见 ${P("a.pdf")}。`);
     assert.equal(r[0], P("a.pdf"));
+  });
+});
+
+describe("extractTurnArtifacts 回合产物（补回非代码格式）", () => {
+  it("run_python 脚本里写出的图片/文档路径能被提取（result 里没有路径）", () => {
+    const tools = [{
+      tool: "run_python",
+      result: "执行成功",
+      args: { code: `from docx import Document\nsave("${P("报告.docx")}")\nimg="${P("封面.png")}"` },
+    }];
+    const arts = extractTurnArtifacts(tools, "已生成", 12);
+    assert.ok(arts.includes(P("报告.docx")), "docx 应被提取");
+    assert.ok(arts.includes(P("封面.png")), "png 应被提取");
+  });
+
+  it("视频/音频产物（args.output）能被提取", () => {
+    const tools = [
+      { tool: "media_ffmpeg", result: "完成", args: { output: P("成片.mp4") } },
+      { tool: "tts_save", result: "完成", args: { out: P("配音.mp3") } },
+    ];
+    const arts = extractTurnArtifacts(tools, "", 12);
+    assert.ok(arts.includes(P("成片.mp4")));
+    assert.ok(arts.includes(P("配音.mp3")));
+  });
+
+  it("只读工具的输入路径不误当产物", () => {
+    const tools = [
+      { tool: "read_file", result: "内容", args: { path: P("用户原始资料.docx") } },
+      { tool: "write_file", result: `已写入 ${P("最终.py")}`, args: { path: P("最终.py") } },
+    ];
+    const arts = extractTurnArtifacts(tools, "", 12);
+    assert.ok(!arts.includes(P("用户原始资料.docx")), "read_file 输入不应被当产物");
+    assert.ok(arts.includes(P("最终.py")));
+  });
+
+  it("正文里的产物路径仍能提取", () => {
+    const arts = extractTurnArtifacts([], `产物在 ${P("结果.pdf")}`, 12);
+    assert.ok(arts.includes(P("结果.pdf")));
   });
 });
