@@ -377,6 +377,14 @@ def test_chat_exposes_new_messages_out():
     assert "new_messages_out" in params
 
 
+def test_inject_system_messages_is_instance_method():
+    """回归：曾被误加两层 @staticmethod，self 不再隐式绑定 → cfg 实参错位成 bool，
+    线上表现为「生成中断：'bool' object has no attribute 'get'」。"""
+    raw = inspect.getattr_static(api_server._Handler, "_inject_system_messages")
+    assert not isinstance(raw, staticmethod), "不能是 staticmethod（方法内要用 self._active_persona）"
+    assert list(inspect.signature(raw).parameters)[:2] == ["self", "messages"]
+
+
 def test_stop_chat_without_key_requires_explicit_all():
     """空 body 不得停止全部运行中作业；显式 all:true 才停全部。"""
     jobs = []

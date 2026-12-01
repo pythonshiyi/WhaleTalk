@@ -9934,10 +9934,6 @@ class _Handler(BaseHTTPRequestHandler):
             "max_tool_rounds": self._round_budget(body, cfg),
         }
 
-    @staticmethod
-
-    @staticmethod
-
     def _inject_system_messages(self, messages, cfg, pure_chat, quiet_mode=False):
         """系统提示与上下文装配（Provider 表驱动，见 context_providers.py）。
 
