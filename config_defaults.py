@@ -390,6 +390,10 @@ DEFAULT_CONFIG = {
     # 改为 "auto"：由 _auto_effort 按本轮内容路由（寒暄→none 仍省 token，
     # 真实任务→high/max）。既恢复到推荐思考水平，又不为「你好」白花钱。
     "thinking": "auto",
+    # 用户是否显式保存过思考档（含 none）。必须在默认配置里占位，否则
+    # load_config 只保留 DEFAULT_CONFIG 中存在的键，磁盘上的标记会在重载时
+    # 被丢弃 → 用户选「none」后又被旧版迁移逻辑改回 auto，表现为「关不掉思考」。
+    "thinking_explicit": False,
     "max_tokens": 16384,
     "seed": "",
     "tools_enabled": True,

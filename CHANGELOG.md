@@ -2,6 +2,14 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-11）—— 🧠 修复思考档开关失效
+
+- **修复「关闭思考无效 / 一直思考」**：`thinking_explicit` 没有加入 `DEFAULT_CONFIG`，而 `load_config` 只保留默认配置里存在的键——用户保存 `none` 后，重载时标记被丢弃，又被旧版 `none → auto` 迁移逻辑改回 `auto`。补默认键并新增「落盘 → 重载仍为 none」回归测试。
+- **OpenCode Go/Zen 的思考档真正生效**：以前只对官方端点下发 `thinking` / `reasoning_effort`，网关下选 low/medium/high/max 实际仍按默认档跑。现对 OpenCode 端点下发思考开关与映射后的 effort，`auto` 也按任务复杂度真路由；不支持的网关仍由 400 自动剥离字段降级，不会硬失败。
+- **配置保存失败不再伪装成功**：加密或写盘异常时 `save_config` 返回失败，`POST /v1/config` 回 500，避免「界面显示已保存、实际下一轮仍读旧配置」。
+- **修复 `tools/validate_tools.py` 误报**：独立 exec 命名空间补上能力地图预算常量（`_TOOL_MAP_MAX_CHARS` / `TOOL_MAP_TOTAL_BUDGET` / `_tool_map_budget`），并把 activate_tools 描述校验对齐现行契约（组名由能力地图 / 降级提示提供）。
+- 清理 `_auto_effort` 中的重复 `score = 0`。
+
 ## 未发版（2026-11-23）—— 🧰 功能闭环：任务 / 能力 / 备份 / 搜索 / 待办
 
 把上一轮「导航收口」后仍然只存在于后端或缺少入口的功能补齐，重点是长任务可观测与可恢复。

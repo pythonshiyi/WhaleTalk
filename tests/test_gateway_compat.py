@@ -14,6 +14,7 @@ FIM `prefix`、strict 工具 schema、/user/balance）在第三方 OpenAI 兼容
 import types
 
 import httpx
+import openai
 import pytest
 
 import config_utils
@@ -192,3 +193,100 @@ def test_chat_reports_truncation_on_protocol_error_after_content():
                      on_content=lambda _t: None, on_truncated=trunc.append)
     assert ok is False and calls["n"] == 1
     assert trunc and "网络中断" in trunc[-1]
+
+
+# ── 7. 思考档在 OpenCode 网关真正生效 ─────────────────────────────
+def _capture_chat_kwargs(client, content="hi", **chat_kwargs):
+    """跑一次纯文本 chat，返回实际下发给网关的 kwargs。"""
+    seen = {}
+
+    def fake_create(kwargs, attempts=3, stop_event=None):
+        seen.update(kwargs)
+        return iter([_chunk(content="ok", finish="stop")])
+
+    client._create_with_retry = fake_create
+    got = []
+    ok = client.chat(
+        [{"role": "user", "content": content}],
+        pure_chat=True,
+        on_content=got.append,
+        **chat_kwargs,
+    )
+    assert ok is True and "".join(got) == "ok"
+    return seen
+
+
+def test_opencode_none_really_disables_thinking():
+    client = dc.DeepSeekClient(api_key="sk-test", base_url=CUSTOM, model="deepseek-v4.1-flash")
+    kw = _capture_chat_kwargs(client, thinking="none")
+    assert kw["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert "reasoning_effort" not in kw
+    # 关闭思考后才需要采样参数
+    assert "temperature" in kw and "top_p" in kw
+
+
+def test_opencode_forwards_reasoning_effort_when_enabled():
+    client = dc.DeepSeekClient(api_key="sk-test", base_url=CUSTOM, model="deepseek-v4.1-flash")
+    kw = _capture_chat_kwargs(client, thinking="high")
+    assert kw["extra_body"] == {"thinking": {"type": "enabled"}}
+    assert kw["reasoning_effort"] == "high"
+    # 思考模式下温度/top_p 不生效，不再下发
+    assert "temperature" not in kw and "top_p" not in kw
+
+
+def test_opencode_auto_routes_greeting_to_disabled():
+    client = dc.DeepSeekClient(api_key="sk-test", base_url=CUSTOM, model="deepseek-v4.1-flash")
+    kw = _capture_chat_kwargs(client, content="你好", thinking="auto")
+    assert kw["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert "reasoning_effort" not in kw
+
+
+def test_opencode_auto_routes_task_to_effort():
+    client = dc.DeepSeekClient(api_key="sk-test", base_url=CUSTOM, model="deepseek-v4.1-flash")
+    kw = _capture_chat_kwargs(client, content="帮我重构这个函数并跑测试", thinking="auto")
+    assert kw["extra_body"] == {"thinking": {"type": "enabled"}}
+    assert kw["reasoning_effort"] in ("high", "max")
+
+
+def test_other_custom_gateway_keeps_conservative_degrade():
+    """非 OpenCode 的第三方网关：开启思考时不硬发官方专属字段。"""
+    client = dc.DeepSeekClient(api_key="sk-test", base_url="https://api.openai.com/v1",
+                               model="gpt-4o")
+    kw = _capture_chat_kwargs(client, thinking="high")
+    assert "extra_body" not in kw
+    assert "reasoning_effort" not in kw
+    assert "temperature" in kw
+
+
+def test_retry_strips_rejected_reasoning_effort():
+    """网关 400 拒绝 reasoning_effort 时降级重试，而不是让整轮对话硬失败。"""
+    client = dc.DeepSeekClient(api_key="sk-test", base_url=CUSTOM, model="deepseek-v4.1-flash")
+    req = httpx.Request("POST", CUSTOM + "/chat/completions")
+    bad = openai.BadRequestError(
+        "unknown parameter: reasoning_effort",
+        response=httpx.Response(400, request=req),
+        body=None,
+    )
+    calls = []
+
+    class _Completions:
+        def create(self, **kwargs):
+            calls.append(dict(kwargs))
+            if len(calls) == 1:
+                raise bad
+            return iter([_chunk(content="ok", finish="stop")])
+
+    class _Chat:
+        completions = _Completions()
+
+    class _Client:
+        chat = _Chat()
+
+    client.client = _Client()
+    ok = client.chat([{"role": "user", "content": "hi"}], pure_chat=True,
+                     thinking="high", on_content=lambda _t: None)
+    assert ok is True
+    assert "reasoning_effort" in calls[0]
+    assert "reasoning_effort" not in calls[1]
+    # 思考开关仍保留（网关只拒绝了 effort）
+    assert calls[1]["extra_body"] == {"thinking": {"type": "enabled"}}

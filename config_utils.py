@@ -132,6 +132,9 @@ def normalize_config(cfg):
             seed = ""
     cfg["seed"] = seed
 
+    # 显式标记必须是真布尔：旧配置/手改文件可能写成字符串 "false"（真值），
+    # 若不做归一，会把「从未显式改过」误判成「用户主动选了 none」。
+    cfg["thinking_explicit"] = as_bool(cfg.get("thinking_explicit"), False)
     _upgrade_legacy_thinking(cfg)
     if cfg.get("thinking") not in THINKING_MODES:
         cfg["thinking"] = "high"
@@ -412,9 +415,11 @@ def save_config(cfg, config_path=None):
             pass
     except Exception as e:
         logger.error("保存配置失败: %s", e)
+        return False
     finally:
         # 保存后显式失效缓存（无论成功与否都强制下次重读，杜绝陈旧视图）
         try:
             _config_cache_drop(config_path)
         except Exception:
             pass
+    return True

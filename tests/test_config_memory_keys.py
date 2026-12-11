@@ -60,3 +60,29 @@ def test_explicit_none_thinking_is_respected():
 def test_saving_thinking_marks_it_explicit(monkeypatch):
     assert _run(monkeypatch, {"thinking": "none"})["thinking_explicit"] is True
     assert _run(monkeypatch, {"thinking": "high"})["thinking_explicit"] is True
+
+
+def test_thinking_explicit_survives_save_reload(tmp_path):
+    """回归：标记必须真正落盘并在重载后保留。
+
+    此前 DEFAULT_CONFIG 没有 thinking_explicit，load_config 只保留默认配置里
+    存在的键 → 标记被丢弃 → thinking=none 每次重载都被迁移回 auto，导致设置页
+    「关闭思考」永远失效。
+    """
+    path = str(tmp_path / "config.json")
+    assert config_utils.save_config(
+        {"thinking": "none", "thinking_explicit": True}, path
+    ) is not False
+    cfg = config_utils.load_config(path)
+    assert cfg["thinking"] == "none"
+    assert cfg["thinking_explicit"] is True
+
+
+def test_config_save_failure_is_not_reported_as_ok(monkeypatch):
+    """写盘/加密失败必须回 500，不能假装保存成功。"""
+    monkeypatch.setattr(config_utils, "mutable_config", lambda *a, **k: {})
+    monkeypatch.setattr(config_utils, "save_config", lambda *a, **k: False)
+    h = _H({"thinking": "none"})
+    h._p_v1_config()
+    assert h._resp and h._resp[0] == 500
+    assert "保存失败" in h._resp[1]["error"]

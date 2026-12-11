@@ -95,12 +95,16 @@ def main():
                                           # 不预置就会 NameError（本门禁真实拦到过）。
                                           "_TOOL_INDEX_COMPACT_CACHE",
                                           "_COMPACT_HEAD_PER_GROUP",
+                                          # 能力地图硬预算及其总预算：build_tool_index /
+                                          # _tool_map_budget 在独立 exec 下会引用。
+                                          "_TOOL_MAP_MAX_CHARS", "TOOL_MAP_TOTAL_BUDGET",
                                           "ACTIVATE_TOOL", "_GROUP_NAMES_TEXT"])
     block += get_assign_nodes(src, tree, ["_TOOL_GROUP_NAME_MAP"])
     block += get_func_src(src, tree, ["build_tool_index", "_normalize_desc",
                                       "normalize_tool_schema",
                                       "normalize_tools_list", "_patch_array_items",
-                                      "_finalize_activate_tool", "build_smart_hint"])
+                                      "_finalize_activate_tool", "_tool_map_budget",
+                                      "build_smart_hint"])
     layers = toolkit.rebuild_layers(src, *tool_sources())
     ns = {"re": re, "json": json, "__name__": "validate_block",
           "TOOLS": layers["TOOLS"],
@@ -199,10 +203,12 @@ def main():
     except Exception as e:
         fails.append(f"_finalize_activate_tool 异常: {e}")
     act_desc = str((act.get("function") or {}).get("description") or "")
-    grp_text = str(ns.get("_GROUP_NAMES_TEXT") or "")
-    if grp_text and not any(g in act_desc for g in grp_text.split("、")[:3]):
-        fails.append("activate_tools 描述未包含组名（能力地图移除后无法点菜）")
-    if "不要因为" not in act_desc:
+    # 当前设计：组名清单由能力地图 / build_smart_hint（降级后的常驻替代）提供，
+    # activate_tools 描述只负责「怎么点菜」，不再重复 200+ 字符的组名。
+    # 故这里校验点菜指引 + 反「能力错觉」约束，组名覆盖由第 8 项校验。
+    if "工具名" not in act_desc or "组名" not in act_desc:
+        fails.append("activate_tools 描述缺少「工具名/组名」点菜指引")
+    if not any(k in act_desc for k in ("不要声称没有", "不要因为")):
         fails.append("activate_tools 描述缺少反「能力错觉」约束")
 
     # 8. 精简能力提示（完整地图降级后的常驻替代）

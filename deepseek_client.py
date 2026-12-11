@@ -639,7 +639,6 @@ def _auto_effort(work):
                 text = str(c)
             break
     score = 0
-    score = 0
     if len(text) > 300:
         score += 1
     if "```" in text:
@@ -5482,13 +5481,29 @@ class DeepSeekClient:
         # 网关不认该字段并直接 400 —— 与其它官方专属字段一致，仅官方端点下发。
         if self.is_official:
             kwargs["stream_options"] = {"include_usage": True}
-        # thinking 开关（extra_body）：官方端点必发。第三方 OpenAI 兼容网关多数不认
-        # 该字段，但部分网关（如 opencode）默认推理开启且支持该开关——关闭思考时也
-        # 给非官方端点下发，让「设置里的思考档」真正生效（省下无谓推理 token）；
-        # 不支持的网关由 _create_with_retry 捕获 400 后自动去掉该字段重试，不会硬失败。
-        if self.is_official or thinking_key == "none":
+        # 能识别「思考开关 + effort」的端点：DeepSeek 官方，以及 OpenCode Go/Zen。
+        # 后者虽走 OpenAI 兼容协议，但实测支持 DeepSeek 同款 thinking /
+        # reasoning_effort（默认推理开启，不下发 effort 时档位选择无效）。
+        # 其余第三方网关仍按保守策略处理，避免硬发官方专属字段导致 400。
+        reasoning_capable = self.is_official or is_opencode_endpoint(self.base_url)
+
+        # 本轮有效思考档：auto 按任务复杂度启发式路由；none → 关闭；其余查映射表。
+        # effort=None 仅出现在未知档位（防御），由场景默认值兜底。
+        if thinking_key == "auto":
+            effort = _auto_effort(work)
+        elif thinking_key == "none":
+            effort = "none"
+        else:
+            effort = EFFORT_BY_THINKING.get(thinking_key)
+        thinking_on = effort != "none"
+
+        # thinking 开关（extra_body）：官方/推理网关**开与关都下发**——只关不开发
+        # 依赖网关默认值，会出现「选低思考却按默认档跑」；非推理网关仅在关闭时
+        # 尝试下发（让「none」尽量生效），不支持的网关由 _create_with_retry 捕获
+        # 400 后自动去掉该字段重试，不会硬失败。
+        if reasoning_capable or not thinking_on:
             kwargs["extra_body"] = {
-                "thinking": {"type": "enabled" if thinking_key != "none" else "disabled"}
+                "thinking": {"type": "enabled" if thinking_on else "disabled"}
             }
         if json_output:
             kwargs["response_format"] = {"type": "json_object"}
@@ -5507,27 +5522,16 @@ class DeepSeekClient:
             last = dict(work[-1])
             last["prefix"] = True
             work[-1] = last
-        if thinking_key == "none" or not self.is_official:
-            # 无思考档，或第三方网关（reasoning_effort 为官方专属）→ 通用采样参数
+        if thinking_on and reasoning_capable:
+            # 思考已开启：显式透传 effort（auto 已在上面折算为具体档位），
+            # 思考模式下温度/top_p 不生效，不再下发（与官方语义一致）。
+            if not effort:
+                effort = cfg["reasoning_effort"]
+            kwargs["reasoning_effort"] = effort
+        else:
+            # 未开思考，或第三方网关（不保证支持 reasoning_effort）→ 通用采样参数
             kwargs["temperature"] = cfg["temperature"] if temperature is None else temperature
             kwargs["top_p"] = cfg["top_p"] if top_p is None else top_p
-        else:
-            effort = EFFORT_BY_THINKING.get(thinking_key)
-            if thinking_key == "auto":
-                effort = _auto_effort(work)
-            if effort == "none":
-                # auto 判定为简单任务：关闭思考（reasoning_effort 不支持 none，
-                # 此前直接传 "none" 会被 API 拒绝或静默忽略）。
-                # 注意：extra_body.thinking 此前已被设成 enabled，必须同步改 disabled，
-                # 否则只是换了采样参数、思考仍在跑（白花 token/延迟）。
-                if self.is_official and "extra_body" in kwargs:
-                    kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
-                kwargs["temperature"] = cfg["temperature"] if temperature is None else temperature
-                kwargs["top_p"] = cfg["top_p"] if top_p is None else top_p
-            else:
-                if effort is None:
-                    effort = cfg["reasoning_effort"]
-                kwargs["reasoning_effort"] = effort
         if seed is not None:
             kwargs["seed"] = seed
         all_tools = _cached_all_tools()
@@ -6394,10 +6398,23 @@ class DeepSeekClient:
                     logger.warning("端点拒绝 response_format（%s），已去掉该字段重试", e)
                     kwargs = {k: v for k, v in kwargs.items() if k != "response_format"}
                     last_error = e
+                elif (status == 400 and kwargs.get("reasoning_effort")
+                      and "reasoning_effort" in str(e).lower()):
+                    # 错误信息点名 reasoning_effort：优先只剥离该字段，保留思考开关，
+                    # 避免先误删 extra_body 让下一轮白跑一次（OpenCode 等网关偶发此响应）。
+                    logger.warning("端点拒绝 reasoning_effort（%s），已去掉该字段重试", e)
+                    kwargs = {k: v for k, v in kwargs.items() if k != "reasoning_effort"}
+                    last_error = e
                 elif status == 400 and kwargs.get("extra_body"):
                     # 端点不认 thinking 等 extra_body 字段：去掉后重试一次（降级不硬失败）。
                     logger.warning("端点拒绝 extra_body（%s），已去掉该字段重试", e)
                     kwargs = {k: v for k, v in kwargs.items() if k != "extra_body"}
+                    last_error = e
+                elif status == 400 and kwargs.get("reasoning_effort"):
+                    # 通用 400 且仍带 effort（错误信息未点名字段）：去掉思考强度重试，
+                    # 仍保留已生效的思考开关/采样参数（降级不硬失败）。
+                    logger.warning("端点拒绝 reasoning_effort（%s），已去掉该字段重试", e)
+                    kwargs = {k: v for k, v in kwargs.items() if k != "reasoning_effort"}
                     last_error = e
                 elif status in (500, 503):
                     last_error = e

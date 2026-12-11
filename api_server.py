@@ -9420,7 +9420,11 @@ class _Handler(BaseHTTPRequestHandler):
             if any(k in body for k in ("base_url", "api_key", "model")):
                 restored_key = _sync_gateway_key(
                     cfg, old_base_url, old_api_key, old_model, key_provided, url_provided)
-            config_utils.save_config(cfg)
+            if config_utils.save_config(cfg) is False:
+                # 加密/写盘失败时不能回 ok：否则用户以为思考档等设置已生效，
+                # 实际下一轮仍读旧配置（表现为「开关点了没用」）。
+                self._json(500, {"error": "配置保存失败（请检查磁盘权限或系统加密环境，详见日志）"})
+                return
             # 开机自启注册（HKCU Run / 卸载）
             if "autostart" in body and body["autostart"] is not None:
                 _apply_autostart(bool(body["autostart"]))
