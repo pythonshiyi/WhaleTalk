@@ -18,14 +18,14 @@
 浏览器是唯一界面。
 
 - **版本单一源**：`config_defaults.py` 的 `VERSION`（当前 `3.28.0`）。
-- **能力规模（`tools/check_docs.py` 实测口径，2026-10）**：**169 个 Agent 工具**（11 组）、
-  **109 个 `/v1` 路由**、**123 个 pytest 文件 / 1174 用例 + 34 个前端 node 套件**、
+- **能力规模（`tools/check_docs.py` 实测口径，2026-10）**：**163 个 Agent 工具**（11 组）、
+  **109 个 `/v1` 路由**、**124 个 pytest 文件 / 1192 用例 + 34 个前端 node 套件**、
   源码约 **8.3 万行**（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万；
   主力为 `api_server.py` 11,600 / `deepseek_client.py` 6,500）。
   > 数字口径是**实测值**：`python tools/check_docs.py` 会打印当前实测并核对文档；
   > 下面的行数会随迭代漂移，**以该命令输出为准**。
 - **三层架构**：`web_app.py`（入口）→ `api_server.py`（本地 API）→
-  `deepseek_client.py`（能力引擎：`DeepSeekClient` + 169 工具 + smart_tools 按需调取）。
+  `deepseek_client.py`（能力引擎：`DeepSeekClient` + 163 工具 + smart_tools 按需调取）。
 - **安全模型**：**默认自由**（零审批、零白名单），唯一程序内置两条底线 = **网络 SSRF 硬底线**
   + **信任内核（自我修改可声明/可见/可回滚）**；其余限制全部来自用户黑名单配置。
 - **品牌**：独立产品，与 DeepSeek 官方**无任何关联**（对外用品牌名，技术描述可写"基于 DeepSeek API"）。
@@ -47,7 +47,7 @@ python web_app.py --no-tray / --no-browser / --no-webui-build / --port X
 python mcp_server.py                     # 作 MCP stdio server（供 Claude/Cline 等外部 host 调工具）
 
 # ── 测试 ──
-python -m pytest -q                      # 后端全量（123 个文件 / 1174 用例，约 73s；CI 同款，见下方「分级验证」）
+python -m pytest -q                      # 后端全量（124 个文件 / 1192 用例，约 73s；CI 同款，见下方「分级验证」）
 python -m pytest tests/test_registry.py -q    # 只跑相关文件：日常改动的正确姿势（1–3s）
 cd webui && npm test                     # 前端 35 个 node 套件（runner 自动发现 tests/*.test.mjs）
 cd webui && npm run test:fast            # 同上，跳过重型渲染套件（日常改前端用）
@@ -57,7 +57,7 @@ cd webui && npm run typecheck            # tsc --noEmit（api.js 的 JSDoc typed
 python tools/audit_tools.py --strict     # 六层一致性审计（error 级门禁，可入 CI；单跑约 1.2s）
 python tools/validate_tools.py           # smart_tools 全链路回归（描述无损等）
 python tools/island_check.py --strict    # 十层孤岛对账（工具可达性，含 __all__ re-export）
-python tools/check_docs.py               # 文档数字 vs 源码实测（169 工具 / 126 路由 / 版本）
+python tools/check_docs.py               # 文档数字 vs 源码实测（163 工具 / 109 路由 / 版本）
 python tools/check_silent_except.py      # 静默吞异常基线差分（只拦新增，见 §12 踩坑 26）
 python tools/check_deps.py --check       # 依赖上限 + requirements.lock 覆盖
 python tools/check_release.py --check    # VERSION / CHANGELOG / tag 一致性
@@ -122,21 +122,22 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 | **存储** | `stores.py`（526 行） | 本地 JSON 存取统一层：最近产物/成功模式/失败模式（**带生命周期**：fingerprint 归并 + hits + resolved + 归档）/任务日志/定时任务 |
 | **MCP 出口** | `mcp_server.py`（156 行） | MCP over stdio，供外部 host 调 WhaleTalk 的工具（纯标准库，最小合规子集） |
 
-### 2.2 工具域包 `agent_tools/`（158 个 `@tool()` 的实现所在，P0-1 巨石拆分成果）
+### 2.2 工具域包 `agent_tools/`（161 个 `@tool()` 的实现所在，P0-1 巨石拆分成果）
 
 每个域模块用 `@tool()` 声明工具；`__init__.py` 用 `from .tool_* import *` 聚合并显式
 `__all__` re-export 工具函数名，保证 `dc.<tool_name>` 旧访问路径不变。**加载顺序契约**：
 `deepseek_client.py` 必须在其共享基建全部定义后、六层构建前执行 `from agent_tools import *`
-（否则循环导入/工具重复注册）。13 个模块共 158 工具，另主模块 `register_tool()` 注册
-`ask_user`/`request_permission` 2 个特殊工具，合计 **169**。
+（否则循环导入/工具重复注册）。14 个模块共 161 工具，另主模块 `register_tool()` 注册
+`ask_user`/`request_permission` 2 个特殊工具，合计 **163**。
 
 | 模块 | 工具数 | 工具域（示例工具） |
 |---|---:|---|
 | `tool_docs.py` | 30 | 📊 数据与文档（Excel/SQLite/MySQL/PostgreSQL/PDF/Word/PPT/EPUB/MOBI/旧 doc/msg/压缩包 + HTML→PNG/PPT/PDF + 图表/设计工具） |
 | `tool_files.py` | 21 | 📁 文件与进程（read/write/edit/list/search_local/find_images/asset_*/clipboard/delete/archive/snapshot/batch_rename/start\|stop\|list_processes/environment_info） |
 | `tool_desktop.py` | 18 | 🖱 桌面视觉语音（rpa_*/screen_find_click/vision_loop/tts*/speech_to_text/voice_chat_loop/image_generate/qrcode/media_ffmpeg/team_run） |
-| `tool_system.py` | 16 | 🔧 系统与项目（watch_files/recall_session/project_*/create_evolution/self_evolve/verify_files/git/notify_desktop/app_manage/usage_report/capability_heatmap/self_report/create_plugin/list_my_capabilities/hardware_accel） |
-| `tool_task.py` | 10 | 🧠 知识与任务（knowledge_index/search、schedule_task、list/cancel_schedule、task_checkpoint_save/load、task_step_done、run_workflow、failure_memory） |
+| `tool_rpa.py` | 6 | 🖱 RPA 增强（rpa_windows/controls/control/uia/verify/flow：窗口锚点+控件+UIA+视觉回执+状态机） |
+| `tool_system.py` | 14 | 🔧 系统与项目（watch_files/recall_session/project_*/create_evolution/self_evolve/verify_files/git/notify_desktop/app_manage/usage_report/create_capability/list_my_capabilities/hardware_accel） |
+| `tool_task.py` | 9 | 🧠 知识与任务（knowledge_index/search、schedule_task、list/cancel_schedule、task_checkpoint_save/load、task_step_done、run_workflow） |
 | `tool_code.py` | 15 | 💻 编程与执行（run_python/run_command/run_lint/run_tests/verify_project/project_scaffold/dev_plan/get_status/project_map/find_symbol/code_lookup/write_code_project/pip_install/subagent_run/verify_output） |
 | `tool_web.py` | 14 | 🌐 浏览器与网页（fetch_url/download_file/search_web/search_github/search_realtime/browser_navigate/web_screenshot/net_diagnose/fetch_url_smart/rss_fetch/webdav/call_api/track_web/fetch_blocked） |
 | `tool_media.py` | 10 | 🎨 媒体与图像（image_process/ocr_image/image_understand/screen_capture/screen_see/chart_read/screenshot_to_html/debug_screenshot/scan_read/image_batch） |
@@ -204,7 +205,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 | `wechat_writer/` | 公众号自动写作：采集 → 选题 → 三阶段写作 → 质检 → 草稿；任何关键步骤失败不写草稿不记历史；`dry_run` 默认安全 |
 | `tools/` | 开发门禁：`audit_tools.py`（六层一致性）、`validate_tools.py`（smart_tools 全链路）、`island_check.py`（十层孤岛）、`check_docs.py`（文档数字校验）、路由生成/校验脚本（`_gen_routes.py` / `_verify_routes.py` / `_verify_route_bodies.py`，P2-8 路由表化的一次性迁移工具，已完成使命）、`_restore_proposals.py`（从会话救回被误删提案）、`check_silent_except.py`（静默吞异常基线差分门禁 + `silent_except_baseline.txt`） |
 | `sample_plugins/` | 10 个示例 .wtplugin |
-| `tests/` | 后端回归 123 个 pytest 文件 / 1174 用例 |
+| `tests/` | 后端回归 124 个 pytest 文件 / 1192 用例 |
 | `webui/tests/` | 前端 node 测试 22 个 `*.test.mjs` + `ssrRender.mjs`/`ssrEntry.mjs`（vite 8 SSR 渲染回归基建，非测试文件） |
 | `webui/runTests.mjs` | 前端套件跑测器：**自动发现** `tests/*.test.mjs`（`npm test`）。新增套件无需改任何配置 |
 | `trust/` / `evolutions/` | 信任内核数据 / 进化提案（均 `.gitignore`，不入库；**全新检出不存在的目录属预期**） |
@@ -342,7 +343,7 @@ chunked 编码，帧格式 `data: {json}\n\n`。事件类型：`reasoning`（思
 
 ### 5.4 smart_tools 智能调取（成本核心）
 
-完全智能模式不再全量注入 169 个工具 schema（约 15k token），改为：
+完全智能模式不再全量注入 163 个工具 schema（约 15k token），改为：
 
 1. 常驻注入「能力地图」（`build_tool_index`：11 组分类 + 工具名 + 核心动作短语）。
 2. `activate_tools` 点菜工具（支持**按组激活**，`_TOOL_GROUP_NAME_MAP`）。
@@ -496,7 +497,7 @@ def my_tool(...): ...
   核验同步用 `git ls-remote origin refs/heads/main` 与 `git rev-parse HEAD` 是否一致。
 - **本地不入库产物**：`能力差距分析_*.md` / `*能力报告_*.md` / `*阅读报告_*.md` 等分析文档历来
   不入库；`brain/`/`trust/`/`evolutions/`/`data/` 均在 `.gitignore`。
-- **文档数字由门禁守护**：`tools/check_docs.py` 从源码 AST 实测（169 工具 / 115 路由 / 版本），
+- **文档数字由门禁守护**：`tools/check_docs.py` 从源码 AST 实测（163 工具 / 109 路由 / 版本），
   与 README/TECH_NOTES/MODULES 比对，`--fix` 可自动修正（**保留原行尾写回**）。
   注意 README 需保留门禁匹配的固定短语（`N 项 Agent 工具` / `N Agent tools` / `（N 工具）` /
   `工具链（N 项）` / `全部 N 项工具`），重写 README 时勿丢失。
@@ -680,7 +681,7 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 理由很直接——缺工具时那两层会以"跳过"形态返回，判定逻辑很容易把它们当成通过，
 那就成了「分支 + 四层假装」。宁可拒绝，也不在证明不了的环境里假装验证过。
 
-## 14. 测试资产速查（tests/，123 个 pytest 文件 / 1174 用例）
+## 14. 测试资产速查（tests/，124 个 pytest 文件 / 1192 用例）
 
 按领域分组（文件名即内容）：
 
@@ -757,5 +758,5 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 
 ---
 
-*本文档由 AI 读取源码后整理，符号名与代码一致；规模数字（169 工具 / 126 路由 / 1174 用例 / 版本 3.28.0）
+*本文档由 AI 读取源码后整理，符号名与代码一致；规模数字（163 工具 / 109 路由 / 1192 用例 / 版本 3.28.0）
 由 `tools/check_docs.py` 实测口径。行号会随迭代漂移，不承诺行号准确性。*

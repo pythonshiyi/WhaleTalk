@@ -40,6 +40,30 @@ API_PORT = 8745
 WEBUI_DIR = os.path.join(BASE_DIR, "webui")
 
 
+def _declare_dpi_aware():
+    """尽早声明 DPI 感知：RPA 坐标在 125% 缩放下才不会被系统虚拟化偏 25%。
+
+    必须在托盘/任何窗口创建前调用；工具模块内还会幂等补调一次（双保险）。
+    """
+    try:
+        import ctypes
+        try:
+            # PROCESS_PER_MONITOR_DPI_AWARE = 2（Win8.1+）
+            if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+                return
+        except Exception:  # silent-except: 老系统无 shcore，继续降级
+            pass
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:  # silent-except: 已由进程清单声明时调用会失败，属可接受
+            pass
+    except Exception:  # silent-except: 非 Windows / ctypes 不可用时不影响主流程
+        pass
+
+
+_declare_dpi_aware()
+
+
 def _start_api(port):
     """确保本地 API 服务运行（幂等：已运行则复用）。"""
     import api_server

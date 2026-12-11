@@ -1,6 +1,6 @@
 # 核心工具预算清单（tools/check_tool_budget.py 维护）
 # 每行 = 一个内置工具（源码 @tool() 声明、进 _TOOL_ORDER）。
-# 当前共 157 项。新增/删除都必须走 waive 并留痕，理由见 core_tool_budget_log.txt。
+# 当前共 163 项。新增/删除都必须走 waive 并留痕，理由见 core_tool_budget_log.txt。
 agent_mail
 app_manage
 archive_files
@@ -103,12 +103,18 @@ recall_session
 request_permission
 restore_snapshot
 rpa_click
+rpa_control
+rpa_controls
+rpa_flow
 rpa_hotkey
 rpa_move
 rpa_screen_size
 rpa_screenshot
 rpa_scroll
 rpa_type
+rpa_uia
+rpa_verify
+rpa_windows
 rss_fetch
 run_command
 run_lint

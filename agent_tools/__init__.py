@@ -22,6 +22,7 @@ from .tool_data import *   # noqa: F401,F403  # read_csv / write_csv
 from .tool_media import *  # noqa: F401,F403  # 媒体与图像 10 工具
 from .tool_docs import *  # noqa: F401,F403  # 📊 数据与文档
 from .tool_desktop import *  # noqa: F401,F403  # 🖱 桌面与视觉语音
+from .tool_rpa import *  # noqa: F401,F403  # 🖱 RPA 增强：窗口/控件/UIA/视觉回执/状态机
 from .tool_mv import *  # noqa: F401,F403  # 🎬 微电影/MV 一键成片（依赖 tool_desktop）
 from .tool_system import *  # noqa: F401,F403  # 🔧 系统与项目
 from .tool_msg import *  # noqa: F401,F403  # 📧 邮件与消息
@@ -135,6 +136,12 @@ __all__ = [
     'rpa_move',
     'rpa_scroll',
     'rpa_screenshot',
+    'rpa_windows',
+    'rpa_controls',
+    'rpa_control',
+    'rpa_uia',
+    'rpa_verify',
+    'rpa_flow',
     'screen_find_click',
     'vision_loop',
     'tts_save',

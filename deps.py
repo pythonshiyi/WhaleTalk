@@ -7,6 +7,7 @@
 OPTIONAL_DEPS = [
     ("PIL", "Pillow", "图片处理/应用内图片预览/OCR/图表/图标", "pip install pillow"),
     ("pyautogui", "pyautogui", "桌面 RPA（鼠标/键盘/屏幕坐标）", "pip install pyautogui"),
+    ("uiautomation", "uiautomation", "RPA 语义层（Chrome/微信/Electron 控件定位与 Invoke）", "pip install uiautomation"),
     ("pystray", "pystray", "系统托盘常驻", "pip install pystray"),
     ("playwright", "playwright", "浏览器内核(chromium)供 browser_navigate 访问任意站；pip 已随核心自动装，html 渲染工具走系统 Edge 无需内核", "playwright install chromium"),
     ("faster_whisper", "faster-whisper", "语音转文字", "pip install faster-whisper"),

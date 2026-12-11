@@ -2,6 +2,17 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-11）—— 🖱 RPA 四层增强：窗口锚点 / 控件 / UIA / 视觉回执
+
+把原有 9 个坐标原语（rpa_click/type/move/scroll/...）补上「看清界面 → 定向操作 → 确认状态」的闭环：
+
+- **L0 坐标与窗口基底**：进程启动即声明 DPI 感知（`SetProcessDpiAwarenessContext`），修复 125% 缩放下坐标系统性偏移；新增 `rpa_windows` 枚举可见窗口（hwnd/标题/类名/进程/窗口矩形/客户区）。`rpa_click`/`rpa_move`/`rpa_screenshot` 新增 `window` 参数，支持窗口客户区相对坐标。
+- **L1 Win32 控件层（零依赖）**：新增 `rpa_controls` 枚举控件树（类名/文本/矩形/启用状态/控件 id），`rpa_control` 支持 WM_GETTEXT 读文本、WM_SETTEXT 定向写入（不抢焦点，回读校验）、BM_CLICK/UIA Invoke 按钮与聚焦；密码框读取自动隐藏。
+- **L2 UIA 语义层**：新增 `rpa_uia`（可选依赖 `uiautomation`，缺包明确给安装命令）：按名称/ControlType/AutomationId 查看控件树，执行 Invoke/SetValue/GetValue/Click/Focus/Toggle，覆盖 Chrome/微信/Electron 等自绘界面。
+- **L3 视觉回执**：新增 `rpa_verify`（截图基线 / 图像差分 / 等待变化），numpy 可用时给出变化比例与 bbox，无 numpy 用 PIL 直方图兜底；`rpa_click(verify=true)` 与 `screen_find_click` 点击后自动差分，回答「到底点中了没有」。
+- **L4 状态机**：新增 `rpa_flow`：按 `动作 → expect_change/expect_window 校验` 执行，失败重试，校验不过即停并如实报告，不再盲点下一步。
+- 可选依赖清单新增 `uiautomation` / `pywinauto`；权限审批、工具域映射、默认启用清单、文档数字与 `tests/test_rpa_layers.py` 回归测试同步。
+
 ## 未发版（2026-12-11）—— 🧠 修复思考档开关失效
 
 - **修复「关闭思考无效 / 一直思考」**：`thinking_explicit` 没有加入 `DEFAULT_CONFIG`，而 `load_config` 只保留默认配置里存在的键——用户保存 `none` 后，重载时标记被丢弃，又被旧版 `none → auto` 迁移逻辑改回 `auto`。补默认键并新增「落盘 → 重载仍为 none」回归测试。

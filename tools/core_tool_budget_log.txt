@@ -8,3 +8,5 @@
   added: task_step_done
 2026-11-29 17:33:57 | pythonshiyi | +0 -13 | 移除经验库：失败记忆/能力热力图/自我述职 3 项工具；经验沉淀整体删除
   removed: capability_heatmap, community_cycle, community_post, community_save, community_status, delete_memory, failure_memory, query_memory_graph, read_memory, self_profile, self_report, update_memory, write_memory
+2026-12-11 22:05:32 | pythonshiyi | +6 -0 | RPA 四层增强是桌面自动化的基础反馈闭环（窗口锚点/控件/UIA/视觉回执/状态机），必须与现有 rpa_* 坐标原语默认同组可用；做成能力包会让每轮对话多一次点菜且拆散同一操作面。
+  added: rpa_control, rpa_controls, rpa_flow, rpa_uia, rpa_verify, rpa_windows

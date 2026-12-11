@@ -107,6 +107,9 @@ ACTION_TOOLS = (
     "rpa_hotkey",
     "rpa_move",
     "rpa_scroll",
+    "rpa_control",
+    "rpa_uia",
+    "rpa_flow",
     "screen_find_click",
     "vision_loop",
 )

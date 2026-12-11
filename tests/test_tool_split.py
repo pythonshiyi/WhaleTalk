@@ -150,7 +150,9 @@ ALL_SPLIT_TOOLS = [
     "create_evolution", "self_evolve", "verify_files", "notify_desktop",
     "app_manage", "usage_report", "create_capability",
     "rpa_screen_size", "rpa_click", "rpa_type", "rpa_hotkey", "rpa_move",
-    "rpa_scroll", "rpa_screenshot", "screen_find_click", "vision_loop",
+    "rpa_scroll", "rpa_screenshot", "rpa_windows", "rpa_controls",
+    "rpa_control", "rpa_uia", "rpa_verify", "rpa_flow",
+    "screen_find_click", "vision_loop",
     "tts_save", "tts_speak", "tts_stop", "speech_to_text",
     "voice_chat_loop", "image_generate", "qrcode", "media_ffmpeg", "team_run",
 ]

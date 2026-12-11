@@ -14,6 +14,7 @@ from datetime import datetime
 
 import deepseek_client as _dc  # 可变注入配置动态访问（dc.X 注入后立即生效）
 import permissions
+from agent_tools import rpa_core as _rpa_core  # L0/L1/L3 底座（DPI/窗口/控件/差分）
 from agent_tools.image_backend import (  # MOSS / OpenAI 兼容图像后端适配
     build_gen_payload,
     gen_timeout,
@@ -53,13 +54,16 @@ from shared import (  # P1-3: 阈值常量下沉 shared
 )
 from toolkit import tool  # noqa: F401  # 装饰器 + 工具名 re-export
 
+# 模块导入即声明 DPI 感知（125% 缩放下晚设置会让所有 RPA 坐标系统性偏 25%）。
+_rpa_core.ensure_dpi_aware()
+
 
 @tool(
         {
             "type": "function",
             "function": {
                 "name": "rpa_screen_size",
-                "description": "获取当前屏幕分辨率（桌面 RPA 坐标用；依赖 pyautogui，缺失时返回安装指引）",
+                "description": "获取当前屏幕分辨率与 DPI 缩放（桌面 RPA 坐标用；已自动声明 DPI 感知，缺失 pyautogui 时返回安装指引）",
                 "parameters": {"type": "object", "properties": {}, "required": []},
             },
         },
@@ -68,14 +72,25 @@ from toolkit import tool  # noqa: F401  # 装饰器 + 工具名 re-export
     preactivate=(('点击屏幕', '移动鼠标', '键盘输入', '模拟按键', '屏幕坐标', '模拟滚轮', '桌面自动化'),),
 )
 def rpa_screen_size():
-    """当前屏幕分辨率（RPA 坐标用）。"""
+    """当前屏幕分辨率 + DPI 感知/缩放信息（RPA 坐标诊断用）。"""
     ok, hint = _rpa_ready()
     if not ok:
         return hint
     try:
         import pyautogui
         w, h = pyautogui.size()
-        return f"屏幕分辨率：{w} x {h}"
+        info = _rpa_core.dpi_info()
+        if info.get("ok"):
+            scale = info.get("scale")
+            pct = f"{int(round(scale * 100))}%" if scale else "未知"
+            return (
+                f"屏幕分辨率：{w} x {h}；DPI 缩放：{pct}"
+                f"（{info.get('dpi') or '?'}dpi，{info.get('mode') or '已感知'}）"
+            )
+        return (
+            f"屏幕分辨率：{w} x {h}；DPI 感知未确认：{info.get('error') or '未知'}。"
+            "如坐标系统性偏移，请重启程序后再试"
+        )
     except Exception as e:
         return f"错误：获取屏幕尺寸失败: {e}"
 
@@ -106,31 +121,36 @@ def _parse_rgb(spec):
             "type": "function",
             "function": {
                 "name": "rpa_click",
-                "description": "桌面 RPA：模拟鼠标点击屏幕坐标 (x,y)，button=left/right/middle；可选 wait_sec 点击前延迟、wait_pixel 轮询等待目标像素颜色匹配后再点击",
+                "description": "桌面 RPA：点击屏幕坐标 (x,y)。可选 window 把 x,y 解释为窗口客户区相对坐标（窗口移动后脚本仍有效）；可选 verify=true 点击后做图像差分回执，回答「点了到底有没有变化」。button=left/right/middle，支持 wait_sec/wait_pixel",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "x": {"type": "integer", "description": "屏幕 X 坐标"},
-                        "y": {"type": "integer", "description": "屏幕 Y 坐标"},
+                        "x": {"type": "integer", "description": "X 坐标；传 window 时为窗口客户区相对 X"},
+                        "y": {"type": "integer", "description": "Y 坐标；传 window 时为窗口客户区相对 Y"},
                         "button": {"type": "string", "description": "可选：left/right/middle，默认 left"},
                         "clicks": {"type": "integer", "description": "可选：连击次数 1-5，默认 1"},
                         "wait_sec": {"type": "number", "description": "可选：点击前固定等待秒数（0-60，默认 0）"},
                         "wait_pixel": {"type": "string", "description": "可选：期望像素颜色 'r,g,b' 或 '#rrggbb'，轮询 (x,y) 处颜色匹配后点击；超时则不点击报错"},
                         "wait_timeout": {"type": "number", "description": "可选：wait_pixel 轮询超时秒数（1-60，默认 10）"},
+                        "window": {"type": "string", "description": "可选：窗口 hwnd/标题/类名；传了则 x,y 按窗口客户区相对坐标换算"},
+                        "verify": {"type": "boolean", "description": "可选：点击后做图像差分回执（默认 false；传 window 时会先置前该窗口再取基线）"},
+                        "verify_timeout": {"type": "number", "description": "可选：点击后等待界面变化的秒数（0.2-10，默认 1.5）"},
                     },
                     "required": ["x", "y"],
                 },
             },
         },
     groups=['🖱 桌面自动化'],
-    phrases='模拟点击（屏幕坐标）',
+    phrases='模拟点击（屏幕坐标/窗口相对坐标，可带回执）',
     preactivate=(('点击屏幕', '移动鼠标', '键盘输入', '模拟按键', '屏幕坐标', '模拟滚轮', '桌面自动化'),),
 )
-def rpa_click(x, y, button="left", clicks=1, wait_sec=0, wait_pixel="", wait_timeout=10):
-    """模拟鼠标点击；支持点击前固定延迟或轮询等待目标像素颜色。"""
+def rpa_click(x, y, button="left", clicks=1, wait_sec=0, wait_pixel="", wait_timeout=10,
+              window="", verify=False, verify_timeout=1.5):
+    """模拟鼠标点击；支持窗口相对坐标、点击前等待与点击后视觉回执。"""
     ok, hint = _rpa_ready()
     if not ok:
         return hint
+    _rpa_core.ensure_dpi_aware()
     try:
         import pyautogui
         x = int(x)
@@ -140,6 +160,18 @@ def rpa_click(x, y, button="left", clicks=1, wait_sec=0, wait_pixel="", wait_tim
         clicks = clamp_int(clicks, 1, lo=1, hi=5)  # D4: 收敛钳制（非法/缺省→1）
         if button not in ("left", "right", "middle"):
             return "错误：button 仅支持 left/right/middle"
+        # L0：窗口相对坐标 → 屏幕绝对坐标（窗口移动/缩放后仍可用）
+        target_window = str(window or "").strip()
+        win_note = ""
+        if target_window:
+            hwnd, winfo, err = _rpa_core.resolve_window(target_window)
+            if err:
+                return err
+            client = (winfo or {}).get("client")
+            if not client:
+                return f"错误：窗口 {target_window} 没有可用客户区"
+            x, y = int(client[0]) + x, int(client[1]) + y
+            win_note = f"（窗口 hwnd={hwnd} 客户区相对）"
         # C7: 点击前等待（固定延迟 / 像素颜色轮询）
         try:
             wait_sec = max(0.0, min(60.0, float(wait_sec or 0)))
@@ -162,12 +194,35 @@ def rpa_click(x, y, button="left", clicks=1, wait_sec=0, wait_pixel="", wait_tim
                 time.sleep(0.3)
             else:
                 return f"错误：等待像素颜色 {wait_pixel} 超时（{wait_timeout:.0f}s），未执行点击"
+        # L3：点击前取基线（只取窗口区域，体积小且不受其它窗口干扰）
+        # 有窗口时先置前，避免基线截到遮挡它的其它窗口 → 点击后误判为「变化很大」。
+        baseline = bbox = None
+        cap_err = ""
+        if verify:
+            if target_window:
+                _rpa_core.focus_window(target_window)
+            baseline, bbox, cap_err = _rpa_core.screenshot_region(window=target_window)
         pyautogui.FAILSAFE = RPA_FAILSAFE
         pyautogui.click(x, y, button=button, clicks=clicks)
-        permissions.audit("rpa_click", f"{x},{y}", f"{button} x{clicks}")
+        permissions.audit("rpa_click", f"{x},{y}", f"{button} x{clicks}{win_note}")
         note = f"（等待 {wait_sec:.0f}s）" if wait_sec > 0 else ""
         note = note or (f"（像素 {wait_pixel} 匹配后点击）" if target_rgb else "")
-        return f"已点击 ({x}, {y})，{button} 键 x{clicks}{note}"
+        out = f"已点击 ({x}, {y})，{button} 键 x{clicks}{note}{win_note}"
+        if verify and baseline is not None:
+            try:
+                vt = max(0.2, min(10.0, float(verify_timeout or 1.5)))
+            except (TypeError, ValueError):
+                vt = 1.5
+            diff, verr = _rpa_core.wait_change(baseline, bbox=bbox, threshold=0.002,
+                                                timeout=vt, interval=0.2)
+            ratio = float((diff or {}).get("ratio") or 0.0)
+            if ratio > 0:
+                out += f"\n视觉回执：检测到界面变化 {ratio * 100:.2f}%（区域 {_rpa_core.format_rect(diff.get('bbox') or bbox)}）"
+            else:
+                out += f"\n视觉回执：未检测到明显变化（{verr or '画面静止'}）；可能点空或界面无响应"
+        elif verify:
+            out += f"\n视觉回执不可用：{cap_err or '截图失败（需要 Pillow）'}"
+        return out
     except Exception as e:
         return f"错误：RPA 点击失败: {e}"
 
@@ -264,34 +319,47 @@ def rpa_hotkey(keys):
             "type": "function",
             "function": {
                 "name": "rpa_move",
-                "description": "桌面 RPA：把鼠标移动到屏幕坐标 (x,y)，可指定移动耗时",
+                "description": "桌面 RPA：把鼠标移动到屏幕坐标 (x,y)；可选 window 把 x,y 解释为窗口客户区相对坐标。可指定移动耗时",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "x": {"type": "integer", "description": "X 坐标"},
-                        "y": {"type": "integer", "description": "Y 坐标"},
+                        "x": {"type": "integer", "description": "X 坐标；传 window 时为窗口客户区相对 X"},
+                        "y": {"type": "integer", "description": "Y 坐标；传 window 时为窗口客户区相对 Y"},
                         "duration": {"type": "number", "description": "可选：移动耗时秒，默认 0.2"},
+                        "window": {"type": "string", "description": "可选：窗口 hwnd/标题/类名；传了则按窗口客户区相对坐标换算"},
                     },
                     "required": ["x", "y"],
                 },
             },
         },
     groups=['🖱 桌面自动化'],
-    phrases='移动鼠标',
+    phrases='移动鼠标（支持窗口相对坐标）',
     preactivate=(('点击屏幕', '移动鼠标', '键盘输入', '模拟按键', '屏幕坐标', '模拟滚轮', '桌面自动化'),),
 )
-def rpa_move(x, y, duration=0.2):
-    """移动鼠标到坐标。"""
+def rpa_move(x, y, duration=0.2, window=""):
+    """移动鼠标到屏幕坐标或窗口客户区相对坐标。"""
     ok, hint = _rpa_ready()
     if not ok:
         return hint
+    _rpa_core.ensure_dpi_aware()
     try:
         import pyautogui
         x, y = int(x), int(y)
         duration = max(0.0, min(2.0, float(duration or 0.2)))
+        target_window = str(window or "").strip()
+        win_note = ""
+        if target_window:
+            hwnd, winfo, err = _rpa_core.resolve_window(target_window)
+            if err:
+                return err
+            client = (winfo or {}).get("client")
+            if not client:
+                return f"错误：窗口 {target_window} 没有可用客户区"
+            x, y = int(client[0]) + x, int(client[1]) + y
+            win_note = f"（窗口 hwnd={hwnd} 客户区相对）"
         pyautogui.FAILSAFE = RPA_FAILSAFE
         pyautogui.moveTo(x, y, duration=duration)
-        return f"鼠标已移动到 ({x}, {y})"
+        return f"鼠标已移动到 ({x}, {y}){win_note}"
     except Exception as e:
         return f"错误：RPA 移动失败: {e}"
 
@@ -341,23 +409,27 @@ def rpa_scroll(clicks, x=None, y=None):
             "type": "function",
             "function": {
                 "name": "rpa_screenshot",
-                "description": "桌面 RPA：截取整个屏幕保存为 PNG（默认保存到工作区）",
+                "description": "桌面 RPA：截取整个屏幕或指定窗口保存为 PNG（默认保存到工作区）。传 window 只截该窗口，适合给 rpa_verify 做基线",
                 "parameters": {
                     "type": "object",
-                    "properties": {"path": {"type": "string", "description": "可选：输出 PNG 绝对路径"}},
+                    "properties": {
+                        "path": {"type": "string", "description": "可选：输出 PNG 绝对路径"},
+                        "window": {"type": "string", "description": "可选：窗口 hwnd/标题/类名；留空=整个屏幕"},
+                    },
                     "required": [],
                 },
             },
         },
     groups=['🖱 桌面自动化'],
-    phrases='屏幕区域截图',
+    phrases='屏幕/窗口截图',
     preactivate=(('点击屏幕', '移动鼠标', '键盘输入', '模拟按键', '屏幕坐标', '模拟滚轮', '桌面自动化'),),
 )
-def rpa_screenshot(path=""):
-    """截取当前屏幕保存为 PNG（不指定路径保存到工作区）。"""
+def rpa_screenshot(path="", window=""):
+    """截取整个屏幕或指定窗口保存为 PNG（不指定路径保存到工作区）。"""
     ok, hint = _rpa_ready()
     if not ok:
         return hint
+    _rpa_core.ensure_dpi_aware()
     if str(path or "").strip():
         ok, reason = permissions.check_filesystem(path, write=True)
         if not ok:
@@ -370,12 +442,14 @@ def rpa_screenshot(path=""):
     if not p:
         return "错误：截图路径无效"
     try:
-        import pyautogui
+        img, bbox, err = _rpa_core.screenshot_region(window=window)
+        if err:
+            return err
         os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
-        img = pyautogui.screenshot()
         img.save(p)
-        permissions.audit("rpa_screenshot", p, "屏幕截图")
-        return f"已截屏保存至 {p}"
+        permissions.audit("rpa_screenshot", p, "窗口截图" if window else "屏幕截图")
+        region = f"（区域 {_rpa_core.format_rect(bbox)}）" if bbox else ""
+        return f"已截屏保存至 {p}{region}"
     except Exception as e:
         return f"错误：RPA 截屏失败: {e}"
 
@@ -474,10 +548,24 @@ def screen_find_click(target, area="", button="left", dry_run=False, verify=True
         return f"{preview}\n错误：RPA 点击失败: {e}"
     note = ""
     if verify:
+        # L3 视觉回执：点击前后同区域差分，直接回答「到底点中了没有」
+        baseline = _rpa_core.load_image(path)[0]
         time.sleep(0.6)
         check = _capture_screen_png(area)
-        if check:
-            note = f"\n点击后截图已保存：{check}（仅在点击结果存疑时再看）"
+        if check and baseline is not None:
+            after = _rpa_core.load_image(check)[0]
+            diff = _rpa_core.image_diff(baseline, after) if after is not None else {}
+            ratio = float(diff.get("ratio") or 0.0)
+            if diff.get("error"):
+                note = f"\n点击后截图已保存：{check}（差分失败：{diff['error']}）"
+            else:
+                state = "界面已变化" if ratio > 0.002 else "未检测到明显变化（可能点空/界面无响应）"
+                note = (
+                    f"\n视觉回执：{state}，变化 {ratio * 100:.2f}%"
+                    f"（区域 {_rpa_core.format_rect(diff.get('bbox'))}）；点击后截图 {check}"
+                )
+        elif check:
+            note = f"\n点击后截图已保存：{check}"
     return f"{preview}，已{btn}键点击完成。{note}".replace("\n\n", "\n")
 
 

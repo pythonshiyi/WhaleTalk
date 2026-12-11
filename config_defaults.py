@@ -95,6 +95,13 @@ BUILTIN_TOOL_NAMES = [
     "rpa_move",
     "rpa_scroll",
     "rpa_screenshot",
+    # RPA 增强（窗口锚点/控件/UIA/视觉回执/状态机）：与旧 RPA 原语同属桌面自动化
+    "rpa_windows",
+    "rpa_controls",
+    "rpa_control",
+    "rpa_uia",
+    "rpa_verify",
+    "rpa_flow",
     # 公众号写作能力（安全：只产草稿不发布，发布权在用户；permissions 白名单已含 publish_draft）
     "run_wechat_writer",
     "publish_draft",
