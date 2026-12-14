@@ -124,7 +124,7 @@
 - **入口**：`web_app.py`（唯一入口）——启动本地 API + 自动打开浏览器 + 系统托盘常驻；`--server` 无头 API，`--no-tray` / `--no-browser` 可选。
 - **数据目录**：默认 `<程序目录>\data\`（可用 `WHALETALK_DATA_DIR` 覆盖；只读盘时回退 `~/Documents/WhaleTalk`），配置 / 会话 / 统计 / 快照都在此，API Key 经 DPAPI 加密。
 - **安全**：仅 `127.0.0.1` 监听 + Bearer token；默认自由权限（黑名单为唯一限制来源 + 一键全放行）。
-- **规模**：163 工具（10 组）· 109 个 `/v1` 路由 · 后端 125 个 pytest 文件 / 1221 用例 · 前端 34 个 node 套件（自动发现，`npm test` 全跑）。
+- **规模**：163 工具（10 组）· 109 个 `/v1` 路由 · 后端 126 个 pytest 文件 / 1232 用例 · 前端 34 个 node 套件（自动发现，`npm test` 全跑）。
 
 ---
 
@@ -200,6 +200,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 | [docs/梦境.md](docs/梦境.md) | **梦境设计稿**：离线记忆——假设 + 证据 + TTL，默认不注入，用户确认才升格 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | **升级路线**：从能力广度转向任务成功率的四阶段规划（含指标、验收与不做清单） |
 | [docs/eval/BASELINE.md](docs/eval/BASELINE.md) | **智能体评测基线**：30 个黄金任务的通过率、成本与失败样本 |
+| [docs/优化基线提案.md](docs/优化基线提案.md) | **优化基线**：可测试项、权限/网络/注入提案、待补统计指标 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本历史 |
 | [TECH_NOTES.md](TECH_NOTES.md) | 架构笔记与踩坑记录 |
 | [MODULES.md](MODULES.md) | 模块拆分清单与职责边界 |

@@ -4886,6 +4886,88 @@ def _expand_activation(wanted, available_names, activated):
     return activated, notes
 
 
+# 激活回执的精简签名预算：一屏内（避免把已激活工具全量 schema 再喷一遍）。
+ACTIVATION_REPLY_MAX_CHARS = 800
+_ACTIVATION_MAX_PARAMS = 8
+
+
+def compact_tool_signature(schema, max_desc=60):
+    """把工具 schema 压成一行精简签名：``name(必填, 可选?) — 首句说明``。
+
+    只在 activate_tools 回执里用：模型刚点完菜即可看到参数名与用途，减少
+    为了确认参数而额外调用 list_my_capabilities / 盲目试错；不是完整 schema
+    的替代（完整 schema 仍随激活后的 tools 注入）。
+    """
+    fn = (schema or {}).get("function") if isinstance(schema, dict) else None
+    if not isinstance(fn, dict):
+        return ""
+    name = str(fn.get("name") or "").strip()
+    if not name:
+        return ""
+    params = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
+    props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+    required = {str(x) for x in (params.get("required") or []) if str(x).strip()}
+    keys = list(props.keys())
+    parts = [k if k in required else f"{k}?" for k in keys[:_ACTIVATION_MAX_PARAMS]]
+    if len(keys) > _ACTIVATION_MAX_PARAMS:
+        parts.append("…")
+    desc = " ".join(str(fn.get("description") or "").split())
+    for sep in ("。", "；", "\n"):
+        if sep in desc:
+            desc = desc.split(sep, 1)[0].strip()
+    if len(desc) > max_desc:
+        desc = desc[: max_desc - 1].rstrip() + "…"
+    sig = f"{name}({', '.join(parts)})"
+    return f"{sig} — {desc}" if desc else sig
+
+
+def build_activation_reply(activated, new_names, all_tools, max_chars=None):
+    """构造 activate_tools 的回执：已激活列表 + 本轮新增工具的精简签名（限长）。"""
+    try:
+        limit = int(max_chars or ACTIVATION_REPLY_MAX_CHARS)
+    except (TypeError, ValueError):
+        limit = ACTIVATION_REPLY_MAX_CHARS
+    limit = max(200, limit)
+    active_sorted = sorted(str(n) for n in (activated or ()) if str(n).strip())
+    header = "已激活工具: " + (", ".join(active_sorted) or "（无）")
+    lines = [header]
+    by_name = {}
+    for t in all_tools or ():
+        if isinstance(t, dict):
+            fn = t.get("function")
+            if isinstance(fn, dict) and fn.get("name"):
+                by_name[str(fn["name"])] = t
+    wanted = sorted({str(n) for n in (new_names or ()) if str(n).strip()}) or active_sorted
+    sigs = []
+    for n in wanted:
+        sig = compact_tool_signature(by_name.get(n))
+        if sig:
+            sigs.append(sig)
+    if sigs:
+        title = "工具签名（?=可选）："
+        lines.append(title)
+        used = len(header) + 1 + len(title)
+        shown = 0
+        tail_reserve = 90
+        for idx, sig in enumerate(sigs):
+            reserve = tail_reserve if idx < len(sigs) - 1 else 0
+            if used + len(sig) + 1 + reserve > limit:
+                break
+            lines.append(sig)
+            used += len(sig) + 1
+            shown += 1
+        if shown < len(sigs):
+            tail = f"…（还有 {len(sigs) - shown} 项未展开，可直接调用或单独 activate_tools）"
+            while shown and len("\n".join(lines)) + 1 + len(tail) > limit:
+                lines.pop()
+                shown -= 1
+            lines.append(tail)
+    text = "\n".join(lines)
+    if len(text) > limit:
+        text = text[: max(0, limit - 1)].rstrip() + "…"
+    return text
+
+
 # 关键词预激活（chat 层兜底）：扫描最近 user 消息，命中常见意图关键词时
 # 预激活对应工具，让常见任务免点菜直接可用（仅提前加载定义，不改变权限）。
 
@@ -6028,20 +6110,28 @@ class DeepSeekClient:
                             try:
                                 args = json.loads(tc.get("args") or "{}")
                                 wanted = args.get("tools") or []
+                                _before = set(activated)
                                 # 工具名 / 组名 / 自然语言描述都接受
                                 _activated, _notes = _expand_activation(
                                     wanted,
                                     {t["function"]["name"] for t in all_tools},
                                     activated,
                                 )
+                                _new_names = set(_activated) - _before
+                                _reply = build_activation_reply(
+                                    activated, _new_names, all_tools
+                                )
                                 _note_text = "\n".join(_notes)
                             except (TypeError, ValueError):
                                 _note_text = ""
+                                _reply = "已激活工具: " + (
+                                    ", ".join(sorted(activated)) or "（无）"
+                                )
                             work.append(
                                 {
                                     "role": "tool",
                                     "tool_call_id": tc["id"],
-                                    "content": "已激活工具: " + (", ".join(sorted(activated)) or "（无）")
+                                    "content": _reply
                                                + ("\n" + _note_text if _note_text else ""),
                                 }
                             )
