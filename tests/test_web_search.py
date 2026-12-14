@@ -75,7 +75,7 @@ try:
 finally:
     dc._cached_all_tools = orig
 
-# ── 用例 4：任务模式(tools_enabled)不受 web_search 影响 ──
+# ── 用例 4：任务模式(tools_enabled) + web_search=True → 保留已启用工具并补齐联网工具 ──
 captured.clear()
 def fake_create4(**kwargs):
     captured.update(kwargs)
@@ -83,9 +83,9 @@ def fake_create4(**kwargs):
 client._create_with_retry = types.MethodType(lambda self, kw, attempts=3, stop_event=None: fake_create4(**kw), client)
 client.chat([{"role": "user", "content": "你好"}], pure_chat=False, tools_enabled=True, enabled_tools=["search_web", "search_github"], web_search=True, max_tokens=64, thinking="none")
 names4 = [t["function"]["name"] for t in captured.get("tools", [])]
-expect4 = sorted(set(["search_web", "search_github"]) | set(dc.SELF_EVOLUTION_TOOLS))
-check(sorted(names4) == expect4, f"任务模式子集=enabled+自我进化工具(web_search 不额外注入)，实际 {sorted(names4)}")
-check("search_realtime" not in names4, "任务模式不因 web_search 注入 search_realtime(纯对话专用)")
+expect4 = sorted(set(["search_web", "search_github"]) | set(dc.SELF_EVOLUTION_TOOLS) | set(dc.WEB_SEARCH_TOOLS))
+check(sorted(names4) == expect4, f"任务模式子集=enabled+自我进化工具+联网工具，实际 {sorted(names4)}")
+check("search_realtime" in names4, "任务模式开启 web_search 时联网工具可用")
 
 if failed:
     print(f"\n❌ {failed} 组失败")

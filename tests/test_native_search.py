@@ -9,6 +9,8 @@
 - 第三方兼容网关多半不认该工具类型，auto 模式下不赌，继续走自建抓取工具
 - 真遇到 400 时由 _create_with_retry 剥掉原生工具并换回抓取工具（降级不硬失败）
 """
+import types
+
 import config_defaults as cd
 import deepseek_client as dc
 
@@ -19,11 +21,161 @@ class _Client:
 
 
 def test_native_tools_shape_is_not_function_type():
-    """原生工具必须是 {type: deepseek_web_search}，不是 function 工具。"""
+    """原生工具是 Chat Completions 服务端工具声明，不是 function 工具。
+
+    2026-11-13 起同时支持 deepseek_web_search（联网/深度搜索）与
+    deepseek_read_url（阅读用户消息中的链接）；声明格式不带 name。
+    """
     assert dc.NATIVE_WEB_TOOLS
+    assert {t["type"] for t in dc.NATIVE_WEB_TOOLS} == {
+        "deepseek_web_search", "deepseek_read_url"
+    }
     for t in dc.NATIVE_WEB_TOOLS:
-        assert t["type"] == "deepseek_web_search"
         assert "function" not in t
+        assert "name" not in t
+
+
+def _chunk(content=None, reasoning=None, tool_calls=None, finish=None,
+           server_tool_event=None, extra_delta=None, usage=None):
+    delta_fields = {"content": content, "reasoning_content": reasoning,
+                    "tool_calls": tool_calls}
+    delta_fields.update(extra_delta or {})
+    delta = types.SimpleNamespace(**delta_fields)
+    choice = types.SimpleNamespace(
+        delta=delta, finish_reason=finish, server_tool_event=server_tool_event)
+    return types.SimpleNamespace(choices=[choice], usage=usage)
+
+
+def _fake_client(monkeypatch, chunks, captured):
+    client = dc.DeepSeekClient(api_key="sk-test", base_url=dc.DEFAULT_BASE_URL)
+    monkeypatch.setattr(
+        client, "_create_with_retry",
+        types.MethodType(
+            lambda self, kw, attempts=3, stop_event=None: (captured.update(kw) or iter(chunks)),
+            client),
+    )
+    return client
+
+
+def test_stream_preserves_server_tool_calls_and_annotations(monkeypatch):
+    """服务端工具扩展字段必须原样进入 assistant 历史（多轮 signature 才不丢）。"""
+    captured = {}
+    calls = [{"index": 0, "reasoning_content": "", "calls": [{
+        "index": 0, "id": "srvtoolu_rl_00_x", "type": "deepseek_read_url",
+        "kind": "read_link",
+        "action": {"type": "read_link", "url": "https://example.com"},
+        "status": "completed",
+        "page": {"url": "https://example.com", "title": "Example Domain"},
+        "signature": "q3J0b1RmZ1c4cE1x",
+    }]}]
+    anns = [{"type": "url_citation", "url_citation": {
+        "url": "https://example.com", "title": "Example Domain",
+        "start_index": 0, "end_index": 2}}]
+    chunks = [
+        _chunk(content="示例", server_tool_event={
+            "type": "call_started", "step": 0,
+            "call": {"id": "srvtoolu_rl_00_x", "type": "deepseek_read_url"}}),
+        _chunk(finish="stop", extra_delta={
+            "server_tool_calls": calls, "annotations": anns, "title": "测试会话"}),
+    ]
+    client = _fake_client(monkeypatch, chunks, captured)
+    msgs = [{"role": "user", "content": "总结 https://example.com"}]
+    assert client.chat(msgs, pure_chat=True, web_search=False, thinking="none", max_tokens=64)
+    asst = msgs[-1]
+    assert asst["role"] == "assistant" and asst["content"] == "示例"
+    assert asst["server_tool_calls"] == calls
+    assert asst["annotations"] == anns
+    # 二次请求（多轮）仍原样携带扩展字段
+    assert client.chat(msgs, pure_chat=True, web_search=False, thinking="none", max_tokens=64)
+
+
+def test_native_request_strips_incompatible_params(monkeypatch):
+    """声明服务端工具时不能带 response_format / logprobs，tool_choice 也不能强制服务端工具。"""
+    captured = {}
+    chunks = [_chunk(content="ok", finish="stop")]
+    monkeypatch.setattr(dc, "safety_check_level", lambda: "")
+    monkeypatch.setattr(dc, "search_mode", lambda: "hybrid")
+    client = _fake_client(monkeypatch, chunks, captured)
+    msgs = [{"role": "user", "content": "今天有什么新闻"}]
+    assert client.chat(
+        msgs, pure_chat=True, web_search=True, thinking="none",
+        max_tokens=64, json_output=True, logprobs=True,
+        tool_choice="deepseek_web_search",
+    )
+    types_ = {t.get("type") for t in captured.get("tools", [])}
+    assert "deepseek_web_search" in types_ and "deepseek_read_url" in types_
+    assert "response_format" not in captured
+    assert "logprobs" not in captured
+    assert captured.get("tool_choice") == "auto"
+
+
+def test_safety_check_official_only_and_tool_choice(monkeypatch):
+    """safety_check 配置：off 不下发，high 下发且单独使用时 tool_choice 收口为 auto。"""
+    import config_utils
+
+    monkeypatch.setattr(config_utils, "load_config",
+                        lambda *a, **k: {"safety_check": "high"})
+    assert dc.safety_check_level() == "high"
+    captured = {}
+    chunks = [_chunk(content="ok", finish="stop")]
+    monkeypatch.setattr(dc, "search_mode", lambda: "crawler")
+    official = _fake_client(monkeypatch, chunks, captured)
+    official.is_official = True
+    assert official.chat(
+        [{"role": "user", "content": "hi"}], pure_chat=True, web_search=False,
+        thinking="none", max_tokens=32, tool_choice="required",
+    )
+    assert captured.get("safety_check") == {"level": "high"}
+    assert captured.get("tool_choice") == "auto"
+
+    captured2 = {}
+    third = _fake_client(monkeypatch, chunks, captured2)
+    third.is_official = False
+    assert third.chat(
+        [{"role": "user", "content": "hi"}], pure_chat=True, web_search=False,
+        thinking="none", max_tokens=32,
+    )
+    assert "safety_check" not in captured2
+
+    monkeypatch.setattr(config_utils, "load_config",
+                        lambda *a, **k: {"safety_check": "bogus"})
+    assert dc.safety_check_level() == ""
+
+
+def test_content_filter_refusal_not_saved_or_retried(monkeypatch):
+    """官方拒答：finish_reason=content_filter / delta.refusal → 回调拒答且不写空历史。"""
+    captured = {}
+    chunks = [
+        _chunk(content="半截", finish="content_filter",
+               extra_delta={"refusal": "内容被安全审核拒答"}),
+    ]
+    client = _fake_client(monkeypatch, chunks, captured)
+    got = []
+    msgs = [{"role": "user", "content": "bad"}]
+    ok = client.chat(
+        msgs, pure_chat=True, web_search=False, thinking="none",
+        max_tokens=64, on_refusal=got.append,
+    )
+    assert ok is False
+    assert got == ["内容被安全审核拒答"]
+    assert msgs == [{"role": "user", "content": "bad"}]
+
+
+def test_prune_reasoning_keeps_history_when_tools_present():
+    """携带 tools 的请求必须完整回传历史 reasoning_content；无 tools 才可裁剪。"""
+    from chat.prompt import prune_reasoning_for_send, sanitize_messages
+
+    msgs = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a", "reasoning_content": "think"},
+    ]
+    assert prune_reasoning_for_send(msgs, has_tools=True)[1].get("reasoning_content") == "think"
+    assert "reasoning_content" not in prune_reasoning_for_send(msgs)[1]
+    # 仅有 server_tool_calls、正文为空的 assistant 不能被清洗掉
+    cleaned = sanitize_messages([{
+        "role": "assistant", "content": "", "server_tool_calls": [{"calls": []}],
+    }])
+    assert len(cleaned) == 1 and cleaned[0].get("server_tool_calls")
 
 
 def test_hint_much_shorter_than_scraping_hint():

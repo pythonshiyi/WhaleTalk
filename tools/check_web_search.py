@@ -25,7 +25,7 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 MARKERS = ("server_tool_use", "web_search_tool_result", "web_fetch_tool_result",
-           "annotations", "citations")
+           "server_tool_calls", "annotations", "citations")
 
 
 def _load_key(cfg):

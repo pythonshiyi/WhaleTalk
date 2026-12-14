@@ -655,6 +655,7 @@ _TOOL_DOMAIN = {
     "write_code_project": "开发与测试", "run_tests": "开发与测试", "verify_output": "开发与测试",
     "verify_files": "开发与测试", "project_info": "开发与测试", "read_project_file": "开发与测试",
     "create_capability": "开发与测试", "create_evolution": "开发与测试", "self_evolve": "开发与测试",
+    "ds_agent": "开发与测试", "subagent_run": "开发与测试", "team_run": "开发与测试",
     "app_manage": "开发与测试", "git": "开发与测试", "run_lint": "开发与测试",
     "verify_project": "开发与测试", "dev_plan": "开发与测试", "project_scaffold": "开发与测试",
     "project_map": "开发与测试", "find_symbol": "开发与测试", "get_status": "开发与测试",
@@ -10231,6 +10232,12 @@ class _Handler(BaseHTTPRequestHandler):
                 _trunc["seen"] = True
                 send("notice", {"text": str(msg), "level": "warn"})
 
+            def _on_refusal(msg):
+                # 模型内容安全拒答（finish_reason=content_filter / delta.refusal）：
+                # 文档要求删除已展示的回答并展示拒答文案；前端收到 notice 提示重试。
+                _trunc["seen"] = True
+                send("notice", {"text": str(msg), "level": "warn"})
+
             kwargs.update({
                 "on_reasoning": lambda t: send("reasoning", {"text": t}),
                 "on_content": _on_content,
@@ -10242,6 +10249,7 @@ class _Handler(BaseHTTPRequestHandler):
                 # 生成提前结束的真实原因必须回传，否则用户只看到「对话突然结束」而无从判断
                 # （此前 on_truncated / on_loop_guard 从未接线，提示全部落空）。
                 "on_truncated": _on_truncated,
+                "on_refusal": _on_refusal,
                 "on_loop_guard": lambda name, n: send("notice", {
                     "text": f"检测到「{name}」连续 {n} 轮相同调用，已拦截并提示模型换策略后继续",
                     "level": "warn",

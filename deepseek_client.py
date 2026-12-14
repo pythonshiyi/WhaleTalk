@@ -387,12 +387,18 @@ SCENARIOS = {
 MODELS = {
     MODEL_ID: {
         "label": "DeepSeek V4.1 Flash",
-        "version": "DeepSeek-V4.1-Flash",
+        # 2026-12-14：V4.1 Flash 迭代至 1214（API 模型名/价格不变，仍是 deepseek-flash）。
+        # 1214 重点强化并行工具调用与长程电脑操作（Computer Use），这里写入元数据供
+        # UI / 诊断读取；不改变调用契约。
+        "version": "DeepSeek-V4.1-Flash-1214",
+        "release": "1214",
         "max_context_tokens": 1_000_000,
         "max_output_tokens": 384 * 1024,
         # 原生多模态：图片输入无需切换专用视觉模型
         "vision": True,
         "v41": True,
+        "parallel_tool_calls": True,
+        "computer_use": True,
     },
 }
 
@@ -4331,7 +4337,7 @@ _TOOL_ORDER = [
     'rpa_windows', 'rpa_controls', 'rpa_control', 'rpa_uia', 'rpa_verify', 'rpa_flow', 'browser_navigate',
     'web_screenshot', 'publish_draft', 'send_webhook', 'im_send', 'telegram_poll_updates', 'download_file', 'epub_read', 'mobi_read',
     'doc_read', 'msg_read', 'archive_list', 'tts_save', 'image_process', 'ocr_image', 'read_csv', 'write_csv',
-    'read_excel', 'write_excel', 'xlsx_edit', 'chart_data', 'database_query_mysql', 'database_query_postgres', 'subagent_run', 'run_tests', 'verify_output',
+    'read_excel', 'write_excel', 'xlsx_edit', 'chart_data', 'database_query_mysql', 'database_query_postgres', 'subagent_run', 'ds_agent', 'run_tests', 'verify_output',
     'start_process', 'stop_process', 'list_processes', 'environment_info', 'project_info', 'read_project_file', 'create_evolution', 'self_evolve',
     'verify_files', 'schedule_task', 'list_schedules', 'cancel_schedule', 'notify_desktop', 'clipboard_get', 'clipboard_set', 'delete_file',
     'archive_files', 'extract_archive', 'list_snapshots', 'restore_snapshot', 'batch_rename', 'image_understand', 'screen_see', 'chart_read',
@@ -4384,7 +4390,7 @@ _HINT_ORDER = [
     ('每日简报', '今日简报', '晨报', '简报生成'), ('坚果云', 'nextcloud', 'webdav', '云盘同步'), ('批量看图', '批量分析图片', '批量识别', '整理图库'),
     ('建索引', '知识库索引', '语义检索', '知识库搜索'), ('剪贴板', '复制到剪贴板', '粘贴出来', '读剪贴板'), ('批量改名', '批量重命名'),
     ('查看定时', '我的定时任务', '取消定时', '列出定时'), ('点击屏幕', '移动鼠标', '键盘输入', '模拟按键', '屏幕坐标', '模拟滚轮', '桌面自动化'),
-    ('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件'),
+    ('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件', '电脑操作', '自动电脑操作', '操作电脑', '桌面应用', 'cua'),
     ('朗读', '语音播报', '文字转语音', '读给我听', '停止朗读', 'tts'),
     ('执行流程', '运行工作流', '跑流程', '流程模板'),
     ('有哪些能力', '有什么能力', '有什么工具', '能力清单', '我的能力', '会哪些能力'),
@@ -4482,27 +4488,56 @@ WEB_SEARCH_HINT = (
     "搜索可能失败或返回无关结果，此时如实说明，不要编造搜索不到的内容。"
 )
 
-# ── DeepSeek 原生联网（服务端检索）────────────────────────────────────────
-# 2026-11-18 12:00 起，模型触发的服务端检索/抓取不再单独计费（只算 Token）。
-# 声明方式不是 function 工具，而是 tools 里的 {"type": "deepseek_web_search"}。
-# 优点相对于我们自己的 search_web：服务端执行、结果带引用、不占工具 schema、
-# 也不需要在提示词里教它"先搜再答"（那套 225 字符的说明可以退休）。
+# ── DeepSeek 原生联网（服务端检索/阅读链接）──────────────────────────────
+# 2026-11-13 起官方 Chat Completions 支持两个服务端工具：
+#   deepseek_web_search —— 联网/深度思考/图片搜索（思考模式自动升级为深度思考搜索）
+#   deepseek_read_url   —— 自动识别用户消息中的链接并阅读（网页正文加密在 signature 里，
+#                         多轮必须把 assistant.server_tool_calls 原样回传）
+# 2026-11-18 12:00 起服务端检索/抓取不再单独计费（只算 Token）。
+# 声明方式不是 function 工具，而是 tools 里的 {"type": "..."}（不带 name）。
 NATIVE_WEB_TOOLS = (
-    {"type": "deepseek_web_search", "name": "deepseek_web_search"},
+    {"type": "deepseek_web_search"},
+    {"type": "deepseek_read_url"},
 )
+NATIVE_WEB_TOOL_TYPES = tuple(t["type"] for t in NATIVE_WEB_TOOLS)
 NATIVE_WEB_HINT = (
-    "【联网已开启】检索由服务端执行：需要实时信息时直接检索，结果自带引用；"
-    "不需要时不要为每个问题都检索。"
+    "【联网已开启】检索与读链接由服务端执行：需要时直接查，结果自带引用；"
+    "不要每题都查。"
 )
 # 回退时用来替换原生提示（原生工具被端点拒绝后改走抓取工具）
-_NATIVE_HINT_PREFIX = "【联网已开启】检索由服务端执行"
+_NATIVE_HINT_PREFIX = "【联网已开启】检索与读链接由服务端执行"
 
 
 HYBRID_SEARCH_HINT = (
-    "【联网已开启·原生＋爬虫】常规事实、要引用时用原生检索（结果自带来源）。"
-    "需要更多来源、更新内容、原文细节，或原生结果过薄时，用 search_web 自己抓"
-    "（可换引擎、翻页、限定站点）。两者冲突时以原始页面为准，引用给链接。"
+    "【联网已开启·原生＋爬虫】常规事实、要引用时用原生检索（结果自带来源），"
+    "用户消息里的链接可直接读；需要更多来源、更新内容、原文细节，或原生结果过薄时，"
+    "用 search_web 自己抓（可换引擎、翻页、限定站点）。两者冲突时以原始页面为准，引用给链接。"
 )
+
+
+def safety_check_level():
+    """模型内容安全等级（safety_check）：返回 ""（关闭）/ "low" / "high"。
+
+    官方 2026-11-13 起支持请求顶层 safety_check: {"level": "high"}（基础风控）。
+    配置值兼容：off/""/False/None → 关闭；low → low；high/on/true → high。
+    仅官方端点下发（第三方网关不认该字段，硬发可能 400）。
+    """
+    try:
+        import config_utils
+        cfg = config_utils.load_config()
+        raw = cfg.get("safety_check", "off")
+    except Exception:
+        return ""
+    if raw is True:
+        return "high"
+    s = str(raw or "").strip().lower()
+    if s in ("", "off", "false", "0", "none", "disabled"):
+        return ""
+    if s in ("low",):
+        return "low"
+    if s in ("high", "on", "true", "1", "enabled"):
+        return "high"
+    return ""
 
 
 def search_mode():
@@ -5332,6 +5367,44 @@ def _safe_cb(cb, *args, default=None):
         return default
 
 
+def _stream_get(obj, key, default=None):
+    """读取流式对象上的扩展字段（兼容 dict / OpenAI SDK 模型 / SimpleNamespace）。"""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    extra = getattr(obj, "model_extra", None)
+    if isinstance(extra, dict) and key in extra:
+        return extra[key]
+    return getattr(obj, key, default)
+
+
+def _stream_plain(obj):
+    """把 SDK / SimpleNamespace 对象归一为可 JSON 化的普通 dict/list。
+
+    服务端联网工具的 server_tool_calls / annotations 必须**原样**存进历史消息并
+    在下一轮回传（read_link 的 signature 在其中），不能只留 Python 对象。
+    """
+    if obj is None or isinstance(obj, (str, int, float, bool)):
+        return obj
+    if isinstance(obj, dict):
+        return {k: _stream_plain(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_stream_plain(v) for v in obj]
+    dump = getattr(obj, "model_dump", None)
+    if callable(dump):
+        try:
+            return _stream_plain(dump(exclude_none=True))
+        except Exception:  # silent-except: SDK 对象 dump 失败时退回 __dict__ 归一，不影响主流程
+            pass
+    if hasattr(obj, "__dict__"):
+        return {
+            k: _stream_plain(v) for k, v in vars(obj).items()
+            if not k.startswith("_") and v is not None
+        }
+    return obj
+
+
 def _use_native_search(client, web_search):
     """兼容封装：是否启用原生检索（native 或 hybrid）。"""
     return _search_plan(client, web_search) in ("native", "hybrid")
@@ -5425,6 +5498,7 @@ class DeepSeekClient:
         on_ask=None,
         on_request_permission=None,
         on_truncated=None,
+        on_refusal=None,
         trailing_text=None,
         strict_tools=False,
         smart_tools=False,
@@ -5561,6 +5635,22 @@ class DeepSeekClient:
         _plan = _search_plan(self, web_search)
         _extra_native = list(NATIVE_WEB_TOOLS) if _plan in ("native", "hybrid") else []
         _extra_crawl_allowed = _plan in ("crawler", "hybrid")
+        # 2026-11-13 原生联网/模型安全约束（Chat Completions）：
+        # - 声明服务端工具时传 response_format（非 text）/logprobs 会 400；
+        # - tool_choice 不能指定服务端工具（required 按 auto 处理）；
+        # - safety_check 仅官方端点下发，且单独（无联网工具）时 tool_choice 只能 auto/none。
+        _safety_level = safety_check_level() if self.is_official else ""
+        if _safety_level:
+            kwargs["safety_check"] = {"level": _safety_level}
+        if _extra_native or _safety_level:
+            for _k in ("response_format", "logprobs", "top_logprobs"):
+                kwargs.pop(_k, None)
+            _tc = kwargs.get("tool_choice")
+            if _tc is not None:
+                _tcs = str(_tc).strip()
+                if (_tcs in NATIVE_WEB_TOOL_TYPES or _tcs == "required"
+                        or (_safety_level and not _extra_native and _tcs not in ("auto", "none"))):
+                    kwargs["tool_choice"] = "auto"
         _search_hint = (
             NATIVE_WEB_HINT if _plan == "native"
             else HYBRID_SEARCH_HINT if _plan == "hybrid"
@@ -5715,7 +5805,9 @@ class DeepSeekClient:
                 # 发送前构造请求消息：剥离无工具轮次的思考内容（省输入 token），
                 # 动态上下文（trailing_text）追加到最近一条 user 消息尾部。
                 # 仅作用于浅拷贝：不修改 work / 调用方内存历史（UI 与存档保留 reasoning）
-                req_msgs = prune_reasoning_for_send(req_work)
+                req_msgs = prune_reasoning_for_send(
+                    req_work, has_tools=bool(kwargs.get("tools"))
+                )
                 # trailing_text 可传 callable：每轮工具循环重新求值。
                 # 长任务用它注入「当前必须执行的步骤」，而不用改写调用方历史。
                 _trailing_now = trailing() if callable(trailing) else trailing
@@ -5744,7 +5836,9 @@ class DeepSeekClient:
                 # 避免已显示内容重复
                 reasoning, content, tool_calls, finish_reason = "", "", {}, None
                 stream_usage = None
-                held = {"reasoning": "", "content": "", "tool_calls": []}
+                held = {"reasoning": "", "content": "", "tool_calls": [],
+                        "server_tool_calls": [], "annotations": [],
+                        "server_tool_events": [], "title": "", "refusal": ""}
                 try:
                     for stream_attempt in range(2):
                         round_t0 = time.perf_counter()
@@ -5801,6 +5895,19 @@ class DeepSeekClient:
                 except Exception:
                     pass
 
+                # 模型内容安全（safety_check / 联网工具可能触发拒答）：
+                # Chat Completions 以 finish_reason=content_filter 或 delta.refusal 结束；
+                # 文档要求删除已展示回答、改为展示拒答文案，不能当成空响应重试或正常完成。
+                refusal_text = str(held.get("refusal") or "").strip()
+                if finish_reason == "content_filter" or refusal_text:
+                    notice = refusal_text or "内容被安全审核拒答，未生成有效回答。"
+                    if on_refusal:
+                        _safe_cb(on_refusal, notice)
+                    elif on_truncated:
+                        _safe_cb(on_truncated, notice)
+                    _emit_metrics(interrupted=True)
+                    return False
+
                 if not tool_calls and not content.strip() and not reasoning.strip():
                     if empty_retries < MAX_EMPTY_RETRIES:
                         empty_retries += 1
@@ -5833,6 +5940,11 @@ class DeepSeekClient:
                             }
                             for tc in tool_calls
                         ]
+                    # 服务端联网工具扩展字段必须原样保留（read_link 的 signature 靠它回传）
+                    if held.get("server_tool_calls"):
+                        prev["server_tool_calls"] = held["server_tool_calls"]
+                    if held.get("annotations"):
+                        prev["annotations"] = held["annotations"]
                     work[-1] = prev
                 else:
                     assistant_msg = {
@@ -5851,6 +5963,13 @@ class DeepSeekClient:
                             }
                             for tc in tool_calls
                         ]
+                    # DeepSeek 服务端工具（deepseek_web_search / deepseek_read_url）：
+                    # 把 server_tool_calls（含 kind/signature）与 annotations（url_citation）
+                    # 原样存进历史——多轮回传后已读网页才能拼回上下文，引用角标也能保留。
+                    if held.get("server_tool_calls"):
+                        assistant_msg["server_tool_calls"] = held["server_tool_calls"]
+                    if held.get("annotations"):
+                        assistant_msg["annotations"] = held["annotations"]
                     work.append(assistant_msg)
 
                 if not tool_calls:
@@ -6381,7 +6500,25 @@ class DeepSeekClient:
                 status = getattr(e, "status_code", None)
                 _tools = kwargs.get("tools") or []
                 _has_native = any(not t.get("function") for t in _tools if isinstance(t, dict))
-                if status == 400 and _has_native:
+                if status == 400 and kwargs.get("safety_check") and "safety" in str(e).lower():
+                    # 端点不认 safety_check：去掉该字段重试（仅当错误点名，避免掩盖内容风控 400）
+                    logger.warning("端点拒绝 safety_check（%s），已去掉该字段重试", e)
+                    kwargs = {k: v for k, v in kwargs.items() if k != "safety_check"}
+                    last_error = e
+                elif status == 400 and any(
+                        isinstance(m, dict) and m.get("prefix") for m in (kwargs.get("messages") or [])):
+                    # 用过 deepseek_web_search / deepseek_read_url 的回复不能续写（400）：
+                    # 去掉 prefix 改为常规重发，避免用户点「继续」直接失败。
+                    logger.warning("端点拒绝续写前缀（%s），已按普通请求重试", e)
+                    _msgs = []
+                    for _m in kwargs.get("messages") or []:
+                        if isinstance(_m, dict) and _m.get("prefix"):
+                            _m = {k: v for k, v in _m.items() if k != "prefix"}
+                        _msgs.append(_m)
+                    kwargs = dict(kwargs)
+                    kwargs["messages"] = _msgs
+                    last_error = e
+                elif status == 400 and _has_native:
                     # 端点不认服务端检索工具（第三方网关常见）：剥掉原生工具，
                     # 换成我们自己的抓取工具，并把提示词同步换掉，随后重试。
                     logger.warning("端点不支持原生联网工具（%s），回退到抓取工具", e)
@@ -6458,6 +6595,16 @@ class DeepSeekClient:
         tool_calls = {}
         finish_reason = None
         usage = None
+        # DeepSeek Chat Completions 扩展字段（服务端联网工具 / 安全拒答 / 会话标题）
+        server_tool_calls = []
+        annotations = []
+        server_tool_events = []
+        title = ""
+        refusal = ""
+        if holder is not None:
+            for _k in ("server_tool_calls", "annotations", "server_tool_events",
+                       "title", "refusal"):
+                holder[_k] = [] if _k.endswith("s") and _k != "title" and _k != "refusal" else ""
         # 计时：首个增量（reasoning/content）与最后一个增量的时刻（perf_counter），
         # 供上层计算 TTFT 与输出速率（gen = 末-首，剔除首字等待与工具时间）。
         first_ts = None
@@ -6473,31 +6620,55 @@ class DeepSeekClient:
                     usage = chunk_usage
                 if not chunk.choices:
                     continue
-                delta = chunk.choices[0].delta
+                choice = chunk.choices[0]
+                delta = choice.delta
                 if delta is None:
                     continue
                 try:
-                    fr = chunk.choices[0].finish_reason
+                    fr = choice.finish_reason
                     if fr:
                         finish_reason = fr
-                except Exception:
+                except Exception:  # silent-except: 非规范 chunk 缺 finish_reason 字段时忽略
                     pass
-                reasoning_part = getattr(delta, "reasoning_content", None)
+                # 服务端联网工具流式事件（step_reasoning_done / call_started / call_completed）
+                _ev = _stream_get(choice, "server_tool_event", None)
+                if _ev:
+                    server_tool_events.append(_stream_plain(_ev))
+                reasoning_part = _stream_get(delta, "reasoning_content", None)
                 if reasoning_part:
-                    reasoning += reasoning_part
+                    reasoning += str(reasoning_part)
                     if on_reasoning:
                         _safe_cb(on_reasoning, reasoning_part)
-                if delta.content:
-                    content += delta.content
+                _content_part = _stream_get(delta, "content", None)
+                if _content_part:
+                    content += str(_content_part)
                     if on_content:
-                        _safe_cb(on_content, delta.content)
-                if reasoning_part or delta.content:
+                        _safe_cb(on_content, _content_part)
+                _ref = _stream_get(delta, "refusal", None)
+                if _ref:
+                    refusal += str(_ref)
+                if reasoning_part or _content_part:
                     now = time.perf_counter()
                     if first_ts is None:
                         first_ts = now
                     last_ts = now
-                if delta.tool_calls:
-                    for tc in delta.tool_calls:
+                # 最后一个 chunk 的 delta 携带完整 server_tool_calls / annotations / title
+                _stc = _stream_get(delta, "server_tool_calls", None)
+                if _stc:
+                    server_tool_calls = _stream_plain(_stc)
+                    if not isinstance(server_tool_calls, list):
+                        server_tool_calls = [server_tool_calls]
+                _ann = _stream_get(delta, "annotations", None)
+                if _ann:
+                    annotations = _stream_plain(_ann)
+                    if not isinstance(annotations, list):
+                        annotations = [annotations]
+                _title = _stream_get(delta, "title", None)
+                if _title:
+                    title = str(_title)
+                tool_deltas = _stream_get(delta, "tool_calls", None)
+                if tool_deltas:
+                    for tc in tool_deltas:
                         if tc.index is not None:
                             idx = tc.index
                         else:
@@ -6520,12 +6691,17 @@ class DeepSeekClient:
                     holder["reasoning"] = reasoning
                     holder["content"] = content
                     holder["tool_calls"] = list(tool_calls.values())
+                    holder["server_tool_calls"] = server_tool_calls
+                    holder["annotations"] = annotations
+                    holder["server_tool_events"] = server_tool_events
+                    holder["title"] = title
+                    holder["refusal"] = refusal
         finally:
             # 显式关闭 SSE 流，连接回收不依赖 GC
             try:
                 if hasattr(response, "close"):
                     response.close()
-            except Exception:
+            except Exception:  # silent-except: 流已结束，关闭连接失败不影响本轮结果
                 pass
         return reasoning, content, list(tool_calls.values()), finish_reason, usage, (first_ts, last_ts)
 

@@ -26,16 +26,22 @@ def restore_text_content(m: Dict[str, Any]) -> Dict[str, Any]:
     return m
 
 
-def prune_reasoning_for_send(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """发送时剥离「无工具调用轮次」的思考内容（官方多轮拼接规则）。
+def prune_reasoning_for_send(
+    messages: List[Dict[str, Any]], has_tools: bool = False,
+) -> List[Dict[str, Any]]:
+    """发送时按官方规则处理历史 assistant 的 reasoning_content。
 
-    官方规则：两个 user 消息之间，若模型未进行工具调用，中间 assistant 的
-    reasoning_content 在后续轮次传入 API 会被忽略——不传即可省下这部分
-    输入 token（思考内容可占数千 token，是纯浪费）。
-    带 tool_calls 的轮次必须完整回传 reasoning_content（缺失会 400），
-    因此只剥离「无 tool_calls 的 assistant 消息」。
+    官方（DeepSeek V4.1 Flash 思考模式）规则：
+    - 请求**未携带 tools**：历史轮次的 reasoning_content 会被忽略，不必回传，
+      剥离可省下这部分输入 token；
+    - 请求**携带 tools**：后续所有请求必须完整回传历史 assistant 的
+      reasoning_content（即使该轮没有实际工具调用），缺失会返回 400；
+      同时服务端联网工具（server_tool_calls / annotations）也要原样回传，
+      否则上一轮读过的网页（signature）不会拼回上下文。
     仅对浅拷贝生效，不影响调用方内存中的会话历史（UI/存档仍需 reasoning）。
     """
+    if has_tools:
+        return list(messages)
     cleaned = []
     for m in messages:
         if (
@@ -80,7 +86,10 @@ def sanitize_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     m["tool_calls"] = valid
                 else:
                     m.pop("tool_calls", None)
-        if not content and not m.get("tool_calls"):
+        # 服务端联网工具（deepseek_web_search / deepseek_read_url）会在 assistant
+        # 上挂 server_tool_calls（含 read_link 的 signature）：只要还有它，即使正文
+        # 为空也必须保留原消息，供下一轮原样回传（否则已读网页上下文丢失）。
+        if not content and not m.get("tool_calls") and not m.get("server_tool_calls"):
             continue
         m = dict(m)
         if content is None:
@@ -107,7 +116,7 @@ def sanitize_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 pending_msg["tool_calls"] = kept
             else:
                 pending_msg.pop("tool_calls", None)
-                if not pending_msg.get("content"):
+                if not pending_msg.get("content") and not pending_msg.get("server_tool_calls"):
                     try:
                         final.remove(pending_msg)
                     except ValueError:  # silent-except: pending 已被前序分支移除时忽略

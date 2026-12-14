@@ -67,7 +67,7 @@ def _fmt_window(w):
     },
     groups=['🖱 桌面自动化'],
     phrases='枚举窗口（句柄/标题/矩形，RPA 窗口锚点）',
-    preactivate=(('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件'),),
+    preactivate=(('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件', '电脑操作', '自动电脑操作', '操作电脑', '桌面应用', 'cua'),),
 )
 def rpa_windows(include_empty=False, max_items=40):
     """列出可见顶层窗口，返回可传给其它 RPA 工具的 hwnd。"""
@@ -105,7 +105,7 @@ def rpa_windows(include_empty=False, max_items=40):
     },
     groups=['🖱 桌面自动化'],
     phrases='枚举窗口控件（句柄/类名/文本/矩形）',
-    preactivate=(('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件'),),
+    preactivate=(('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件', '电脑操作', '自动电脑操作', '操作电脑', '桌面应用', 'cua'),),
 )
 def rpa_controls(window="", max_items=120, max_text=200, depth=3,
                  include_invisible=False):
@@ -166,7 +166,7 @@ def rpa_controls(window="", max_items=120, max_text=200, depth=3,
     },
     groups=['🖱 桌面自动化'],
     phrases='定向操作控件（读写文本/Invoke/点击）',
-    preactivate=(('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件'),),
+    preactivate=(('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件', '电脑操作', '自动电脑操作', '操作电脑', '桌面应用', 'cua'),),
 )
 def rpa_control(action, hwnd=0, window="", text="", class_name="", index=1,
                 value="", verify=True):
@@ -265,7 +265,7 @@ def rpa_control(action, hwnd=0, window="", text="", class_name="", index=1,
     },
     groups=['🖱 桌面自动化'],
     phrases='UIA 语义操作（按名称查找/Invoke/写值）',
-    preactivate=(('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件'),),
+    preactivate=(('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件', '电脑操作', '自动电脑操作', '操作电脑', '桌面应用', 'cua'),),
 )
 def rpa_uia(action, window="", hwnd=0, name="", control_type="",
             automation_id="", value="", depth=5, max_items=120, index=1):
@@ -363,7 +363,7 @@ def rpa_uia(action, window="", hwnd=0, name="", control_type="",
     },
     groups=['🖱 桌面自动化'],
     phrases='视觉回执（截图基线/图像差分/等待变化）',
-    preactivate=(('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件'),),
+    preactivate=(('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件', '电脑操作', '自动电脑操作', '操作电脑', '桌面应用', 'cua'),),
 )
 def rpa_verify(action="diff", path_before="", path_after="", window="", area="",
                threshold=0.02, timeout=5, interval=0.5, expect_changed=True,
@@ -668,7 +668,7 @@ def _run_flow_step(step):
     },
     groups=['🖱 桌面自动化'],
     phrases='RPA 状态机（动作→断言→重试，走完整流程）',
-    preactivate=(('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件'),),
+    preactivate=(('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件', '电脑操作', '自动电脑操作', '操作电脑', '桌面应用', 'cua'),),
 )
 def rpa_flow(steps, retries=1, retry_delay=0.5, stop_on_error=True):
     """按步骤执行并验证；断言失败重试，仍失败则如实停止。"""

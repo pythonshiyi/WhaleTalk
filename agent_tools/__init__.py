@@ -31,6 +31,7 @@ from .tool_files import *  # noqa: F401,F403  # 📁 文件与进程
 from .tool_code import *  # noqa: F401,F403  # 💻 编程与执行
 from .tool_web import *  # noqa: F401,F403  # 🌐 浏览器与网页
 from .tool_codegen import *  # noqa: F401,F403  # 🎨 代码生图（image_codegen）
+from .tp_tool_dscope import *  # noqa: F401,F403  # 🤖 深度智能体内核（ds_agent）
 
 __all__ = [
     "get_date",
@@ -77,6 +78,7 @@ __all__ = [
     'write_code_project',
     'pip_install',
     'subagent_run',
+    'ds_agent',
     'verify_output',
     'read_file',
     'write_file',

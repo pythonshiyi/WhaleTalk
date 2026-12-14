@@ -53,6 +53,11 @@ def test_model_metadata_declares_native_multimodal():
     assert int(meta["max_context_tokens"]) >= 1_000_000
     assert int(meta["max_output_tokens"]) >= 384 * 1024
     assert "V4.1" in str(meta.get("label")), f"标签应体现 V4.1：{meta.get('label')}"
+    # 2026-12-14 更新：V4.1-Flash 迭代至 1214（API 模型名/价格不变），
+    # 重点能力是并行工具调用与自动电脑操作。
+    assert "1214" in str(meta.get("version")), f"版本应体现 1214：{meta.get('version')}"
+    assert meta.get("parallel_tool_calls") is True
+    assert meta.get("computer_use") is True
 
 
 def test_no_legacy_name_is_a_registry_key():

@@ -2,6 +2,17 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-14）—— 🤖 适配 DeepSeek-V4.1-Flash-1214 与全家桶 API
+
+跟随官方 2026-12-14 / 2026-11-13 更新（API 模型名仍为 `deepseek-flash`，价格不变）：
+
+- **1214 智能体内核**：新增固定工具 `ds_agent` 与 `dscope/` 运行时内核（并行 `tool_calls` 并发执行、按调用顺序回填、失败隔离、轮次上限、思考内容按官方规则回传）；修复 dscope 注入式 http 客户端被提前关闭、模块导入路径等问题。模型元数据升级为 `DeepSeek-V4.1-Flash-1214`（声明 `parallel_tool_calls` / `computer_use`）。
+- **电脑操作（Computer Use）**：系统提示补充桌面/应用自动执行与同轮并行能力；RPA 增强层预激活关键词覆盖「电脑操作 / 自动电脑操作 / 桌面应用 / CUA」。
+- **Chat Completions 服务端联网工具**：`NATIVE_WEB_TOOLS` 同时声明 `deepseek_web_search` 与 `deepseek_read_url`（不带 name 的官方格式）；流式解析 `server_tool_event` / `server_tool_calls` / `annotations` / `title`，把 `server_tool_calls`（含 `read_link` 的 `signature`）与引用角标原样存入 assistant 历史并在多轮回传；声明服务端工具时自动去掉会 400 的 `response_format` / `logprobs`，`tool_choice` 不能强制指定服务端工具。
+- **模型内容安全**：新增配置 `safety_check`（`off`/`low`/`high`，默认 `off`，仅官方端点下发，单独使用时 `tool_choice` 收口为 `auto`）；处理 `finish_reason=content_filter` 与 `delta.refusal` 拒答——回调拒答提示、不把拒答写入历史、不按空响应重试。
+- **思考模式 + 工具历史**：携带 `tools` 的请求不再裁剪历史 assistant 的 `reasoning_content`（官方要求完整回传，缺失 400）；仅无 tools 时裁剪以省 token。
+- 回归测试补齐，`tools/check_tool_budget.py` 留痕 `ds_agent`，文档规模数字同步。
+
 ## 未发版（2026-12-11）—— 🖱 RPA 四层增强：窗口锚点 / 控件 / UIA / 视觉回执
 
 把原有 9 个坐标原语（rpa_click/type/move/scroll/...）补上「看清界面 → 定向操作 → 确认状态」的闭环：
