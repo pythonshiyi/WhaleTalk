@@ -124,7 +124,7 @@
 - **入口**：`web_app.py`（唯一入口）——启动本地 API + 自动打开浏览器 + 系统托盘常驻；`--server` 无头 API，`--no-tray` / `--no-browser` 可选。
 - **数据目录**：默认 `<程序目录>\data\`（可用 `WHALETALK_DATA_DIR` 覆盖；只读盘时回退 `~/Documents/WhaleTalk`），配置 / 会话 / 统计 / 快照都在此，API Key 经 DPAPI 加密。
 - **安全**：仅 `127.0.0.1` 监听 + Bearer token；默认自由权限（黑名单为唯一限制来源 + 一键全放行）。
-- **规模**：163 工具（10 组）· 109 个 `/v1` 路由 · 后端 126 个 pytest 文件 / 1232 用例 · 前端 34 个 node 套件（自动发现，`npm test` 全跑）。
+- **规模**：163 工具（10 组）· 109 个 `/v1` 路由 · 后端 127 个 pytest 文件 / 1250 用例 · 前端 34 个 node 套件（自动发现，`npm test` 全跑）。
 
 ---
 
@@ -184,7 +184,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 
 ## 🕘 更新与版本
 
-- **版本单一源**：`config_defaults.VERSION`（当前 **3.28.0**），最新变更见 [CHANGELOG.md](CHANGELOG.md)。
+- **版本单一源**：`config_defaults.VERSION`（当前 **3.29.0**），最新变更见 [CHANGELOG.md](CHANGELOG.md)。
 - **更新源**：GitHub Releases（`api.github.com/repos/pythonshiyi/WhaleTalk/releases/latest`，可自定义 `update_url`）。
 - **更新方式**：应用内「关于 → 检查更新」做版本比对与提示，**不自动下载安装**；配置 `update_public_key` 后对发布清单强制 Ed25519 验签（fail-closed：缺签名/验签失败不报告可更新），产物完整性用 `update_verify.py` 的 SHA-256 校验；源码备份/回滚见 `backup.py`（`backups/WhaleTalk_v<版本>_<时间戳>.zip`）。
 - **兼容性**：旧配置自动迁移，旧数据目录无缝升级。
@@ -218,7 +218,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 
 ## English Introduction
 
-**WhaleTalk v3.28.0** is a local-first Windows AI desktop agent built around the unified **DeepSeek V4.1 Flash** model (`deepseek-flash`, natively multimodal). It runs as a local API (`127.0.0.1:8745`) with a React 19 / Vite 8 web UI and a system-tray resident process — the browser is the only window.
+**WhaleTalk v3.29.0** is a local-first Windows AI desktop agent built around the unified **DeepSeek V4.1 Flash** model (`deepseek-flash`, natively multimodal). It runs as a local API (`127.0.0.1:8745`) with a React 19 / Vite 8 web UI and a system-tray resident process — the browser is the only window.
 
 - **Capabilities**: **164 Agent tools** (files / browser / databases / docs / media / desktop RPA / app management / snapshots), native vision (image / OCR / screenshots) and speech (Whisper / TTS).
 - **Self-evolution**: proposal branches, failure-pattern lifecycle, success-pattern reuse — merging stays in your hands.

@@ -71,6 +71,17 @@ python tools/check_docs.py             # 文档数字 vs 源码实测
 > 阅读代码、排查问题、回答问题这类**不改代码**的任务不需要跑任何测试。
 > 需要跑全量时先说明理由再跑，而不是默认就跑——「跑得多」不等于「改得对」。
 
+## 发版流程 / Release
+
+发版纪律由 `tools/check_release.py` 把住：CI 跑 `--check`（宽松档），发版前本地跑 `--strict`（发版档）。
+
+1. 把 CHANGELOG 顶部的 `## 未发版（YYYY-MM-DD）—— 标题` 归并成一个 `## vX.Y.Z（YYYY-MM-DD）—— 标题`；同步 `config_defaults.VERSION` 以及 README / MODULES / AI 指南 / SECURITY 里的版本引用（规模数字改完跑 `python tools/check_docs.py --fix`）。
+2. 提交后打 tag：`git tag vX.Y.Z`。
+3. 本地验证：`python tools/check_release.py --strict` 通过（顶部版本 = VERSION、全文无「未发版」残留、tag `vX.Y.Z` 位于 HEAD 历史中）。
+4. 推送 `main` 与 tag。
+
+`--check` 档的未发版纪律：每条「未发版」必须带日期（`（YYYY-MM-DD）`）、最多积压 2 条、最老一条不超过 21 天；超过任一阈值 CI 直接失败（阈值见 `tools/check_release.py` 顶部常量）。
+
 ## 提交信息 / Commit Messages
 
 - 类型前缀：`fix:` / `feat:` / `docs:` / `chore:` / `refactor:`

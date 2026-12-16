@@ -2,21 +2,27 @@
 """版本与发布纪律门禁（P0）。
 
 背景：VERSION 已是单一事实源，但历史上出现过「源码 3.28.0、CHANGELOG 顶部仍是
-未发版、git 没有对应 tag」的三方漂移。本门禁分两档：
+未发版、git 没有对应 tag」的三方漂移，也曾一次积压 7 条「未发版」才发版。
+本门禁分两档：
 
     --check   CI 用：VERSION 合法；CHANGELOG 顶部要么是「未发版」，要么就是
-              当前 VERSION；README 的版本引用与 VERSION 一致。未打 tag 只警告。
-    --strict  发版用：额外要求 git tag v<VERSION> 存在，且 CHANGELOG 顶部
-              必须有对应版本标题（不允许「未发版」）。
+              当前 VERSION；未发版纪律（每条带日期、最多 2 条、最老一条不超过
+              21 天）；README / MODULES / AI 指南 / SECURITY 的版本引用与
+              VERSION 一致。未打 tag 只警告。
+    --strict  发版用：在 --check 基础上要求 CHANGELOG 顶部就是当前 VERSION 的
+              版本标题、全文不再残留「未发版」，且 git tag v<VERSION> 存在并
+              位于 HEAD 的历史中。
 
 用法：
     python tools/check_release.py --check
     python tools/check_release.py --strict
+    python tools/check_release.py --check --today 2026-12-16   # 测试/回溯用
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import re
 import subprocess
 import sys
@@ -26,6 +32,13 @@ REPO = Path(__file__).resolve().parent.parent
 VERSION_FILE = REPO / "config_defaults.py"
 CHANGELOG = REPO / "CHANGELOG.md"
 README = REPO / "README.md"
+MODULES = REPO / "MODULES.md"
+AI_GUIDE = REPO / "docs" / "AI_PROJECT_GUIDE.md"
+SECURITY = REPO / "SECURITY.md"
+
+# 未发版纪律阈值：超过任一阈值即视为「攒太久没发版」，CI 直接失败。
+MAX_UNRELEASED_SECTIONS = 2
+MAX_UNRELEASED_AGE_DAYS = 21
 
 if hasattr(sys.stdout, "reconfigure"):
     try:
@@ -37,6 +50,7 @@ if hasattr(sys.stdout, "reconfigure"):
 SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 HEADING_VERSION = re.compile(r"^##\s+(?:\[)?v?(\d+\.\d+\.\d+)(?:\])?")
 HEADING_UNRELEASED = re.compile(r"^##\s*未发版")
+UNRELEASED_DATED = re.compile(r"^##\s*未发版（(\d{4}-\d{2}-\d{2})）")
 
 
 def read_version() -> str:
@@ -74,6 +88,53 @@ def changelog_versions(text: str) -> list[str]:
     return out
 
 
+def unreleased_sections(text: str) -> list[tuple[int, str, str | None]]:
+    """列出所有「未发版」小节：(行号, 标题原文, 日期字符串或 None)。"""
+    out: list[tuple[int, str, str | None]] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if not HEADING_UNRELEASED.match(line):
+            continue
+        m = UNRELEASED_DATED.match(line)
+        out.append((lineno, line.strip(), m.group(1) if m else None))
+    return out
+
+
+def unreleased_discipline_errors(text: str, today: _dt.date) -> list[str]:
+    """未发版纪律：带日期、数量上限、积压时长上限。"""
+    errors: list[str] = []
+    sections = unreleased_sections(text)
+    if not sections:
+        return errors
+    if len(sections) > MAX_UNRELEASED_SECTIONS:
+        errors.append(
+            f"CHANGELOG 积压 {len(sections)} 条「未发版」（上限 {MAX_UNRELEASED_SECTIONS} 条）"
+            f"——请归并成正式版本并打 tag"
+        )
+    for lineno, heading, date_str in sections:
+        if not date_str:
+            errors.append(
+                f"CHANGELOG 第 {lineno} 行「未发版」缺少日期（应为 "
+                f"## 未发版（YYYY-MM-DD）—— 标题）：{heading[:60]}"
+            )
+            continue
+        try:
+            day = _dt.date.fromisoformat(date_str)
+        except ValueError:
+            errors.append(f"CHANGELOG 第 {lineno} 行「未发版」日期非法：{date_str}")
+            continue
+        age = (today - day).days
+        if age < -1:
+            errors.append(
+                f"CHANGELOG 第 {lineno} 行「未发版」日期 {date_str} 晚于今天 {today.isoformat()}"
+            )
+        elif age > MAX_UNRELEASED_AGE_DAYS:
+            errors.append(
+                f"CHANGELOG 第 {lineno} 行「未发版」({date_str}) 已积压 {age} 天"
+                f"（上限 {MAX_UNRELEASED_AGE_DAYS} 天）——请发版收口"
+            )
+    return errors
+
+
 def git_tag_exists(version: str) -> bool:
     try:
         out = subprocess.check_output(
@@ -81,19 +142,74 @@ def git_tag_exists(version: str) -> bool:
             cwd=str(REPO), text=True, stderr=subprocess.DEVNULL,
         )
         return bool(out.strip())
-    except Exception:
+    except Exception:  # silent-except: 非 git 目录/无 git 命令时视为无 tag
         return False
 
 
-def readme_version_checks(version: str) -> list[str]:
-    errors = []
-    text = README.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r"当前\s*\*\*([0-9]+\.[0-9]+\.[0-9]+)\*\*", text)
-    if m and m.group(1) != version:
-        errors.append(f"README「当前版本」为 {m.group(1)}，VERSION 为 {version}")
-    m = re.search(r"WhaleTalk\s+v([0-9]+\.[0-9]+\.[0-9]+)", text)
-    if m and m.group(1) != version:
-        errors.append(f"README「WhaleTalk v...」为 {m.group(1)}，VERSION 为 {version}")
+def git_tag_on_head_history(version: str) -> bool:
+    """tag v<version> 存在且是 HEAD 的祖先（或就是 HEAD）。"""
+    try:
+        r = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", f"v{version}", "HEAD"],
+            cwd=str(REPO), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return r.returncode == 0
+    except Exception:  # silent-except: 非 git 目录/无 git 命令时视为不满足
+        return False
+
+
+def _doc_version_findings(
+    path: Path,
+    label: str,
+    patterns: list[tuple[str, str]],
+    version: str,
+) -> list[str]:
+    """按 (说明, 正则) 逐条核对文档里的版本引用；缺文件/缺引用/不一致都报错。"""
+    errors: list[str] = []
+    if not path.exists():
+        return [f"缺少文档：{label}（{path}）"]
+    text = path.read_text(encoding="utf-8", errors="replace")
+    for desc, pattern in patterns:
+        m = re.search(pattern, text, re.M)
+        if not m:
+            errors.append(
+                f"{label} 中找不到版本引用「{desc}」（文档格式变了？请同步更新 tools/check_release.py）"
+            )
+            continue
+        if m.group(1) != version:
+            errors.append(f"{label}「{desc}」为 {m.group(1)}，VERSION 为 {version}")
+    return errors
+
+
+def doc_version_checks(version: str) -> list[str]:
+    major_minor = ".".join(version.split(".")[:2])
+    errors: list[str] = []
+    errors.extend(_doc_version_findings(
+        README, "README.md",
+        [
+            ("当前 **x.y.z**", r"当前\s*\*\*([0-9]+\.[0-9]+\.[0-9]+)\*\*"),
+            ("WhaleTalk vx.y.z", r"WhaleTalk\s+v([0-9]+\.[0-9]+\.[0-9]+)"),
+        ],
+        version,
+    ))
+    errors.extend(_doc_version_findings(
+        MODULES, "MODULES.md",
+        [("模块地图（vx.y.z", r"模块地图（v([0-9]+\.[0-9]+\.[0-9]+)")],
+        version,
+    ))
+    errors.extend(_doc_version_findings(
+        AI_GUIDE, "docs/AI_PROJECT_GUIDE.md",
+        [
+            ("速查手册（vx.y.z", r"速查手册（v([0-9]+\.[0-9]+\.[0-9]+)"),
+            ("VERSION（当前 `x.y.z`）", r"`VERSION`（当前 `([0-9]+\.[0-9]+\.[0-9]+)`）"),
+        ],
+        version,
+    ))
+    errors.extend(_doc_version_findings(
+        SECURITY, "SECURITY.md",
+        [("支持版本 x.y.x（main 分支）", r"^\|\s*([0-9]+\.[0-9]+)\.x（main 分支）")],
+        major_minor,
+    ))
     return errors
 
 
@@ -101,8 +217,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="版本/CHANGELOG/tag 一致性门禁")
     parser.add_argument("--check", action="store_true", help="CI 档：宽松，未打 tag 只警告")
     parser.add_argument("--strict", action="store_true", help="发版档：必须有 tag 与版本标题")
+    parser.add_argument("--today", help="覆盖今天日期 YYYY-MM-DD（测试/回溯用）")
     args = parser.parse_args(argv)
     strict = bool(args.strict)
+    try:
+        today = _dt.date.fromisoformat(args.today) if args.today else _dt.date.today()
+    except ValueError:
+        print(f"[发布门禁] --today 非法：{args.today!r}")
+        return 1
 
     version = read_version()
     text = CHANGELOG.read_text(encoding="utf-8", errors="replace")
@@ -126,15 +248,28 @@ def main(argv: list[str] | None = None) -> int:
     else:
         errors.append(f"CHANGELOG 第一个二级标题无法识别：{top_version!r}")
 
-    if version not in changelog_versions(text) and kind != "unreleased":
-        errors.append(f"CHANGELOG 中没有 {version} 的版本条目")
+    sections = unreleased_sections(text)
+    if strict:
+        if sections:
+            errors.append(
+                f"发版模式不允许残留「未发版」条目（还有 {len(sections)} 条），请归并进当前版本"
+            )
+        if version not in changelog_versions(text):
+            errors.append(f"CHANGELOG 中没有 {version} 的版本条目")
+    else:
+        errors.extend(unreleased_discipline_errors(text, today))
+        if version not in changelog_versions(text) and kind != "unreleased":
+            errors.append(f"CHANGELOG 中没有 {version} 的版本条目")
 
-    errors.extend(readme_version_checks(version))
+    errors.extend(doc_version_checks(version))
 
     has_tag = git_tag_exists(version)
-    if strict and not has_tag:
-        errors.append(f"缺少 git tag v{version}（发版必须打 tag）")
-    if not strict and not has_tag:
+    if strict:
+        if not has_tag:
+            errors.append(f"缺少 git tag v{version}（发版必须打 tag）")
+        elif not git_tag_on_head_history(version):
+            errors.append(f"git tag v{version} 不在 HEAD 的历史中（tag 打错分支或仓库？）")
+    elif not has_tag:
         warnings.append(f"当前 VERSION 尚无 git tag v{version}（发版时补上）")
 
     for w in warnings:
@@ -144,8 +279,12 @@ def main(argv: list[str] | None = None) -> int:
         for e in errors:
             print(f"  - {e}")
         return 1
-    print(f"[发布门禁] 通过：VERSION={version}，CHANGELOG 顶部={kind}"
-          f"{('/' + top_version) if top_version else ''}，tag={'有' if has_tag else '无'}")
+    unreleased_note = f"，未发版={len(sections)}" if sections else ""
+    print(
+        f"[发布门禁] 通过：VERSION={version}，CHANGELOG 顶部={kind}"
+        f"{('/' + top_version) if top_version else ''}，tag={'有' if has_tag else '无'}"
+        f"{unreleased_note}"
+    )
     return 0
 
 
