@@ -19,6 +19,9 @@ for p in (str(REPO), str(REPO / "tools")):
 
 import check_release  # noqa: E402
 
+_REAL_TAG_EXISTS = check_release.git_tag_exists
+_REAL_TAG_ANCESTOR = check_release.git_tag_on_head_history
+
 TODAY = "2026-12-16"
 
 GOOD_CHANGELOG = (
@@ -68,7 +71,15 @@ def _install(monkeypatch, tmp_path, **overrides):
     monkeypatch.setattr(check_release, "MODULES", tmp_path / "MODULES.md")
     monkeypatch.setattr(check_release, "AI_GUIDE", tmp_path / "docs" / "AI_PROJECT_GUIDE.md")
     monkeypatch.setattr(check_release, "SECURITY", tmp_path / "SECURITY.md")
+    # 默认不依赖外部 git 状态：tmp_path 可能位于真实仓库内，会误读外层 tag
+    monkeypatch.setattr(check_release, "git_tag_exists", lambda v: False)
+    monkeypatch.setattr(check_release, "git_tag_on_head_history", lambda v: False)
     return tmp_path
+
+
+def _use_real_git(monkeypatch):
+    monkeypatch.setattr(check_release, "git_tag_exists", _REAL_TAG_EXISTS)
+    monkeypatch.setattr(check_release, "git_tag_on_head_history", _REAL_TAG_ANCESTOR)
 
 
 def _run(argv):
@@ -221,6 +232,7 @@ def test_strict_requires_tag(monkeypatch, tmp_path):
 
 def test_strict_passes_with_tag_on_head(monkeypatch, tmp_path):
     _install(monkeypatch, tmp_path)
+    _use_real_git(monkeypatch)
     try:
         _init_git(tmp_path, tag="v3.29.0")
     except (OSError, subprocess.CalledProcessError):
@@ -230,6 +242,7 @@ def test_strict_passes_with_tag_on_head(monkeypatch, tmp_path):
 
 def test_strict_rejects_tag_from_other_branch(monkeypatch, tmp_path):
     _install(monkeypatch, tmp_path)
+    _use_real_git(monkeypatch)
     try:
         _init_git(tmp_path, tag=None)
         _git(tmp_path, "checkout", "-b", "side")
