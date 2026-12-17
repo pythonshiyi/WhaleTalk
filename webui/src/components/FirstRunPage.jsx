@@ -1,10 +1,19 @@
 import React from "react";
 import * as api from "../api.js";
+import { silentWarn } from "../quiet.js";
 
-// ── 首次启动依赖安装向导（全自动） ─────────────────────
-// 核心组件：加载后立即自动安装（无需用户选择/点击），装完自动进入主界面。
-// 可选能力：只读展示状态，进入后到「设置 → 可选能力」按需安装。
+// ── 首次启动向导 ─────────────────────────────────────────
+// 第 1 步「安装组件」（全自动，无需用户选择/点击；失败项可重试）。
+// 第 2 步「配置模型 API Key」：粘贴 Key → 真实最小请求验证 → 通过后才加密保存；
+//          已有可用 Key 可直接继续；也可「稍后配置」跳过。
+// 第 3 步「准备就绪」：点示例填入输入框（或直接开始），进入主界面。
 // 核心安装有失败项时不自动进入，列出清单可重试，确保"装完才进程序"。
+const READY_SAMPLES = [
+  "用一句话介绍你自己，并告诉我你能帮我做什么",
+  "帮我写一首关于海的短诗",
+  "列出当前工作目录里的文件，用 Markdown 表格展示",
+];
+
 export default function FirstRunPage({ onDone }) {
   const [data, setData] = React.useState(null);       // {first_run, deps:{core,heavy,install}}
   const [err, setErr] = React.useState("");
@@ -15,7 +24,18 @@ export default function FirstRunPage({ onDone }) {
   const [failedKeys, setFailedKeys] = React.useState([]); // 失败 key（重试用）
   const [autoErr, setAutoErr] = React.useState("");
 
-  const finish = React.useCallback(async () => {
+  const [step, setStep] = React.useState("install");   // install | key | ready
+  const [cfgKey, setCfgKey] = React.useState(null);    // {has_key, key_hint} | null=读取中
+  const [editingKey, setEditingKey] = React.useState(false);
+  const [keyInput, setKeyInput] = React.useState("");
+  const [showKey, setShowKey] = React.useState(false);
+  const [keyBusy, setKeyBusy] = React.useState(false);
+  const [keyErr, setKeyErr] = React.useState("");
+  const [keyInfo, setKeyInfo] = React.useState(null);  // {model, latency_ms}（本次验证结果）
+
+  // prompt 仅接受字符串：兼容既有 onClick={finish} 传入事件对象的写法
+  const finish = React.useCallback(async (prompt) => {
+    const p = typeof prompt === "string" ? prompt : "";
     setAutoErr("");
     try {
       await api.completeFirstRun();
@@ -23,7 +43,7 @@ export default function FirstRunPage({ onDone }) {
       setAutoErr("⚠ 未能记录首次完成状态（" + e.message + "），请点击下方按钮重试。");
       return;
     }
-    onDone();
+    onDone(p || undefined);
   }, [onDone]);
 
   // 核心组件自动安装（调用即开始，不做选择）
@@ -31,7 +51,7 @@ export default function FirstRunPage({ onDone }) {
     async (keys) => {
       if (!keys || !keys.length) {
         setPhase("done");
-        finish();
+        setStep("key"); // 组件已就绪 → 进入 API Key 步骤
         return;
       }
       setPhase("installing");
@@ -56,7 +76,7 @@ export default function FirstRunPage({ onDone }) {
             const fl = ev.failed || [];
             setFailed(fl);
             // 同步 failedKeys：若本次未逐项上报失败（仅 batch_done 汇总），
-            // 用汇总清单兜底，保证「重试失败项」拿得到 keys 而非空数组直接 finish
+            // 用汇总清单兜底，保证「重试失败项」拿得到 keys 而非空数组
             setFailedKeys((k) => {
               const merged = [...k, ...fl.filter((f) => !k.includes(f))];
               return merged;
@@ -65,7 +85,7 @@ export default function FirstRunPage({ onDone }) {
             if (fl.length) {
               // 核心有失败：不自动进入（确保装完才进），展示清单供重试/确认
             } else {
-              finish(); // 全部成功 → 自动进入主界面
+              setStep("key"); // 全部成功 → 配置 API Key
             }
           },
           onError: (msg) => {
@@ -99,7 +119,7 @@ export default function FirstRunPage({ onDone }) {
           }, 300);
         } else {
           setPhase("done");
-          finish();
+          setStep("key");
         }
       } catch (e) {
         if (alive) setErr("无法读取依赖状态：" + e.message);
@@ -108,11 +128,59 @@ export default function FirstRunPage({ onDone }) {
     return () => {
       alive = false;
     };
-  }, [startInstall, finish]);
+  }, [startInstall]);
+
+  // 进入 Key 步骤时读取当前是否已有 Key（重装/已有配置时无需重复填写）
+  React.useEffect(() => {
+    if (step !== "key") return undefined;
+    let alive = true;
+    (async () => {
+      try {
+        const c = await api.getConfig();
+        if (alive) setCfgKey({ has_key: !!(c && c.has_key), key_hint: (c && c.key_hint) || "" });
+      } catch (e) {
+        silentWarn(e, "FirstRunPage");
+        if (alive) setCfgKey({ has_key: false, key_hint: "" });
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [step]);
+
+  const submitKey = async () => {
+    const k = keyInput.trim();
+    if (!k) {
+      setKeyErr("请先粘贴 API Key");
+      return;
+    }
+    setKeyBusy(true);
+    setKeyErr("");
+    try {
+      const r = await api.testLlm(k);
+      if (r && r.ok) {
+        setKeyInfo({
+          model: r.model || "",
+          latency_ms: Number(r.latency_ms) || 0,
+        });
+        setKeyInput("");
+        setEditingKey(false);
+        setStep("ready");
+      } else {
+        setKeyErr((r && r.error) || "验证失败——请检查 API Key 与网络后重试");
+      }
+    } catch (e) {
+      setKeyErr("验证请求失败：" + (e && e.message ? e.message : "后端未响应"));
+    } finally {
+      setKeyBusy(false);
+    }
+  };
 
   const coreMiss = (data?.core || []).filter((c) => !c.ok);
   const coreOk = (data?.core || []).filter((c) => c.ok);
   const heavy = data?.heavy || [];
+  const hasSavedKey = !!(cfgKey && cfgKey.has_key);
+  const readyOk = !!(keyInfo || hasSavedKey);
 
   // 样式
   const card = {
@@ -132,6 +200,20 @@ export default function FirstRunPage({ onDone }) {
   const itemDesc = { fontSize: "var(--fs-xs)", color: "var(--text-2)", marginTop: 2, lineHeight: 1.5 };
   const chip = (color) => ({ fontSize: "var(--fs-3xs)", padding: "1px 8px", borderRadius: "var(--r-full)", background: "var(--bg-3)", color: "var(--text-2)", marginLeft: 8, whiteSpace: "nowrap" });
   const chipOk = { ...chip(), background: "var(--ok-soft)", color: "var(--ok-text)" };
+  const noticeBox = (ok) => ({
+    padding: "10px 14px",
+    borderRadius: 10,
+    background: ok ? "var(--ok-soft)" : "var(--warn-soft)",
+    color: ok ? "var(--ok-text)" : "var(--warn-text)",
+    fontSize: "var(--fs-sm)",
+    lineHeight: 1.6,
+    marginBottom: 12,
+  });
+  const stepSub = step === "install"
+    ? (data ? "第 1 步 / 2 · 首次启动自动安装核心组件，完成后配置模型 Key。" : "正在初始化…")
+    : step === "key"
+      ? "第 2 步 / 2 · 配置模型 API Key（加密保存在本机，仅发一次最小验证请求）"
+      : "一切就绪 · 选一个示例填入输入框，或直接开始使用。";
 
   return (
     <div
@@ -151,18 +233,18 @@ export default function FirstRunPage({ onDone }) {
           <span style={{ fontSize: 30 }}>🐋</span>
           <div style={{ flex: 1 }}>
             <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700, color: "var(--text-1)" }}>欢迎使用鲸语</h1>
-            <p style={{ ...sub, margin: "2px 0 0", fontSize: "var(--fs-xs)" }}>
-              首次启动正在自动安装核心组件，完成后自动进入。
-            </p>
+            <p style={{ ...sub, margin: "2px 0 0", fontSize: "var(--fs-xs)" }}>{stepSub}</p>
           </div>
-          <button
-            className="confirm-btn"
-            style={{ fontSize: "var(--fs-xs)", padding: "4px 12px" }}
-            onClick={finish}
-            disabled={phase === "installing"}
-          >
-            跳过，直接进入
-          </button>
+          {step === "install" && (
+            <button
+              className="confirm-btn"
+              style={{ fontSize: "var(--fs-xs)", padding: "4px 12px" }}
+              onClick={finish}
+              disabled={phase === "installing"}
+            >
+              跳过，直接进入
+            </button>
+          )}
         </div>
 
         {err && (
@@ -171,7 +253,7 @@ export default function FirstRunPage({ onDone }) {
           </div>
         )}
 
-        {data && (
+        {step === "install" && data && (
           <>
             {/* 核心组件区 */}
             <div style={{ marginBottom: 18 }}>
@@ -219,7 +301,7 @@ export default function FirstRunPage({ onDone }) {
 
               {phase === "done" && failed.length === 0 && (
                 <div style={{ padding: "10px 14px", borderRadius: 10, background: "var(--ok-soft)", color: "var(--ok-text)", fontSize: "var(--fs-sm)", marginBottom: 10 }}>
-                  ✅ 核心组件全部就绪，正在进入鲸语…
+                  ✅ 核心组件全部就绪
                 </div>
               )}
               {phase === "done" && failed.length > 0 && (
@@ -260,7 +342,7 @@ export default function FirstRunPage({ onDone }) {
             <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 18 }}>
               {phase === "installing" && (
                 <button className="confirm-btn" disabled>
-                  ⏳ 自动安装中，完成后自动进入…
+                  ⏳ 自动安装中，完成后继续…
                 </button>
               )}
               {phase === "done" && failed.length > 0 && (
@@ -276,11 +358,6 @@ export default function FirstRunPage({ onDone }) {
                   </button>
                 </>
               )}
-              {phase === "done" && failed.length === 0 && (
-                <button className="confirm-btn confirm-primary" onClick={finish}>
-                  🚀 进入鲸语
-                </button>
-              )}
             </div>
 
             {/* 默认自由说明：任务模式 = 无限权限，黑名单主导（默认空 = 0 限制），可随时切换 */}
@@ -294,7 +371,158 @@ export default function FirstRunPage({ onDone }) {
           </>
         )}
 
-        {!data && !err && (
+        {step === "key" && (
+          <div style={{ marginTop: 14 }}>
+            <div style={groupTitle}>🔑 模型 API Key</div>
+            <div style={{ ...sub, margin: "4px 0 14px" }}>
+              鲸语只接入统一模型 DeepSeek V4.1 Flash（<code>deepseek-flash</code>，原生多模态）。
+              还没有 Key？到{" "}
+              <a
+                href="https://platform.deepseek.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: "var(--brand-strong)", textDecoration: "underline" }}
+              >
+                platform.deepseek.com
+              </a>
+              {" "}注册并创建一个 API Key，粘贴到下面。点「验证并继续」会发一次最小的真实请求，
+              通过后才保存（验证失败不会覆盖已有的 Key）。
+            </div>
+
+            {cfgKey === null ? (
+              <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-3)" }}>正在读取当前配置…</div>
+            ) : hasSavedKey && !editingKey ? (
+              <div>
+                <div style={noticeBox(true)}>
+                  ✅ 已配置 API Key{cfgKey.key_hint ? `（${cfgKey.key_hint}）` : ""}——可以直接继续。
+                </div>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  <button className="confirm-btn confirm-primary" onClick={() => setStep("ready")}>
+                    继续 →
+                  </button>
+                  <button
+                    className="confirm-btn"
+                    onClick={() => { setEditingKey(true); setKeyErr(""); }}
+                  >
+                    更换 API Key
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
+                  <input
+                    className="set-select set-combo"
+                    style={{ flex: 1, minWidth: 0, padding: "10px 12px", fontSize: "var(--fs-sm)" }}
+                    type={showKey ? "text" : "password"}
+                    value={keyInput}
+                    placeholder="sk-…（粘贴 API Key）"
+                    autoFocus
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={keyBusy}
+                    aria-label="API Key"
+                    data-firstrun="api-key"
+                    onChange={(e) => { setKeyInput(e.target.value); if (keyErr) setKeyErr(""); }}
+                    onKeyDown={(e) => { if (e.key === "Enter" && !keyBusy) submitKey(); }}
+                  />
+                  <button
+                    type="button"
+                    className="confirm-btn"
+                    style={{ fontSize: "var(--fs-xs)", padding: "9px 12px" }}
+                    onClick={() => setShowKey((v) => !v)}
+                    disabled={keyBusy}
+                    aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
+                  >
+                    {showKey ? "隐藏" : "显示"}
+                  </button>
+                </div>
+                {keyErr && (
+                  <div role="alert" style={{ padding: "10px 14px", borderRadius: 10, background: "var(--danger-soft)", color: "var(--danger-text)", fontSize: "var(--fs-sm)", marginBottom: 10, lineHeight: 1.6 }}>
+                    ❌ {keyErr}
+                  </div>
+                )}
+                {autoErr && (
+                  <div role="alert" style={{ padding: "10px 14px", borderRadius: 10, background: "var(--danger-soft)", color: "var(--danger-text)", fontSize: "var(--fs-sm)", marginBottom: 10 }}>
+                    {autoErr}
+                  </div>
+                )}
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 12 }}>
+                  <button
+                    className="confirm-btn confirm-primary"
+                    onClick={submitKey}
+                    disabled={keyBusy || !keyInput.trim()}
+                  >
+                    {keyBusy ? "正在连接模型网关…" : "验证并继续 →"}
+                  </button>
+                  {hasSavedKey && (
+                    <button
+                      className="confirm-btn"
+                      onClick={() => { setEditingKey(false); setKeyErr(""); }}
+                      disabled={keyBusy}
+                    >
+                      取消更换
+                    </button>
+                  )}
+                  <button
+                    className="msg-op"
+                    style={{ marginLeft: "auto" }}
+                    onClick={() => finish()}
+                    disabled={keyBusy}
+                    title="先进入主界面，之后可在「设置 → 模型与网关」填写"
+                  >
+                    稍后配置，先进入 →
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div style={{ marginTop: 16, padding: "10px 14px", borderRadius: 10, background: "var(--bg-1)", border: "1px solid var(--border)", fontSize: "var(--fs-xs)", color: "var(--text-2)", lineHeight: 1.6 }}>
+              🔒 API Key 经 Windows DPAPI 加密保存在本机 config.json，不会上传到除模型网关外的任何地方；
+              也可以随时在「设置 → 模型与网关」修改。
+            </div>
+          </div>
+        )}
+
+        {step === "ready" && (
+          <div style={{ marginTop: 14 }}>
+            <div style={noticeBox(readyOk)}>
+              {keyInfo
+                ? `✅ API Key 已验证并加密保存${keyInfo.model ? ` · ${keyInfo.model}` : ""}${keyInfo.latency_ms ? ` · ${keyInfo.latency_ms} ms` : ""}`
+                : hasSavedKey
+                  ? `✅ 已配置 API Key${cfgKey.key_hint ? `（${cfgKey.key_hint}）` : ""}`
+                  : "⚠️ 已跳过 API Key 配置——进入后请到「设置 → 模型与网关」填写，否则无法对话。"}
+            </div>
+            <div style={groupTitle}>✨ 试试这些（点击后填入输入框，可先修改再发送）</div>
+            {READY_SAMPLES.map((s) => (
+              <button
+                key={s}
+                type="button"
+                className="set-select set-combo"
+                style={{ display: "block", width: "100%", textAlign: "left", padding: "10px 14px", marginBottom: 8, cursor: "pointer", fontSize: "var(--fs-sm)" }}
+                onClick={() => finish(s)}
+              >
+                💬 {s}
+              </button>
+            ))}
+            {autoErr && (
+              <div role="alert" style={{ padding: "10px 14px", borderRadius: 10, background: "var(--danger-soft)", color: "var(--danger-text)", fontSize: "var(--fs-sm)", marginTop: 10 }}>
+                {autoErr}
+              </div>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 16 }}>
+              <button className="confirm-btn confirm-primary" onClick={() => finish()}>
+                开始使用 →
+              </button>
+            </div>
+            <div style={{ marginTop: 14, padding: "10px 14px", borderRadius: 10, background: "var(--bg-1)", border: "1px solid var(--border)", fontSize: "var(--fs-xs)", color: "var(--text-2)", lineHeight: 1.6 }}>
+              🚀 <b style={{ color: "var(--text-1)" }}>默认任务模式（法无禁止皆可为）</b>：AI 拥有完整行动能力，
+              黑名单为唯一限制来源（默认空 = 零限制）。之后可在「权限」页收紧，或切换「💬 对话模式」。
+            </div>
+          </div>
+        )}
+
+        {step === "install" && !data && !err && (
           <div style={{ padding: 40, textAlign: "center", color: "var(--text-3)" }}>
             <div style={{ fontSize: "var(--fs-sm)", marginBottom: 8 }}>正在初始化…</div>
             <div style={{ fontSize: "var(--fs-2xs)" }}>（首次启动需先安装核心组件，请稍候）</div>

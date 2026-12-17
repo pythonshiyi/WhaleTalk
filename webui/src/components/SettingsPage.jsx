@@ -85,12 +85,13 @@ function Toggle({ on, onClick, label, desc }) {
     </Row>
   );
 }
-function NumInput({ value, onChange, min, max, step }) {
+function NumInput({ value, onChange, min, max, step, field }) {
   return (
     <input
       className="set-select set-num"
       type="number"
       min={min} max={max} step={step}
+      data-settings-field={field || undefined}
       value={value ?? ""}
       onChange={(e) => {
         const v = Number(e.target.value);
@@ -1026,7 +1027,7 @@ function AuditBlock() {
 }
 
 // ── 设置页主组件 ────────────────────────────────────
-export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession, quietMode, onToggleQuiet, tab: tabProp, onTab }) {
+export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession, quietMode, onToggleQuiet, tab: tabProp, onTab, focusField, onFocusDone }) {
   const { theme, setTheme } = React.useContext(ThemeContext);
   const { density, setDensity, fontSize, setFontSize } = React.useContext(DisplayContext);
   const [mode, setMode] = React.useState(() => {
@@ -1085,6 +1086,43 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
       alive = false;
     };
   }, []);
+
+  // 来自「未配置 Key / 预算已用完」等深链：定位并聚焦目标输入框。
+  // focusField 可为 api_key（模型与网关）或 monthly_budget（通知、安全与权限）；
+  // 目标标签/模式可能随 tabProp 异步切换，故短暂重试查找（最多约 1 秒）。
+  React.useEffect(() => {
+    if (!focusField || !cfg) return undefined;
+    const field = String(focusField).replace(/[^a-zA-Z0-9_]/g, "");
+    if (!field) return undefined;
+    let alive = true;
+    let tries = 0;
+    let timer = null;
+    const tryFocus = () => {
+      if (!alive) return;
+      let el = null;
+      try { el = document.querySelector(`[data-settings-field="${field}"]`); } catch (e) { silentWarn(e, "SettingsPage"); }
+      if (el) {
+        try {
+          el.scrollIntoView({ block: "center", behavior: "smooth" });
+          el.focus({ preventScroll: true });
+          el.classList.add("set-focus-attn");
+          setTimeout(() => {
+            try { el.classList.remove("set-focus-attn"); } catch { /* 元素已卸载 */ }
+          }, 1800);
+        } catch (e) { silentWarn(e, "SettingsPage"); }
+        onFocusDone?.();
+        return;
+      }
+      tries += 1;
+      if (tries < 12) timer = setTimeout(tryFocus, 80);
+      else onFocusDone?.();
+    };
+    timer = setTimeout(tryFocus, 60);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [focusField, cfg, tab, mode, onFocusDone]);
 
   // 来自「可选能力提示条」的直达跳转：#deps → 高级模式 + 高级标签（可选能力面板）
   React.useEffect(() => {
@@ -1303,7 +1341,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
               <input className="set-select set-combo" value={baseUrlText} placeholder="https://api.deepseek.com" onChange={(e) => setBaseUrlDraft(e.target.value)} onBlur={(e) => commitBaseUrl(e.target.value)} />
             </Row>
             <Row label="API Key" desc={cfg.has_key ? `✅ 已配置 ${cfg.key_hint || ""}（加密存储）· 输入新 Key 可覆盖` : "⚠️ 未配置，粘贴后回车或失焦保存"}>
-              <input className="set-select set-combo" type="password" placeholder="sk-…" value={apiKeyDraft ?? ""} onChange={(e) => setApiKeyDraft(e.target.value)} onBlur={(e) => commitApiKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.target.blur()} />
+              <input className="set-select set-combo" type="password" placeholder="sk-…" data-settings-field="api_key" value={apiKeyDraft ?? ""} onChange={(e) => setApiKeyDraft(e.target.value)} onBlur={(e) => commitApiKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.target.blur()} />
             </Row>
             <Row label="输出上限" desc={`模型最大 ${activeModelMeta?.max_output_tokens || 393216}`}>
               <NumInput min={1024} max={393216} step={1024} value={cfg.max_tokens} onChange={(v) => saveField({ max_tokens: v })} />
@@ -1349,7 +1387,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
               <>
                 <ProfilesBlock onTip={setTip} />
                 <Row label="API Key" desc={cfg.has_key ? `✅ 已配置 ${cfg.key_hint || ""}（加密存储于 config.json）· 输入新 Key 可覆盖` : "⚠️ 未配置，粘贴后回车或失焦保存"}>
-                  <input className="set-select set-combo" type="password" placeholder="sk-…" value={apiKeyDraft ?? ""} onChange={(e) => setApiKeyDraft(e.target.value)} onBlur={(e) => commitApiKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.target.blur()} />
+                  <input className="set-select set-combo" type="password" placeholder="sk-…" data-settings-field="api_key" value={apiKeyDraft ?? ""} onChange={(e) => setApiKeyDraft(e.target.value)} onBlur={(e) => commitApiKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.target.blur()} />
                 </Row>
                 <Row label="🌐 API 网关地址" desc="支持任意 OpenAI 兼容网关（OpenCode Go / OpenAI / Kimi / 中转站…）">
                   <input className="set-select set-combo" value={baseUrlText} placeholder="https://api.deepseek.com" onChange={(e) => setBaseUrlDraft(e.target.value)} onBlur={(e) => commitBaseUrl(e.target.value)} />
@@ -1498,7 +1536,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
                 <Toggle on={cfg.privacy_mode !== false} label="🔒 隐私模式" desc="不写快照/会话/记忆/统计" onClick={() => saveField({ privacy_mode: cfg.privacy_mode === false })} />
                 <VoiceSettingsBlock cfg={cfg} saveField={saveField} onTip={setTip} />
                 <Row label="💵 本月预算（元）" desc="0=不限">
-                  <NumInput min={0} max={10000} step={50} value={cfg.monthly_budget || 0} onChange={(v) => saveField({ monthly_budget: v })} />
+                  <NumInput min={0} max={10000} step={50} field="monthly_budget" value={cfg.monthly_budget || 0} onChange={(v) => saveField({ monthly_budget: v })} />
                 </Row>
                 <Toggle on={!!cfg.block_on_budget} label="⛔ 达预算阻止发送" desc="超过预算后拦截发送" onClick={() => saveField({ block_on_budget: !cfg.block_on_budget })} />
                 <div className="svc-title" style={{ marginTop: 18 }}>🛡 权限与黑名单</div>

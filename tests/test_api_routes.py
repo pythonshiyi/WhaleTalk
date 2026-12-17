@@ -69,6 +69,7 @@ def test_exact_match():
         "/v1/chat/stream": "_p_v1_chat_stream",
         "/v1/config": "_p_v1_config",
         "/v1/config/reset": "_p_v1_config_reset",  # P1-5：带副作用 reset 仅 POST（GET 分支已移除）
+        "/v1/config/test_llm": "_p_v1_config_test_llm",  # 首次启动向导：保存并验证 API Key
         "/v1/upload": "_p_v1_upload",
         "/v1/mode": "_p_v1_mode",
         "/v1/respond": "_p_v1_respond",

@@ -122,6 +122,8 @@ export default function App() {
   // 二级页面标签提到 App 层：设置/工作台跳转时能直达目标标签
   const [createTab, setCreateTab] = React.useState("personas");
   const [settingsTab, setSettingsTab] = React.useState("model");
+  // 设置页目标字段（如 "api_key"）：从未配置提示/首启向导跳转后聚焦并高亮
+  const [settingsFocus, setSettingsFocus] = React.useState(null);
   const [workbenchTab, setWorkbenchTab] = React.useState("overview");
   const [abilitiesQuery, setAbilitiesQuery] = React.useState("");
   const [assetPath, setAssetPath] = React.useState("");
@@ -201,12 +203,22 @@ export default function App() {
     if (dest.workbenchTab) setWorkbenchTab(dest.workbenchTab);
     if (dest.createTab) setCreateTab(dest.createTab);
     if (dest.settingsTab) setSettingsTab(dest.settingsTab);
+    if (dest.focusField != null) setSettingsFocus(String(dest.focusField));
     if (dest.toolQuery != null) setAbilitiesQuery(String(dest.toolQuery));
     if (dest.assetPath != null) setAssetPath(String(dest.assetPath));
     if (dest.sessionId != null) setOpenSessionId(dest.sessionId);
     if (dest.personaId != null) setOpenPersonaId(dest.personaId);
     if (dest.prompt != null) setApplyPrompt(dest.prompt);
     if (dest.page) setPage(dest.page);
+  }, []);
+
+  // 会话页「去设置」：可带目标标签/字段（如 {tab:"model", focusField:"api_key"}）
+  const goSettings = React.useCallback((opts) => {
+    if (opts && typeof opts === "object") {
+      if (opts.tab) setSettingsTab(opts.tab);
+      if (opts.focusField != null) setSettingsFocus(String(opts.focusField));
+    }
+    setPage("settings");
   }, []);
 
   const loadRunningJobs = React.useCallback(async () => {
@@ -241,8 +253,9 @@ export default function App() {
   if (firstRun) {
     return (
       <FirstRunPage
-        onDone={() => {
-          // 直接切主界面（不 reload——避免与流式响应/连接复用产生竞态）
+        onDone={(prompt) => {
+          // 向导最后一步「示例」→ 带入输入框（不禁用后续对话）；不 reload，避免与流式响应竞态
+          if (typeof prompt === "string" && prompt.trim()) setApplyPrompt(prompt.trim());
           setFirstRun(false);
         }}
       />
@@ -294,7 +307,7 @@ export default function App() {
                     <div className="chat-keepalive" hidden={page !== "chat"}>
                       <ChatPage
                         onGoWorkbench={() => setPage("workbench")}
-                        onGoSettings={() => setPage("settings")}
+                        onGoSettings={goSettings}
                         applyPrompt={applyPrompt}
                         onApplyDone={() => setApplyPrompt(null)}
                         openSessionId={openSessionId}
@@ -363,6 +376,8 @@ export default function App() {
                         <P
                           tab={settingsTab}
                           onTab={setSettingsTab}
+                          focusField={settingsFocus}
+                          onFocusDone={() => setSettingsFocus(null)}
                           onGoPrompts={() => {
                             setCreateTab("prompts");
                             setPage("create");

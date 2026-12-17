@@ -36,7 +36,7 @@ const REQUEST_TIMEOUT = 15000;
  * tool_duration→name+duration；usage→usage 对象；compressed→removed_turns 等；
  * ask/approval→id/kind/提示语；error→message。
  * @typedef {Object} SSEEvent
- * @property {"reasoning"|"content"|"tool_start"|"tool"|"tool_duration"|"usage"|"metrics"|"compressed"|"notice"|"ask_request"|"approval_request"|"plan_request"|"task_plan"|"task_recall"|"needs_confirmation"|"interrupted"|"replay_end"|"session"|"done"|"error"} type 事件类型
+ * @property {"reasoning"|"content"|"tool_start"|"tool"|"tool_duration"|"usage"|"metrics"|"compressed"|"notice"|"retry"|"ask_request"|"approval_request"|"plan_request"|"task_plan"|"task_recall"|"needs_confirmation"|"interrupted"|"replay_end"|"session"|"done"|"error"} type 事件类型
  * @property {string} [text] 增量文本
  * @property {string} [name] 工具名
  * @property {Object} [args] 工具参数
@@ -81,6 +81,7 @@ const REQUEST_TIMEOUT = 15000;
  * @property {(ev:SSEEvent)=>void} [onMetrics] 实时速率统计（每条回复）
  * @property {(ev:SSEEvent)=>void} [onCompressed] 上下文已压缩
  * @property {(ev:SSEEvent)=>void} [onNotice] 生成过程的可见提示（截断/循环防护/未正常完成等）
+ * @property {(ev:SSEEvent)=>void} [onRetry] 模型网关自动重试进度（429/网络/5xx/备用网关）
  * @property {(ev:SSEEvent)=>void} [onAskRequest] 询问（需 POST /v1/respond 回传）
  * @property {(ev:SSEEvent)=>void} [onApprovalRequest] 审批请求
  * @property {(ev:SSEEvent)=>void} [onPlanRequest] 工具批计划确认（steps，可编辑参数后回传）
@@ -91,7 +92,7 @@ const REQUEST_TIMEOUT = 15000;
  * @property {(ev:SSEEvent)=>void} [onReplayEnd] R1 跨重启静态回放结束（作业可能未完成，不伪装成 done）
  * @property {(ev:SSEEvent)=>void} [onSession] 后端分配的会话 id（{id,stream_id}）
  * @property {(ev?:SSEEvent)=>void} [onDone] 正常结束（后端已自动落盘会话）
- * @property {(message:string)=>void} [onError] 错误
+ * @property {(message:string, meta?:SSEEvent)=>void} [onError] 错误（meta 带 code/retryable/retried）
  */
 
 /**
@@ -484,6 +485,7 @@ function dispatchSSE(handlers, ev) {
   else if (ev.type === "metrics") handlers.onMetrics?.(ev);
   else if (ev.type === "compressed") handlers.onCompressed?.(ev);
   else if (ev.type === "notice") handlers.onNotice?.(ev);
+  else if (ev.type === "retry") handlers.onRetry?.(ev);
   else if (ev.type === "ask_request") handlers.onAskRequest?.(ev);
   else if (ev.type === "approval_request") handlers.onApprovalRequest?.(ev);
   else if (ev.type === "plan_request") handlers.onPlanRequest?.(ev);
@@ -494,7 +496,7 @@ function dispatchSSE(handlers, ev) {
   else if (ev.type === "replay_end") handlers.onReplayEnd?.(ev);
   else if (ev.type === "session") handlers.onSession?.(ev);
   else if (ev.type === "done") handlers.onDone?.(ev);
-  else if (ev.type === "error") handlers.onError?.(ev.message);
+  else if (ev.type === "error") handlers.onError?.(ev.message, ev);
 }
 
 /**
@@ -1300,6 +1302,22 @@ export async function saveConfig(patch) {
 /** @returns {Promise<any>} 恢复默认配置（带副作用，仅 POST） */
 export async function resetConfig() {
   return api("/v1/config/reset", { method: "POST", body: JSON.stringify({}) });
+}
+
+/**
+ * 保存并验证 API Key（首次启动向导 / 设置用）：用候选或已保存的 Key 发一次最小真实请求。
+ * 只有验证通过才会保存新 Key；错误已归类为可操作文案（不返回 Key 原文）。
+ * @param {string} [apiKey] 留空 = 测试当前已保存的 Key
+ * @returns {Promise<{ok:boolean, code?:string, error?:string, model?:string, latency_ms?:number, saved?:boolean}>}
+ */
+export async function testLlm(apiKey = "") {
+  const body = apiKey ? { api_key: apiKey } : {};
+  // 后端最长等 20s 真实请求；这里给 30s，避免默认短超时先报「请求超时」掩盖真实原因
+  return api("/v1/config/test_llm", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30000),
+  });
 }
 
 // ── 方案 / 角色 / 模型 ───────────────────────────────

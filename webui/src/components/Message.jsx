@@ -6,6 +6,7 @@ import { unwrapLongText } from "../longTextUtil.js";
 import { cleanForSpeech, speakText, stopSpeak, primeAudio } from "../ttsUtil.js";
 import { extractTurnArtifacts } from "../extractProducts.js";
 import { buildTurnFlow } from "../segmentNotes.js";
+import { resolveErrorKind, errorActions, retryTipText } from "../errorKinds.js";
 import { Icon } from "./icons.jsx";
 
 import { silentWarn } from "../quiet.js";
@@ -506,7 +507,7 @@ function SegNote({ n }) {
 }
 
 // ── 悬停操作条 ────────────────────────────────────────
-function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQuote, onFork, onEdit, onRegenerate, onContinue, onFocusActivity, onPlanControl }) {
+function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQuote, onFork, onEdit, onRegenerate, onContinue, onFocusActivity, onPlanControl, onCompactRetry, onNewChat, onGoSettings }) {
   const [copied, setCopied] = React.useState(false);
   const copy = async () => {
     try {
@@ -583,6 +584,17 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
     [msg.text, msg.segs, msg.tools]
   );
   const lastStepBlock = flow.reduce((acc, b, idx) => (b.type === "steps" ? idx : acc), -1);
+  // 错误分级：按类型给「一键处置」按钮（旧消息只有文案时按关键词兜底归类）
+  const errKind = msg.error ? resolveErrorKind(msg.errorCode, msg.error) : "";
+  const errActions = msg.error ? errorActions(errKind) : [];
+  const runErrAction = (id) => {
+    if (id === "go_key") onGoSettings?.({ tab: "model", focusField: "api_key" });
+    else if (id === "go_budget") onGoSettings?.({ tab: "notice", focusField: "monthly_budget" });
+    else if (id === "go_model") onGoSettings?.({ tab: "model" });
+    else if (id === "compact_retry") (onCompactRetry || onRegenerate)?.();
+    else if (id === "new_chat") onNewChat?.();
+    else onRegenerate?.();
+  };
 
   return (
     <div className={`msg msg-assistant${enter ? " msg-enter" : ""}`}>
@@ -622,14 +634,35 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
             </React.Fragment>
           )
         ))}
+        {msg.streaming && msg.retryInfo && (
+          <div className="msg-retry-tip" role="status">{retryTipText(msg.retryInfo)}</div>
+        )}
         {msg.streaming && <span className="caret" />}
         {!msg.streaming && <Artifacts paths={artifacts} />}
 
         {msg.error && (
-          <div className="msg-error" role="alert">
+          <div className={`msg-error msg-error-${errKind || "generic"}`} role="alert">
             <span className="me-icon">⚠</span>
-            <span className="me-text">{msg.error}</span>
-            {onRegenerate && <button className="me-retry" onClick={() => onRegenerate()}>重试</button>}
+            <div className="me-body">
+              <span className="me-text">{msg.error}</span>
+              {msg.errorRetried > 0 && (
+                <span className="me-meta">已自动重试 {msg.errorRetried} 次仍失败</span>
+              )}
+              {errActions.length > 0 && (
+                <div className="me-actions">
+                  {errActions.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      className={`me-retry${a.primary ? " me-retry-primary" : ""}`}
+                      onClick={() => runErrAction(a.id)}
+                    >
+                      {a.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 

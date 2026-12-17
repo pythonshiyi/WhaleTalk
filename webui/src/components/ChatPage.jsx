@@ -311,6 +311,10 @@ function useBackendChat({
         // 费用确认闸：本次请求是否已带用户确认；读取后立即复位（只作用于这一次发送）
         const costConfirmed = !!(costConfirmedRef && costConfirmedRef.current);
         if (costConfirmedRef) costConfirmedRef.current = false;
+        // 压缩重试标记只作用于这一次请求（读取即复位）
+        const compactReq = !!compactNextRef.current;
+        compactNextRef.current = false;
+        retryInfoRef.current = null;
         await api.streamChat(
           {
             messages: isContinue ? history : [...history, { role: "user", content: userContent, ...(images.length ? { images } : {}) }],
@@ -337,14 +341,26 @@ function useBackendChat({
             cost_confirmed: costConfirmed,
             // 本轮预算（意图面板设置，未设则不带 → 后端用全局配置）
             ...intentToRequest(readIntent()),
+            // 「压缩上下文并重试」：只对本次请求强制触发上下文压缩（后端按配置保留轮数）
+            compact_context: compactReq,
           },
           {
             onReasoning: (t) => {
               if (!alive || stopRef.current) return;
+              if (retryInfoRef.current) {
+                retryInfoRef.current = null;
+                if (isContinue) updateMsgs((m) => m.map((x, i) => (i === continueIdx ? { ...x, retryInfo: null } : x)));
+                else patchLast((x) => ({ ...x, retryInfo: null }));
+              }
               scheduleBatch({ think: t, gen: "🤔 思考中…" });
             },
             onContent: (t) => {
               if (!alive || stopRef.current) return;
+              if (retryInfoRef.current) {
+                retryInfoRef.current = null;
+                if (isContinue) updateMsgs((m) => m.map((x, i) => (i === continueIdx ? { ...x, retryInfo: null } : x)));
+                else patchLast((x) => ({ ...x, retryInfo: null }));
+              }
               // 新一段（前面已出过文字、且其间调用了工具）：补段间空行，避免多轮输出粘连。
               // 同时记录「分段锚点」{i: 段起点字符偏移, n: 该段之前的工具步数}——
               // 供渲染层在段间插入「↳ 基于第 N 步结果」，把输出与步骤的因果显式化。
@@ -434,6 +450,14 @@ function useBackendChat({
               if (isContinue) updateMsgs((m) => m.map((x, i) => (i === continueIdx ? { ...x, notices: [...(x.notices || []), text] } : x)));
               else patchLast((x) => ({ ...x, notices: [...(x.notices || []), text] }));
             },
+            onRetry: (ev) => {
+              // 网关 429/网络/5xx 自动重试进度：生成中显示「n 秒后自动重试（1/1）」
+              if (!alive || stopRef.current) return;
+              const info = ev || {};
+              retryInfoRef.current = info;
+              if (isContinue) updateMsgs((m) => m.map((x, i) => (i === continueIdx ? { ...x, retryInfo: info } : x)));
+              else patchLast((x) => ({ ...x, retryInfo: info }));
+            },
             onCompressed: (ev) => {
               if (!alive) return;
               if (!isContinue) {
@@ -504,7 +528,7 @@ function useBackendChat({
               }
             },
             onDone: () => finish(true),
-            onError: (e) => {
+            onError: (e, meta) => {
               if (!alive) return;
               if (done) return;  // 已被 finish/其他错误终结，防重复处理
               done = true;       // 错误即终结：短路 streamChat resolve 后误走 finish(true)
@@ -516,7 +540,13 @@ function useBackendChat({
               const _errText = _detail
                 ? `生成中断：${_detail}`
                 : "生成中断：后端返回错误，请重试或检查「设置 → 网关 / API Key」。";
-              updateMsgs((m) => m.map((x, i) => (i === (isContinue ? continueIdx : m.length - 1) ? { ...x, error: _errText, streaming: false } : x)));
+              // 结构化错误：code（决定「一键处置」动作）+ 已自动重试次数（后端 retry 事件累计）
+              const _code = String((meta && meta.code) || "").trim();
+              const _retried = Math.max(0, Number(meta && meta.retried) || 0);
+              retryInfoRef.current = null;
+              updateMsgs((m) => m.map((x, i) => (i === (isContinue ? continueIdx : m.length - 1)
+                ? { ...x, error: _errText, errorCode: _code, errorRetried: _retried, retryInfo: null, streaming: false }
+                : x)));
               setBusy(false);
               setGenState({ on: false, text: "" });
               setGenTps(0);
@@ -1197,6 +1227,22 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   const topSentinelRef = React.useRef(null);
   const pendingScrollRef = React.useRef(null);
   const composerRef = React.useRef(null);
+  // 最近一次网关自动重试进度（retry 事件）与「压缩上下文并重试」标记
+  const retryInfoRef = React.useRef(null);
+  const compactNextRef = React.useRef(false);
+  // 是否已配置 API Key：发送前据此引导（未配置时不再等后端返回错误）
+  const [hasKey, setHasKey] = React.useState(null);
+  React.useEffect(() => {
+    if (!active) return undefined;
+    let alive = true;
+    (async () => {
+      try {
+        const c = await api.getConfig();
+        if (alive && c && typeof c.has_key === "boolean") setHasKey(c.has_key);
+      } catch (e) { silentWarn(e, "ChatPage"); }
+    })();
+    return () => { alive = false; };
+  }, [active]);
   // 指令库「应用」带入的指令内容：填入输入框并聚焦，用户补充内容后发送
   React.useEffect(() => {
     if (!applyPrompt) return;
@@ -1474,6 +1520,15 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
         setBackendNote("后端未连接：请启动「鲸语 WhaleTalk」(web_app.py)");
         return;
       }
+    }
+    // 未配置 API Key：发送前引导去设置（而不是等后端报错）；草稿与附件保持不动
+    if (hasKey === false) {
+      const go = await confirmDialog(
+        "尚未配置 API Key，无法开始对话。现在去「设置 → 模型与网关」填写？",
+        { okText: "去配置", cancelText: "稍后再说" }
+      );
+      if (go && onGoSettings) onGoSettings({ tab: "model", focusField: "api_key" });
+      return;
     }
     // 附件分流：图片走视觉链路（images），其余文件以路径随消息交给 AI 工具层（files）
     let images = (attachments || [])
@@ -1982,6 +2037,31 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
     pendingRef.current = { text, images: msgs[lastUser].images || [], files: msgs[lastUser].files || [] };
     setBusy(true);
     setBackendNote("");
+  };
+
+  // 「压缩上下文并重试」：本次请求强制压缩（后端按保留轮数摘要更早对话）后再生成
+  const onCompactRetry = () => {
+    if (busy) return;
+    compactNextRef.current = true;
+    onRegenerate();
+  };
+
+  // 「新开会话」：把刚才的问题带入新会话输入框，避免重打；清空旧上下文避免再次超窗
+  const onStartNewChat = () => {
+    if (busy) return;
+    const cur = msgsRef.current || msgs || [];
+    let lastUser = null;
+    for (let i = cur.length - 1; i >= 0; i--) {
+      if (cur[i] && cur[i].role === "user") { lastUser = cur[i]; break; }
+    }
+    const text = lastUser ? String(lastUser.text || "") : "";
+    onPickSession(null);
+    if (text) {
+      setTimeout(() => {
+        try { composerRef.current?.insertText(text); } catch (e) { silentWarn(e, "ChatPage"); }
+      }, 30);
+      toast("🆕 已开启新会话，刚才的问题已填入输入框");
+    }
   };
 
   const onPinSession = async (id, pinned) => {
@@ -2505,6 +2585,9 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
                     onFork={() => onForkMsg(gi)}
                     onEdit={() => onEditMsg(gi)}
                     onRegenerate={m.role === "assistant" ? onRegenerate : undefined}
+                    onCompactRetry={onCompactRetry}
+                    onNewChat={onStartNewChat}
+                    onGoSettings={onGoSettings}
                     onContinue={m.role === "assistant" && !m.streaming ? () => onContinue(gi) : undefined}
                     onFocusActivity={focusActivity}
                     onPlanControl={handlePlanControl}
@@ -2544,13 +2627,13 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
 
         {auxOpen && !auxPop && <div className="drawer-scrim scrim-aux" onClick={() => setAuxOpen(false)} />}
         {auxOpen && !auxPop && (
-          <AuxPanel onClose={() => setAuxOpen(false)} onInjectFile={onInjectFile} activity={liveActivity}
+          <AuxPanel onClose={() => setAuxOpen(false)} onInjectFile={onInjectFile} activity={liveActivity} onGoSettings={onGoSettings}
             products={liveProducts} sessionId={activeId}
             tab={auxTab} onTabChange={setAuxTab} onPopout={() => setAuxPop(true)}
             focusTurn={traceTurn} />
         )}
         {auxOpen && auxPop && popoutEl && createPortal(
-          <AuxPanel onClose={() => { setAuxPop(false); setAuxOpen(false); }} onInjectFile={onInjectFile} activity={liveActivity}
+          <AuxPanel onClose={() => { setAuxPop(false); setAuxOpen(false); }} onInjectFile={onInjectFile} activity={liveActivity} onGoSettings={onGoSettings}
             products={liveProducts} sessionId={activeId}
             tab={auxTab} onTabChange={setAuxTab} onPopout={() => setAuxPop(false)} inPopout
             focusTurn={traceTurn} />,

@@ -3007,6 +3007,76 @@ def _friendly_error(e):
     return _sanitize_error_text(s)
 
 
+def _llm_test_error(e):
+    """连通性测试异常 → (code, 中文可操作提示)；绝不回传 Key 或原始堆栈。"""
+    raw_status = getattr(e, "status_code", None)
+    try:
+        status = int(raw_status) if raw_status is not None else None
+    except (TypeError, ValueError):
+        status = None
+    name = type(e).__name__.lower()
+    low = str(e).lower()
+    if status in (401, 403) or "invalid api key" in low or "invalid_api_key" in low \
+            or "authentication" in low or "unauthorized" in low:
+        return ("invalid_key",
+                "API Key 无效或没有权限——请确认 Key 复制完整（没有多余空格），且与当前网关匹配")
+    if status == 429 or "429" in low or "rate limit" in low or "too many requests" in low:
+        return "rate_limited", "请求过于频繁（429）——请稍等片刻再试"
+    if status in (404, 400) and any(k in low for k in ("model", "not found", "does not exist")):
+        return ("bad_model",
+                "网关或模型不可用——请检查网关地址与模型名（模型不存在或当前网关不支持）")
+    if status == 400:
+        return "bad_request", "请求被网关拒绝（400）：" + _friendly_error(e)
+    if (status is None and any(k in low for k in (
+            "timed out", "timeout", "connection error", "connection refused", "getaddrinfo",
+            "name resolution", "certificate", "ssl", "network is unreachable", "proxy",
+            "incomplete chunked", "peer closed", "remote protocol", "server disconnected",
+            "10061", "10054"))) or any(k in name for k in ("timeout", "connection", "apitimeout")):
+        return ("unreachable",
+                "无法连接模型网关——请检查网络、代理设置或网关地址（如 base_url 是否可访问）")
+    return "failed", _friendly_error(e)
+
+
+def _chat_error_info(e):
+    """对话生成异常 → 结构化的前端错误信息（code / message / retryable）。
+
+    - 前端按 code 给不同的「一键处置」（去配 Key / 压缩重试 / 调预算 / 重试…）；
+    - 消息仍是可读中文（不泄露路径、Key、堆栈）。
+    """
+    code, msg = _llm_test_error(e)
+    raw_status = getattr(e, "status_code", None)
+    try:
+        status = int(raw_status) if raw_status is not None else None
+    except (TypeError, ValueError):
+        status = None
+    name = type(e).__name__.lower()
+    low = str(e).lower()
+    if any(k in low for k in (
+            "context_length", "maximum context", "context window", "too many tokens",
+            "reduce the length", "exceeds the maximum")):
+        return {"code": "context_too_long", "retryable": False,
+                "message": "上下文超出该网关的窗口上限——可点「压缩上下文并重试」，或开启新会话"}
+    if code == "invalid_key":
+        return {"code": "invalid_key", "retryable": False,
+                "message": "API Key 无效或未配置——请到「设置 → 模型与网关」检查"}
+    if code == "rate_limited":
+        return {"code": "rate_limited", "retryable": True,
+                "message": "请求过于频繁（429 限流）——自动重试后仍未成功，请稍等片刻再试"}
+    if "timed out" in low or "timeout" in low or "timeout" in name:
+        return {"code": "timeout", "retryable": True,
+                "message": "模型网关响应超时——请检查网络/代理后重试"}
+    if code == "unreachable":
+        return {"code": "network", "retryable": True, "message": msg}
+    if code == "bad_model":
+        return {"code": "model_unavailable", "retryable": False, "message": msg}
+    if status is not None and status >= 500:
+        return {"code": "server_error", "retryable": True,
+                "message": "模型网关服务异常（%s）——请稍后重试" % status}
+    if status == 400 or code == "bad_request":
+        return {"code": "bad_request", "retryable": False, "message": msg}
+    return {"code": "error", "retryable": True, "message": msg}
+
+
 def _log_chat_error(e, where):
     """把对话失败原文追加到 `data/logs/chat_errors.log`（便于事后诊断）。
 
@@ -9462,6 +9532,81 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, _config_reset())
 
 
+    @_post_route("/v1/config/test_llm")
+    def _p_v1_config_test_llm(self):
+        """连通性测试：用候选/已保存的 API Key 发一次最小真实请求（首次启动向导用）。
+
+        body: {"api_key": "<可选；留空=测试当前已保存的 Key>"}
+        - 只有验证通过才保存新 Key（验证失败不覆盖原有可用 Key）；
+        - 成功：200 {"ok": true, "model", "latency_ms", "saved"}；
+        - 失败：200 {"ok": false, "code", "error"}（错误已归类为可操作文案，不泄露 Key）。
+        """
+        body = self._read_body()
+        if body is None or not isinstance(body, dict):
+            self._json(400, {"error": "invalid json or body too large"})
+            return
+        try:
+            import config_utils
+            import deepseek_client as dc
+            cfg = config_utils.mutable_config()
+            new_key = str(body.get("api_key") or "").strip()
+            if len(new_key) > 512:
+                self._json(200, {"ok": False, "code": "invalid_key",
+                                 "error": "API Key 过长——请确认只粘贴了 Key 本身", "saved": False})
+                return
+            effective_key = new_key or str(cfg.get("api_key") or "").strip()
+            if not effective_key:
+                self._json(200, {"ok": False, "code": "missing_key",
+                                 "error": "未填写 API Key", "saved": False})
+                return
+            model = str(cfg.get("model") or "").strip() or getattr(dc, "DEFAULT_MODEL", "deepseek-flash")
+            base_url = (str(cfg.get("base_url") or "").strip()
+                        or getattr(dc, "DEFAULT_BASE_URL", "https://api.deepseek.com"))
+            try:
+                timeout = float(cfg.get("timeout") or 20.0)
+            except (TypeError, ValueError):
+                timeout = 20.0
+            timeout = max(5.0, min(20.0, timeout))   # 连通测试不跟随长超时，避免界面干等
+            from openai import OpenAI
+            try:
+                client = OpenAI(api_key=effective_key, base_url=base_url,
+                                timeout=timeout, max_retries=0)
+                t0 = time.perf_counter()
+                client.chat.completions.create(
+                    model=model,
+                    messages=[{"role": "user", "content": "ping"}],
+                    max_tokens=1,
+                    stream=False,
+                )
+                latency_ms = int(round((time.perf_counter() - t0) * 1000))
+            except Exception as exc:
+                code, msg = _llm_test_error(exc)
+                logger.warning("LLM 连通测试失败（%s / %s）", code, type(exc).__name__)
+                self._json(200, {"ok": False, "code": code, "error": msg,
+                                 "model": model, "saved": False})
+                return
+            saved = False
+            if new_key:
+                old_base_url = str(cfg.get("base_url") or "").strip()
+                old_api_key = str(cfg.get("api_key") or "").strip()
+                old_model = str(cfg.get("model") or "").strip()
+                cfg["api_key"] = new_key
+                _sync_gateway_key(cfg, old_base_url, old_api_key, old_model, True, False)
+                if config_utils.save_config(cfg) is False:
+                    self._json(200, {"ok": False, "code": "save_failed",
+                                     "error": "API Key 验证通过但加密保存失败——请检查磁盘权限或系统加密环境",
+                                     "model": model, "saved": False})
+                    return
+                _reset_llm_client_cache()
+                _cached_invalidate("status")
+                saved = True
+            self._json(200, {"ok": True, "model": model, "latency_ms": latency_ms,
+                             "saved": saved, "base_url": base_url})
+        except Exception as e:
+            logger.exception("POST /v1/config/test_llm 失败")
+            self._fail(500, e)
+
+
     @_post_route("/v1/prompts")
     def _p_v1_prompts(self):
         # 兼容旧接口：整表覆盖用户指令（内置指令不入库，过滤掉）
@@ -10019,7 +10164,7 @@ class _Handler(BaseHTTPRequestHandler):
             client, cfg = self._client_from_cfg(body)
             kb = self._budget_block(cfg)
             if kb:
-                self._json(400, {"error": kb})
+                self._json(400, {"error": kb, "code": "budget_exceeded"})
                 return
             gate = self._cost_gate(body, cfg, messages)
             if gate:
@@ -10053,7 +10198,9 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as e:
             logger.exception("API chat 失败")
             _log_chat_error(e, "chat")
-            self._json(500, {"error": _friendly_error(e)})
+            _info = _chat_error_info(e)
+            self._json(500, {"error": _info["message"], "code": _info["code"],
+                             "retryable": bool(_info.get("retryable"))})
         finally:
             _end_job_state()
 
@@ -10083,6 +10230,8 @@ class _Handler(BaseHTTPRequestHandler):
         task_plan_obj = None
         _slot_ok = True
         _replan_tried = False
+        # 本次生成已发生的自动重试次数（随最终 error 事件回传，供前端显示「已重试 n 次」）
+        _retry_state = {"count": 0}
 
         def _save_progress(force=False):
             if is_continue or not _user_turn:
@@ -10115,7 +10264,7 @@ class _Handler(BaseHTTPRequestHandler):
             kb = self._budget_block(cfg)
             if kb:
                 # R3：额度拦截是「挂起」而非「完成/失败」，终态保留可继续语义
-                send("error", {"message": kb})
+                send("error", {"message": kb, "code": "budget_exceeded", "retryable": False})
                 send("interrupted", {"session_id": job.sid, "stream_id": job.id,
                                     "reason": "budget_blocked",
                                     "text": "本月额度已用尽，本轮未开始生成；额度恢复后可继续。"})
@@ -10138,11 +10287,27 @@ class _Handler(BaseHTTPRequestHandler):
             )
             if memory_text:
                 kwargs["memory_text"] = memory_text
+            # 用户点了「压缩上下文并重试」：临时把阈值降到最低强制压缩（保留轮数仍按配置）
+            _compact_req = bool(body.get("compact_context"))
+            _cfg_compress = cfg
+            if _compact_req:
+                _cfg_compress = dict(cfg)
+                _cfg_compress["max_context_tokens"] = 1
+                _cfg_compress["max_context_chars"] = 1
             messages, comp_info = _compress_messages(
-                messages, cfg, client, session_id=job.sid,
+                messages, _cfg_compress, client, session_id=job.sid,
                 pure_chat=bool(kwargs.get("pure_chat")))
             if comp_info:
                 send("compressed", comp_info)
+            elif _compact_req:
+                _kept = max(3, int(cfg.get("min_kept_turns") or 8))
+                send("error", {
+                    "message": f"没有可压缩的更早对话（需保留最近 {_kept} 轮原文）——请点「新开会话」后重新提问",
+                    "code": "context_too_long", "retryable": False, "retried": 0,
+                })
+                send("done", {"interrupted": False})
+                job.finish("error")
+                return
 
             # ── 长任务计划：拆步 / 验收 / 恢复 / 队列 / 依赖图 ──
             # 只在 task 模式启用；规划失败自动退化为普通任务模式，不阻断主流程。
@@ -10238,9 +10403,20 @@ class _Handler(BaseHTTPRequestHandler):
                 _trunc["seen"] = True
                 send("notice", {"text": str(msg), "level": "warn"})
 
+            def _on_retry(info):
+                """网关自动重试进度（429/网络/5xx/备用网关）→ SSE retry 事件。"""
+                try:
+                    payload = dict(info or {})
+                    n = int(payload.get("attempt") or 0)
+                    _retry_state["count"] = max(_retry_state["count"], n)
+                    send("retry", payload)
+                except Exception:
+                    logger.exception("推送重试进度失败（可降级）")
+
             kwargs.update({
                 "on_reasoning": lambda t: send("reasoning", {"text": t}),
                 "on_content": _on_content,
+                "on_retry": _on_retry,
                 "on_tool_start": lambda n, a, cid=None: send("tool_start", {"name": n, "args": a, "id": cid}),
                 "on_tool": _on_tool,
                 "on_tool_duration": lambda n, d, cid=None: send("tool_duration", {"name": n, "duration": d, "id": cid}),
@@ -10387,7 +10563,13 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as e:
             logger.exception("API chat/stream 失败")
             _log_chat_error(e, "chat/stream")
-            send("error", {"message": _friendly_error(e)})
+            _info = _chat_error_info(e)
+            send("error", {
+                "message": _info["message"],
+                "code": _info["code"],
+                "retryable": bool(_info.get("retryable")),
+                "retried": int(_retry_state["count"]),
+            })
             send("done", {})
             job.finish("error")
         finally:

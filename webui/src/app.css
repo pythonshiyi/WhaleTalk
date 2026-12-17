@@ -1975,15 +1975,18 @@ button.st-alert:focus-visible { outline: none; box-shadow: var(--ring); }
 .mm-interrupted { color: var(--warn); }
 /* 生成中断：独立错误块（不进正文/历史），可一键重试 */
 .msg-error {
-  display: flex; align-items: center; gap: 8px;
+  display: flex; align-items: flex-start; gap: 8px;
   margin-top: 8px; padding: 8px 12px;
   border: 1px solid rgba(var(--danger-rgb), .35);
   background: var(--danger-soft);
   border-radius: var(--r-md);
   color: var(--danger-text); font-size: var(--fs-sm);
 }
-.me-icon { flex-shrink: 0; }
-.me-text { flex: 1; min-width: 0; }
+.me-icon { flex-shrink: 0; margin-top: 1px; }
+.me-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.me-text { flex: 1; min-width: 0; line-height: 1.55; }
+.me-meta { font-size: var(--fs-2xs); opacity: .82; }
+.me-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .me-retry {
   flex-shrink: 0; cursor: pointer;
   border: 1px solid rgba(var(--danger-rgb), .4);
@@ -1992,6 +1995,17 @@ button.st-alert:focus-visible { outline: none; box-shadow: var(--ring); }
   font-size: var(--fs-xs); font-weight: 600;
 }
 .me-retry:hover { background: rgba(var(--danger-rgb), .12); }
+.me-retry-primary { background: rgba(var(--danger-rgb), .14); }
+.me-retry-primary:hover { background: rgba(var(--danger-rgb), .22); }
+/* 网关自动重试进度（429 / 网络 / 5xx）：生成中贴在正文下方 */
+.msg-retry-tip {
+  display: inline-flex; align-items: center; gap: 6px;
+  margin-top: 8px; padding: 4px 10px;
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  border: 1px solid var(--border);
+  color: var(--warn-text); font-size: var(--fs-xs); line-height: 1.5;
+}
 /* 生成过程提示（截断/循环防护/未正常完成）：说明「为什么提前结束」，随消息可见 */
 .msg-notices { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .msg-notice {
@@ -2265,6 +2279,12 @@ button.st-alert:focus-visible { outline: none; box-shadow: var(--ring); }
 .px-group-right { font-size: var(--fs-4xs); font-weight: 400; color: var(--text-3); margin-left: auto; white-space: nowrap; }
 .px-key-ok { color: var(--ok-text); }
 .px-key-warn { color: var(--warn-text); }
+/* 未配置 API Key 的横幅 CTA（放在分组列表上方，避免嵌套在折叠按钮里） */
+.px-key-banner { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 8px 10px; border-radius: var(--r-md); background: var(--warn-soft); border: 1px solid var(--border); }
+.px-key-banner-text { flex: 1; min-width: 0; font-size: var(--fs-xs); color: var(--warn-text); line-height: 1.5; }
+.px-key-banner-btn { flex-shrink: 0; font-size: var(--fs-xs); padding: 4px 10px; }
+/* 设置页深链定位 API Key 输入框时的短暂高亮 */
+.set-select.set-focus-attn { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(var(--brand-rgb), .28); transition: box-shadow .25s ease, border-color .25s ease; }
 .px-field { margin-bottom: var(--sp-2); }
 .px-field:last-child { margin-bottom: 0; }
 .px-field-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-1); }
@@ -3637,6 +3657,12 @@ button { -webkit-tap-highlight-color: transparent; }
 .px-group-right { font-size: var(--fs-2xs); font-weight: 400; color: var(--text-3); margin-left: auto; }
 .px-key-ok { color: var(--ok-text); }
 .px-key-warn { color: var(--warn-text); }
+/* 未配置 API Key 的横幅 CTA（放在分组列表上方，避免嵌套在折叠按钮里） */
+.px-key-banner { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 8px 10px; border-radius: var(--r-md); background: var(--warn-soft); border: 1px solid var(--border); }
+.px-key-banner-text { flex: 1; min-width: 0; font-size: var(--fs-xs); color: var(--warn-text); line-height: 1.5; }
+.px-key-banner-btn { flex-shrink: 0; font-size: var(--fs-xs); padding: 4px 10px; }
+/* 设置页深链定位 API Key 输入框时的短暂高亮 */
+.set-select.set-focus-attn { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(var(--brand-rgb), .28); transition: box-shadow .25s ease, border-color .25s ease; }
 .px-lock-tag { display: inline-flex; align-items: center; gap: 3px; font-size: var(--fs-2xs); color: var(--text-3); }
 .px-field { margin-bottom: var(--sp-3); }
 .px-field:last-child { margin-bottom: 0; }

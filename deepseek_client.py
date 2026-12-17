@@ -5587,6 +5587,7 @@ class DeepSeekClient:
         preset_tools=None,
         on_metrics=None,
         new_messages_out=None,
+        on_retry=None,
     ):
         cfg = SCENARIOS.get(scenario, SCENARIOS["通用"])
         thinking_key = thinking if thinking in THINKING_MODES else "high"
@@ -5924,7 +5925,11 @@ class DeepSeekClient:
                 try:
                     for stream_attempt in range(2):
                         round_t0 = time.perf_counter()
-                        response = self._create_with_retry(kw, attempts=2, stop_event=stop_event)
+                        _ckw = {"attempts": 2, "stop_event": stop_event}
+                        # 仅在调用方关心重试进度时传 on_retry：保持既有测试桩（旧签名）兼容
+                        if on_retry is not None:
+                            _ckw["on_retry"] = on_retry
+                        response = self._create_with_retry(kw, **_ckw)
                         try:
                             (reasoning, content, tool_calls, finish_reason, stream_usage,
                              stream_timing) = self._consume_stream(
@@ -5937,6 +5942,11 @@ class DeepSeekClient:
                                     or stream_attempt == 1):
                                 raise
                             logger.warning("流式连接中途断开（尚未收到内容），重试: %s", e)
+                            if on_retry is not None:
+                                _safe_cb(on_retry, {
+                                    "attempt": 1, "max_retries": 1, "wait_s": 0,
+                                    "reason": "stream_dropped",
+                                })
                 except _StopRequested:
                     _emit_metrics(interrupted=True)  # 停止：仍下发已产生的统计（标注已中断）
                     return False  # 停止请求：干净返回，不把半截内容当异常抛给 UI
@@ -6575,16 +6585,19 @@ class DeepSeekClient:
             logger.warning("备用网关初始化失败：%s", e)
             return None
 
-    def _create_with_retry(self, kwargs, attempts=3, stop_event=None):
+    def _create_with_retry(self, kwargs, attempts=3, stop_event=None, on_retry=None):
         last_error = None
         for i in range(1, attempts + 1):
+            reason = "retry"
             try:
                 return self.client.chat.completions.create(**kwargs)
             except RateLimitError as e:
                 last_error = e
+                reason = "rate_limit"
                 logger.warning("限流(429)，第 %s 次重试", i)
             except (APIConnectionError, APITimeoutError, httpx.TransportError) as e:
                 last_error = e
+                reason = "network"
                 logger.warning("网络错误，第 %s 次重试", i)
             except APIError as e:
                 status = getattr(e, "status_code", None)
@@ -6650,14 +6663,23 @@ class DeepSeekClient:
                     last_error = e
                 elif status in (500, 503):
                     last_error = e
+                    reason = "server"
                     logger.warning("服务端错误 %s，第 %s 次重试", status, i)
                 else:
                     # 4xx（Key 无效 / 模型不可用等）不再原地重试，交给备用网关或原样抛出。
                     last_error = e
                     break
             if i < attempts:
+                wait_s = 2 ** (i - 1)
+                if on_retry is not None:
+                    _safe_cb(on_retry, {
+                        "attempt": i,
+                        "max_retries": attempts - 1,
+                        "wait_s": wait_s,
+                        "reason": reason,
+                    })
                 # 分段 sleep：用户点停止后立即感知，不等完整个退避窗口
-                end = time.monotonic() + 2 ** (i - 1)
+                end = time.monotonic() + wait_s
                 while time.monotonic() < end:
                     if stop_event and stop_event.is_set():
                         raise _StopRequested()  # 干净信号：chat() 内部转 return False
@@ -6666,11 +6688,16 @@ class DeepSeekClient:
         if last_error is not None:
             fb = self._fallback_client()
             if fb is not None:
+                if on_retry is not None:
+                    _safe_cb(on_retry, {
+                        "attempt": 0, "max_retries": 0, "wait_s": 0, "reason": "fallback",
+                    })
                 try:
                     logger.warning("主网关失败，切换备用网关 %s", fb.model)
                     kw = dict(kwargs)
                     kw["model"] = fb.model
-                    return fb._create_with_retry(kw, attempts=2, stop_event=stop_event)
+                    return fb._create_with_retry(kw, attempts=2, stop_event=stop_event,
+                                                 on_retry=on_retry)
                 except Exception as fe:  # noqa: BLE001
                     logger.warning("备用网关也失败：%s", fe)
         # 保留原异常类型（此前包成 RuntimeError → 上层 `except (APIConnectionError,

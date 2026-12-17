@@ -2,6 +2,46 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-17）—— 🔑 首启 Key 向导 + 🧯 错误分级与一键处置
+
+### 🧯 错误分级 + 一键处置 + 自动重试进度
+
+把「出错只有一段文字 + 一个重试按钮」改成结构化错误 + 按类型给一键处置，并让 429/网络/5xx 的自动重试过程可见：
+
+- **后端结构化错误**：作业异常经 `_chat_error_info` 归类，SSE `error` 事件新增 `code` / `retryable` / `retried`：
+  `invalid_key`、`rate_limited`、`timeout`、`network`、`context_too_long`、`model_unavailable`、
+  `server_error`、`bad_request`、`error`；预算拦截错误带 `code: "budget_exceeded"`；非流式 `/v1/chat` 同步带 code。
+- **自动重试进度**：`DeepSeekClient.chat` 新增 `on_retry`，`_create_with_retry` 在每次退避重试前回调
+  （attempt / max_retries / wait_s / reason=rate_limit|network|server|retry；备用网关切换 reason=fallback；
+  流式断线重连 reason=stream_dropped）；作业线程转成 SSE `retry` 事件并累计次数，最终错误带 `retried` 供前端显示「已自动重试 n 次」。
+- **前端分级处置**（`webui/src/errorKinds.js` + `Message.jsx`）：
+  - 未配置/无效 Key → 「去填写 API Key」（直达设置并聚焦 Key 输入框）；
+  - 429 限流 → 生成中显示「服务繁忙 · n 秒后自动重试（1/1）」，最终失败给「稍后重试」；
+  - 超时/网络/5xx → 「重试」+ 已自动重试次数；
+  - 上下文超长 → 「压缩上下文并重试」（请求带 `compact_context: true`，后端临时强制压缩并保留最近轮次；无可压缩时给出「新开会话」指引）+「新开会话」（保留问题填入输入框）；
+  - 预算用完 → 「调高本月预算」（直达设置「通知、安全与权限」并聚焦本月预算输入框）；
+  - 模型不可用 → 「检查模型设置」；旧消息只有文案时按关键词兜底归类。
+- 回归：`tests/test_chat_error_info.py`（13 用例）+ `webui/tests/errorRecovery.test.mjs`（17 项）。
+
+### 🔑 首次启动 API Key 向导 + 连通性验证
+
+把「首次启动只装依赖，第一条消息才报缺 Key」改成三段式首启向导，并补齐未配置 Key 的引导闭环：
+
+- **首启向导三步**：① 自动安装核心组件（原有）→ ② 配置模型 API Key → ③ 就绪示例。
+  - 第 2 步提供 platform.deepseek.com 申请链接、密文输入（可切换显示）、DPAPI 本机加密说明；
+    点「验证并继续」调用新端点发一次最小真实请求，**验证通过才保存**（失败不覆盖已有可用 Key，
+    错误按 401/429/模型不可用/网络不可达分类为可操作文案）；已有 Key（重装/已有配置）可直接继续或更换；
+    「稍后配置，先进入」可跳过，进入后到设置填写。
+  - 第 3 步展示 3 条示例任务，点击后带入输入框（可先修改再发送），或直接「开始使用」。
+- **后端新增 `POST /v1/config/test_llm`**：body `{api_key?}`（留空=测试已保存 Key）；
+  只有验证通过才走 `save_config`（DPAPI）落盘并失效客户端缓存；返回
+  `{ok, code, error, model, latency_ms, saved}`，真实请求超时上限 20s、不重试。
+- **未配置 Key 引导**：辅助面板参数页顶部新增可点击横幅「未配置 API Key → 去配置」，
+  直达设置页「模型与网关」并聚焦、高亮 API Key 输入框（简单/高级模式均支持）；
+  会话页发送前若检测到未配置 Key，弹窗确认后直达同一位置（草稿与附件保留），不再等后端报错。
+- 回归：`tests/test_config_test_llm.py`（10 用例，假 OpenAI 客户端不联网）+
+  `webui/tests/firstRunKeySetup.test.mjs`（7 项静态门禁）；路由表用例补 `/v1/config/test_llm`。
+
 ## v3.29.0（2026-12-16）—— 🛰️ 稳定版合集：RPA 四层 · ds_agent · 直播角色 v2
 
 **版本号 3.28.0 → 3.29.0。** 把 2026-10-24 之后的 7 批未发版改动收成一个正式版本：

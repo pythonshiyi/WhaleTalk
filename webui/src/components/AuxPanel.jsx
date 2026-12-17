@@ -986,6 +986,19 @@ function ParamsTab({ active }) {
         <button className="msg-op" onClick={() => setOpenGroups(new Set())}>全部收起</button>
       </div>
 
+      {!hasKey && (
+        <div className="px-key-banner" role="status">
+          <span className="px-key-banner-text">⚠️ 未配置 API Key，暂时无法对话</span>
+          <button
+            type="button"
+            className="confirm-btn confirm-primary px-key-banner-btn"
+            onClick={() => onGoSettings && onGoSettings({ tab: "model", focusField: "api_key" })}
+          >
+            去配置 →
+          </button>
+        </div>
+      )}
+
       <Group id="engine" icon="cpu" title="模型引擎" open={isOpen("engine")} onToggle={toggleGroup} dirty={dirtyGroups.has("engine")}
         right={hasKey ? <span className="px-key-ok">{cur.model}</span> : <span className="px-key-warn">未配置 Key</span>}>
         <Field label="模型" hint="编辑后点保存生效">
@@ -1698,7 +1711,7 @@ const TABS = [
   { id: "procs", icon: "terminal", label: "进程" },
 ];
 
-export default function AuxPanel({ onClose, onInjectFile, activity, products, sessionId, tab, onTabChange, onPopout, inPopout, focusTurn = -1 }) {
+export default function AuxPanel({ onClose, onInjectFile, activity, products, sessionId, tab, onTabChange, onPopout, inPopout, focusTurn = -1, onGoSettings }) {
   const isControlled = tab != null && typeof onTabChange === "function";
   const [internalTab, setInternalTab] = React.useState("params");
   const curTab = isControlled ? tab : internalTab;
