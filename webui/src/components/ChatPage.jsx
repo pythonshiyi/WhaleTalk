@@ -2561,6 +2561,10 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
                     <path d="M3 12c1.5-4 4-6 7-6 3.5 0 5.5 2 9 2 1.6 0 2.8-.6 4-1.5-1 3-3 4.5-5 4.8.6 1.4.9 2.9.9 4.5 0 .8-.1 1.6-.3 2.3-1-.4-1.8-1-2.2-1.8-.9 1-2.4 1.7-4.2 1.7s-3.3-.7-4.2-1.7c-.4.8-1.2 1.4-2.2 1.8A11 11 0 015 15c0-1.6.3-3.1.9-4.5C4.7 10.2 3.3 8.7 3 12z" />
                   </svg>
                 </div>
+                <div className="empty-kicker">
+                  <span className="empty-kicker-dot" aria-hidden="true" />
+                  {isTask ? "WhaleTalk 工作台 · 本地 AI 智能体" : activePersona ? "角色对话 · 沉浸式陪伴" : "WhaleTalk · 轻量对话"}
+                </div>
                 <h1>{isTask ? "今天想做点什么？" : activePersona ? `和${activePersona.name}聊聊` : "随便聊聊"}</h1>
                 <p>
                   {isTask
@@ -2578,11 +2582,19 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
                     : activePersona
                     ? ["介绍一下你自己", "今天有点累", "陪我聊会儿天", "你记得我什么？"]
                     : ["用一句话介绍你自己", "翻译：Knowledge is power", "帮我写一首关于海的短诗", "帮我解释一个概念，比如 HTTP"]
-                  ).map((s) => (
-                    <button key={s} className="suggest-chip" onClick={() => onSend(s)}>
-                      {s}
-                    </button>
-                  ))}
+                  ).map((s, i) => {
+                    const icon = isTask
+                      ? ["search", "folder", "image", "clock"][i]
+                      : activePersona
+                      ? ["user", "message", "book", "help"][i]
+                      : ["sparkles", "book", "pencil", "help"][i];
+                    return (
+                      <button key={s} className="suggest-chip" style={{ "--i": i }} onClick={() => onSend(s)}>
+                        <span className="sc-icon" aria-hidden="true"><Icon name={icon || "sparkles"} size={13} /></span>
+                        {s}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
