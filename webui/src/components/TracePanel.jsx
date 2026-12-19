@@ -1,6 +1,6 @@
 import React from "react";
 import { Icon } from "./icons.jsx";
-import { buildWaterfall, filterTurns, fmtSeconds, stepsSummary, traceSummary } from "../traceModel.js";
+import { buildStageWaterfall, buildWaterfall, filterTurns, fmtSeconds, stepsSummary, traceSummary } from "../traceModel.js";
 
 // ── 执行时间轴（「过程」页签）──
 // 为什么存在：执行过程过去长在正文里，一轮 5–15 步会把回答挤出屏幕；把它折叠
@@ -138,6 +138,7 @@ export default function TracePanel({ activity, focusTurn = -1, active = true }) 
         {shown.map((turn) => {
           const s = stepsSummary(turn.steps);
           const wf = buildWaterfall(turn.steps);
+          const stg = buildStageWaterfall(turn.stages, { endMs: turn.total_ms });
           const palette = ["var(--brand)", "var(--ai)", "var(--ok)", "var(--warn)"];
           const isFocus = flash === turn.taskId;
           return (
@@ -154,6 +155,22 @@ export default function TracePanel({ activity, focusTurn = -1, active = true }) 
                   {s.seconds > 0 ? ` · ${fmtSeconds(s.seconds)}` : ""}
                 </span>
               </header>
+              {stg.segments.length > 0 && (
+                <div className="tl-stagebar" role="img"
+                  aria-label={`阶段时间线：${stg.segments.map((x) => x.label).join(" → ")}`}>
+                  <div className="tl-stage-track">
+                    {stg.segments.map((s, si) => (
+                      <span
+                        key={`${s.phase}-${si}`}
+                        className={`tl-stg tl-stg-${s.group}`}
+                        style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                        title={`${s.label}${s.text ? ` · ${s.text}` : ""} · ${fmtSeconds(s.duration)}`}
+                      />
+                    ))}
+                  </div>
+                  <span className="tl-wf-meta">{stg.segments.length} 阶段</span>
+                </div>
+              )}
               {wf.bars.length > 0 && (
                 <div className="tl-wf" role="img"
                   aria-label={`执行瀑布：${wf.bars.length} 步${wf.total > 0 ? `，累计 ${fmtSeconds(wf.total)}` : ""}`}>

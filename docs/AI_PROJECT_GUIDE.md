@@ -19,7 +19,7 @@
 
 - **版本单一源**：`config_defaults.py` 的 `VERSION`（当前 `3.29.0`）。
 - **能力规模（`tools/check_docs.py` 实测口径，2026-10）**：**163 个 Agent 工具**（11 组）、
-  **110 个 `/v1` 路由**、**131 个 pytest 文件 / 1317 用例 + 42 个前端 node 套件**、
+  **110 个 `/v1` 路由**、**131 个 pytest 文件 / 1317 用例 + 43 个前端 node 套件**、
   源码约 **8.3 万行**（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万；
   主力为 `api_server.py` 11,600 / `deepseek_client.py` 6,500）。
   > 数字口径是**实测值**：`python tools/check_docs.py` 会打印当前实测并核对文档；

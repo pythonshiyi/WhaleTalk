@@ -391,10 +391,12 @@ def test_job_emits_stage_progress_for_streaming(monkeypatch, tmp_path):
     job = api_server._ChatJob("st-stage", "sid-stage", "gw-stage")
     body = {"messages": [{"role": "user", "content": "hi"}], "mode": "dialog"}
     api_server._Handler._run_chat_job_thread(h, job, body, [{"role": "user", "content": "hi"}])
-    stages = [d.get("phase") for _s, e, d in job.events if e == "stage"]
+    stage_rows = [d for _s, e, d in job.events if e == "stage"]
+    stages = [d.get("phase") for d in stage_rows]
     for phase in ("connecting", "awaiting", "thinking", "writing"):
         assert phase in stages, f"缺少 stage.{phase}: {stages}"
     assert stages.index("connecting") < stages.index("awaiting") < stages.index("thinking") < stages.index("writing")
+    assert all(isinstance(d.get("elapsed_ms"), int) and d["elapsed_ms"] >= 0 for d in stage_rows), stage_rows
 
 
 def test_chat_exposes_new_messages_out():

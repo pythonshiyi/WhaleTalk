@@ -4,6 +4,14 @@
 
 ## 未发版（2026-12-17）—— 🔑 首启 Key 向导 + 🧯 错误分级与一键处置
 
+### 🔭 全链路阶段可观测性（v3.34）：阶段时间线瀑布 + 作业耗时戳
+
+- **后端**：`/v1/chat/stream` 的 `stage` 事件追加 `elapsed_ms`（距作业创建毫秒），不改变既有字段；作业阶段从连接 → 规划 → 思考 → 工具 → 输出均有精确时间点。
+- **前端**：`ChatPage` 的 `onStage` 维护 `stageLog`（最多 96 条，随流式消息驻留内存）；`computeLiveActivity` 把阶段日志附加到活动轮次。
+- **执行瀑布升级**：`traceModel.buildStageWaterfall(stages, { endMs })` 把阶段到达时刻折叠成「阶段时间线」分段（连续同阶段合并、缺失时间等宽降级、末段最小尾部），`TracePanel` 在每轮顶部渲染 `.tl-stagebar`（按 connect/plan/wait/think/write/tool/warn 分色 + 悬浮说明 + 无障碍标签），下方保留工具耗时瀑布。
+- 回归：新增 `webui/tests/stageTrace.test.mjs`；`tests/test_chat_jobs.py` 增加 `elapsed_ms` 断言；前端 43/43 套件、typecheck、build、E2E 冒烟全部通过。
+
+
 ### 🧭 体验闭环二期：命令面板 3.0 / 执行瀑布 / 可访问性与控件精修（v3.33）
 
 - **命令面板 3.0**：新增 `commandSearch.js`（直接子串 / 子序列模糊评分 / 命中片段拆分）；条目支持拼音别名（`py` 字段）；空查询展示「最近使用」（localStorage 记忆）、「快捷动作」（新建对话、切换主题、配置 API Key、调整预算、任务记录、指令库、资产）、页面与设置直达；命中片段 `<mark>` 高亮；完整键盘导航（↑↓/Home/End/Enter/Esc、IME 合成保护、活动项滚动可见）、`useFocusTrap` + combobox/listbox/option ARIA；`App.navigate` 支持 `newChat`（ChatPage `__new__` 复位新会话）与主题切换动作。

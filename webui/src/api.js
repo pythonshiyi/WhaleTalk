@@ -49,6 +49,7 @@ const REQUEST_TIMEOUT = 15000;
  * @property {number} [chars] planning 阶段已起草字数
  * @property {number} [steps] planned 阶段计划总步数
  * @property {string} [tool] tool 阶段工具名
+ * @property {number} [elapsed_ms] stage 事件触发时距作业创建的毫秒数（阶段时间线用）
  * @property {{removed_turns:number, removed_msgs?:number, mode:string, archived_path?:string}} [compressed] 上下文压缩信息
  * @property {string} [id] 审批/询问请求 id（回传 /v1/respond）
  * @property {string} [kind] 审批类别（ask/approval）

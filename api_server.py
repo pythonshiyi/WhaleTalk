@@ -10250,7 +10250,10 @@ class _Handler(BaseHTTPRequestHandler):
         的根基。
         """
         def send(event, data):
-            job.emit(event, data)
+            payload = data
+            if event == "stage" and isinstance(data, dict):
+                payload = {**data, "elapsed_ms": int(max(0.0, time.time() - float(job.created or time.time())) * 1000)}
+            job.emit(event, payload)
             return True
 
         persist_base = [dict(m) for m in messages if isinstance(m, dict)]

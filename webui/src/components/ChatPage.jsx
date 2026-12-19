@@ -480,16 +480,24 @@ function useBackendChat({
               if (!alive || stopRef.current) return;
               const phase = String((ev && ev.phase) || "").trim();
               if (!phase) return;
+              const elapsedMs = Math.max(0, Number(ev && ev.elapsed_ms) || 0);
               const stage = {
                 phase,
                 text: String((ev && ev.text) || ""),
                 detail: String((ev && ev.detail) || ""),
+                elapsed_ms: elapsedMs,
                 ...(ev && ev.chars ? { chars: Number(ev.chars) || 0 } : {}),
                 ...(ev && ev.steps ? { steps: Number(ev.steps) || 0 } : {}),
                 ...(ev && ev.tool ? { tool: String(ev.tool) } : {}),
               };
-              if (isContinue) updateMsgs((m) => m.map((x, i) => (i === continueIdx ? { ...x, stage } : x)));
-              else patchLast((x) => ({ ...x, stage }));
+              // 阶段时间线：保留每个阶段的到达时刻（后端 elapsed_ms），供 TracePanel 画阶段瀑布
+              const appendStage = (x) => {
+                const log = Array.isArray(x.stageLog) ? x.stageLog.slice(-95) : [];
+                log.push({ phase: stage.phase, elapsed_ms: elapsedMs, text: stage.text, detail: stage.detail });
+                return { ...x, stage, stageLog: log };
+              };
+              if (isContinue) updateMsgs((m) => m.map((x, i) => (i === continueIdx ? appendStage(x) : x)));
+              else patchLast(appendStage);
               const label = stage.text || "";
               const extra = stage.detail ? (label ? ` · ${stage.detail}` : stage.detail) : "";
               setGenState({ on: true, text: `${label}${extra}`.trim() || "AI 正在工作…" });
@@ -866,6 +874,7 @@ function computeLiveActivity(msgs) {
       taskId: i,
       time: m.time || "",
       steps,
+      stages: Array.isArray(m.stageLog) ? m.stageLog : [],
       streaming: !!m.streaming,
       failed,
       label: m.streaming ? "AI 正在执行" : failed ? "含失败步骤" : "已完成",

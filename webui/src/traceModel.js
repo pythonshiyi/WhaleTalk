@@ -88,3 +88,87 @@ export function buildWaterfall(steps) {
   });
   return { total: actual.reduce((a, b) => a + b, 0), bars };
 }
+
+
+const STAGE_LABELS = {
+  connecting: "连接模型",
+  preparing: "理解任务",
+  planning: "搭建计划",
+  planned: "计划完成",
+  awaiting: "等待模型",
+  thinking: "深度思考",
+  writing: "输出回答",
+  tool: "执行工具",
+  retrying: "自动重试",
+  compacting: "压缩上下文",
+};
+const STAGE_GROUPS = {
+  connecting: "connect",
+  preparing: "plan",
+  planning: "plan",
+  planned: "plan",
+  compacting: "plan",
+  awaiting: "wait",
+  thinking: "think",
+  writing: "write",
+  tool: "tool",
+  retrying: "warn",
+};
+
+export function stageLabel(phase) {
+  return STAGE_LABELS[phase] || String(phase || "阶段");
+}
+
+/**
+ * 阶段时间线瀑布：stageLog 里记录各阶段「到达时刻」(elapsed_ms)。
+ * 每个阶段的持续时间为「到下一阶段开始」；最后阶段给最小尾部。
+ * 连续相同阶段合并；全部缺时间时退化为等宽分段。
+ */
+export function buildStageWaterfall(stages, opts = {}) {
+  const list = (Array.isArray(stages) ? stages : []).filter((s) => s && s.phase);
+  if (!list.length) return { total: 0, segments: [] };
+  const merged = [];
+  for (const s of list) {
+    const phase = String(s.phase);
+    const t = Math.max(0, Number(s.elapsed_ms) || 0);
+    const last = merged[merged.length - 1];
+    if (last && last.phase === phase) {
+      last.lastT = Math.max(last.lastT, t);
+      last.text = s.text || last.text;
+    } else {
+      merged.push({ phase, t, lastT: t, text: s.text || s.detail || "" });
+    }
+  }
+  const sameTime = merged.length > 1 && merged.every((m) => m.t === merged[0].t);
+  const bounds = [];
+  merged.forEach((m, i) => {
+    const start = sameTime ? i * 1000 : m.t;
+    let end;
+    if (i + 1 < merged.length) end = sameTime ? (i + 1) * 1000 : merged[i + 1].t;
+    else {
+      const tail = opts.endMs != null
+        ? Math.max(0, Number(opts.endMs) || 0)
+        : (sameTime ? (i + 1) * 1000 : m.t + Math.max(400, Math.round(m.t * 0.12)));
+      end = Math.max(start + 1, tail);
+    }
+    end = Math.max(start + 1, end);
+    bounds.push({ ...m, start, end });
+  });
+  const total = bounds[bounds.length - 1].end || 1;
+  const segments = bounds.map((b) => {
+    const left = Math.min(99, (b.start / total) * 100);
+    const width = Math.max(2, Math.min(100 - left, ((b.end - b.start) / total) * 100));
+    return {
+      phase: b.phase,
+      group: STAGE_GROUPS[b.phase] || "wait",
+      label: stageLabel(b.phase),
+      text: b.text || "",
+      start: b.start,
+      end: b.end,
+      duration: (b.end - b.start) / 1000,
+      left: Math.round(left * 100) / 100,
+      width: Math.round(width * 100) / 100,
+    };
+  });
+  return { total: Math.round(total) / 1000, segments };
+}

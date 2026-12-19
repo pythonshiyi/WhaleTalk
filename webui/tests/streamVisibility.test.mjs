@@ -57,7 +57,8 @@ describe("AI 工作过程可视化（stage 动画）", () => {
     assert.ok(api.includes('ev.type === "stage"'));
     assert.ok(api.includes("handlers.onStage?.(ev)"));
     assert.ok(chat.includes("onStage: (ev) =>"));
-    assert.ok(chat.includes("{ ...x, stage }"));
+    assert.ok(chat.includes("appendStage"));
+    assert.ok(chat.includes("stageLog"));
     assert.ok(msg.includes("ActivityStage"));
     assert.ok(msg.includes("msg.streaming && msg.stage"));
   });

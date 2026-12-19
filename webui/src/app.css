@@ -6261,3 +6261,24 @@ html, body { background: var(--bg-0); }
   .tl-wf-bar.tl-wf-running, .tl-wf-bar.tl-wf-active, .tl-wf-failed,
   .tc-running .tc-progress-bar i, .tc-queued .tc-progress-bar i { animation: none !important; }
 }
+
+
+/* ── 阶段时间线瀑布（TracePanel · 全链路阶段可观测性） ── */
+.tl-stagebar { display: flex; align-items: center; gap: 8px; margin: 2px 0 6px; }
+.tl-stage-track {
+  position: relative; flex: 1; height: 6px; border-radius: var(--r-full);
+  background: var(--bg-3); overflow: hidden;
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, .2);
+}
+.tl-stg {
+  position: absolute; top: 0; bottom: 0; min-width: 2px; border-radius: 3px;
+  opacity: .9; transition: opacity .15s var(--ease);
+}
+.tl-stg:hover { opacity: 1; }
+.tl-stg-connect { background: linear-gradient(90deg, var(--brand-strong), var(--brand)); }
+.tl-stg-plan { background: linear-gradient(90deg, var(--ai), var(--brand)); }
+.tl-stg-wait { background: var(--text-3); opacity: .55; }
+.tl-stg-think { background: linear-gradient(90deg, var(--ai), var(--brand-strong)); }
+.tl-stg-write { background: linear-gradient(90deg, var(--brand), var(--ok)); }
+.tl-stg-tool { background: linear-gradient(90deg, var(--warn), var(--brand)); }
+.tl-stg-warn { background: var(--danger); }
