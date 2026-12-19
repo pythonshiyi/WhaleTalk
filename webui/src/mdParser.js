@@ -372,3 +372,90 @@ export function parseMarkdown(text, opts = {}) {
   }
   return result;
 }
+
+
+// ── 流式增量解析：稳定前缀块缓存，只重解析尾部未闭合块 ─────────────
+// 边界：空白行且不在代码围栏内，前后邻行非列表/缩进/引用/表格（这些结构可能
+// 跨空行延续，保守拒绝）；含脚注引用或 details 标签时退回全量解析保证语义一致。
+function _findSafeBoundary(text) {
+  if (text.includes("[^") || text.includes("<details") || text.includes("</details")) return 0;
+  const lines = text.split("\n");
+  if (lines.length < 3) return 0;
+  const offsets = [];
+  let pos = 0;
+  for (const l of lines) { offsets.push(pos); pos += l.length + 1; }
+  let fence = null;
+  let safe = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (FENCE_RE.test(ln)) {
+      fence = fence ? null : ln.trim().slice(0, 3);
+      continue;
+    }
+    if (fence) continue;
+    if (ln.trim() !== "") continue;
+    let p = i - 1;
+    while (p >= 0 && lines[p].trim() === "") p--;
+    let q = i + 1;
+    while (q < lines.length && lines[q].trim() === "") q++;
+    if (p < 0 || q >= lines.length) continue;
+    const prev = lines[p];
+    const next = lines[q];
+    const listLike = (v) => /^(\s*)([-*+]|\d+\.)\s+/.test(v) || /^\s{2,}\S/.test(v);
+    const quoteLike = (v) => /^\s*>/.test(v);
+    if (listLike(prev) || listLike(next) || quoteLike(prev) || quoteLike(next)) continue;
+    if (/^\s*\|/.test(prev) || /^\s*\|/.test(next)) continue;
+    safe = offsets[q];
+  }
+  return safe;
+}
+
+export function createStreamingMarkdownParser() {
+  let stableLen = 0;
+  let stableBlocks = [];
+  let lastText = "";
+  let lastResult = null;
+
+  const reset = () => {
+    stableLen = 0;
+    stableBlocks = [];
+    lastText = "";
+    lastResult = null;
+  };
+
+  const parse = (text) => {
+    const next = String(text == null ? "" : text);
+    if (next === lastText && lastResult) return lastResult;
+    const incremental = !!(lastResult && next.startsWith(lastText));
+    if (!incremental) {
+      // 首次 / 文本被替换（非追加）：丢弃旧稳定前缀，但同样按安全边界切分，
+      // 让首帧即建立可复用的前缀块（后续追加只重解析尾部）。
+      stableLen = 0;
+      stableBlocks = [];
+    }
+    const boundary = _findSafeBoundary(next);
+    if (boundary > stableLen) {
+      const seg = next.slice(stableLen, boundary);
+      if (seg) {
+        const segRes = parseMarkdown(seg);
+        stableBlocks = stableBlocks.concat(segRes.blocks);
+      }
+      stableLen = boundary;
+    } else if (boundary && boundary < stableLen) {
+      // 安全边界回退（如尾部首次出现脚注/ details）：退回全量解析
+      reset();
+      const result = parseMarkdown(next);
+      lastText = next;
+      lastResult = result;
+      return result;
+    }
+    const tail = next.slice(stableLen);
+    const tailRes = parseMarkdown(tail);
+    const result = { blocks: stableBlocks.concat(tailRes.blocks) };
+    lastText = next;
+    lastResult = result;
+    return result;
+  };
+
+  return { parse, reset };
+}

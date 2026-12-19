@@ -25,6 +25,7 @@ import extractProducts from "../extractProducts.js";
 import { intentToRequest, readIntent } from "../intent.js";
 
 import { silentWarn } from "../quiet.js";
+import { createChatStore, useChatBusy, useChatMsgs, useChatGenState, useChatGenTps } from "../chatStore.js";
 import { confirmDialog } from "../dialog.js";
 
 // 响应式：窄屏下侧栏/面板以「浮层抽屉」呈现（见 app.css 的 @media 规则）。
@@ -163,7 +164,6 @@ function useBackendChat({
 
   const updateMsgs = (fn) => {
     setMsgs(fn);
-    msgsRef.current = typeof fn === "function" ? fn(msgsRef.current) : fn;
   };
   const stopRef = React.useRef(false);
   // ── SSE 高频增量合并（P2）：reasoning/content 每帧可达几十次回调，
@@ -843,6 +843,461 @@ function useDataSources() {
   return { mode, sessions, hasMore, total, loadMoreSessions, ctx, history, pickSession, refreshSessions, reload: loadAll, setCtx, loadErr, peakInfo };
 }
 
+// ══════════════════════════════════════════════════════════════════════════
+// 流式会话：从 msgs 派生的数据与订阅组件（仅它们随流式增量重渲染）
+// ══════════════════════════════════════════════════════════════════════════
+
+function computeLiveActivity(msgs) {
+  const mapSteps = (last) => (last.tools || []).map((t) => ({
+    tool: t.tool || "?",
+    status: t.status || (last.streaming ? "running" : "done"),
+    duration: t.duration,
+    result: t.result,
+    args: t.args,
+    argsText: t.args ? JSON.stringify(t.args).slice(0, 200) : undefined,
+  }));
+  const turns = [];
+  msgs.forEach((m, i) => {
+    if (!m || m.role !== "assistant") return;
+    if (!((m.tools && m.tools.length > 0) || m.streaming)) return;
+    const steps = mapSteps(m);
+    const failed = steps.filter((s) => s.status === "failed").length;
+    turns.push({
+      taskId: i,
+      time: m.time || "",
+      steps,
+      streaming: !!m.streaming,
+      failed,
+      label: m.streaming ? "AI 正在执行" : failed ? "含失败步骤" : "已完成",
+    });
+  });
+  if (!turns.length) return { steps: [], streaming: false, text: "", taskId: -1, turns: [] };
+  const last = turns[turns.length - 1];
+  return {
+    steps: last.steps,
+    streaming: last.streaming,
+    text: msgs[last.taskId]?.text || "",
+    taskId: last.taskId,
+    label: last.streaming ? "AI 正在执行" : "最近一次工具调用",
+    turns,
+  };
+}
+
+function computeLiveProducts(msgs) {
+  const seen = new Set();
+  const list = [];
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (!m || m.role === "user") continue;
+    const textParts = [m.text || ""];
+    (m.tools || []).forEach((t) => {
+      if (t.result) textParts.push(String(t.result));
+      const a = t.args;
+      if (a && typeof a === "object") {
+        for (const k of PRODUCT_PATH_KEYS) if (a[k]) textParts.push(String(a[k]));
+        if (Array.isArray(a.paths)) textParts.push(a.paths.join("\n"));
+        if (typeof a.code === "string") textParts.push(a.code);
+      }
+    });
+    const paths = extractProducts(textParts.join("\n"), 0);
+    for (const p of paths) {
+      if (seen.has(p)) continue;
+      seen.add(p);
+      list.push({ path: p, name: String(p).split(/[\\/]/).pop(), at: i, from: m.role });
+    }
+  }
+  return list;
+}
+
+function computeSessionStats(msgs) {
+  const usage = { prompt: 0, completion: 0, cache_hit: 0, cache_miss: 0 };
+  let gen_ms = 0;
+  let total_ms = 0;
+  let ttft = null;
+  let turns = 0;
+  for (const m of msgs) {
+    if (!m || m.role !== "assistant") continue;
+    turns += 1;
+    const mt = m.metrics || {};
+    const u = (mt.prompt || mt.completion) ? mt : (m.usage || {});
+    usage.prompt += u.prompt || 0;
+    usage.completion += u.completion || 0;
+    usage.cache_hit += u.cache_hit || 0;
+    usage.cache_miss += u.cache_miss || 0;
+    if (mt.gen_ms || mt.total_ms || mt.ttft_ms != null) {
+      gen_ms += mt.gen_ms || 0;
+      total_ms += mt.total_ms || 0;
+      if (ttft == null && mt.ttft_ms != null) ttft = mt.ttft_ms;
+    }
+  }
+  const tps = gen_ms > 50 ? Math.round((usage.completion / (gen_ms / 1000)) * 10) / 10 : 0;
+  return { usage, gen_ms, total_ms, ttft, tps, turns };
+}
+
+function LiveStatusBar({ store, mode, onSwitchMode }) {
+  const genState = useChatGenState(store);
+  const genTps = useChatGenTps(store);
+  return (
+    <StatusBar mode={mode} onSwitchMode={onSwitchMode}
+      generating={genState.on} generatingText={genState.text} tps={genTps} />
+  );
+}
+
+function LiveContextPanel({ store, ctx, loadErr, onClose }) {
+  const msgs = useChatMsgs(store);
+  const sessionStats = React.useMemo(() => computeSessionStats(msgs), [msgs]);
+  return (
+    <ContextPanel data={{ ...(ctx || {}), session: sessionStats }} loading={!ctx && !loadErr}
+      err={loadErr || ""} onClose={onClose} />
+  );
+}
+
+function LiveAuxPanel({ store, ...props }) {
+  const msgs = useChatMsgs(store);
+  const liveActivity = React.useMemo(() => computeLiveActivity(msgs), [msgs]);
+  const liveProducts = React.useMemo(() => computeLiveProducts(msgs), [msgs]);
+  return <AuxPanel activity={liveActivity} products={liveProducts} {...props} />;
+}
+
+function LiveTimelinePanel({ store, ...props }) {
+  const msgs = useChatMsgs(store);
+  return <TimelinePanel msgs={msgs} {...props} />;
+}
+
+function LiveStarPanel({ store, ...props }) {
+  const msgs = useChatMsgs(store);
+  return <StarPanel msgs={msgs} {...props} />;
+}
+
+// 消息列表 + 滚动/虚拟化窗口：唯一订阅 msgs 的大区域；ChatPage 根组件不再随流式刷新重渲染。
+const ChatMessages = React.forwardRef(function ChatMessages({
+  store, density, fontSize, isTask, activePersona, activeId, multiSel,
+  toggleSelect, toggleMulti, multiDelete, multiExport, multiStar, openMsgMenu,
+  onSend, onStarMsg, onPinMsg, onQuoteMsg, onForkMsg, onEditMsg, onRegenerate,
+  onCompactRetry, onStartNewChat, onGoSettings, onContinue, focusActivity,
+  handlePlanControl, openTrace, composerH,
+}, ref) {
+  const msgs = useChatMsgs(store);
+  const VIRT_WINDOW = 60;       // 贴底时保留的尾部窗口
+  const VIRT_LOAD = 40;         // 每次向上加载的条数
+  const VIRT_MAX_RENDER = 100;  // DOM 中最多渲染的消息条数（有界滑动窗口）
+  const VIRT_EST_H = 90;        // 未渲染条目的估算高度（上下 spacer）
+  const [win, setWin] = React.useState({ start: 0, end: 0 });
+  const winRef = React.useRef(win);
+  winRef.current = win;
+  const atBottomRef = React.useRef(true);
+  const forceBottomRef = React.useRef(false);
+  const anchorRef = React.useRef(null); // 加载更早消息时保持视口锚点 {top,height}
+  const scrollRef = React.useRef(null);
+  const topSentinelRef = React.useRef(null);
+  const pendingScrollRef = React.useRef(null);
+  const [showJump, setShowJump] = React.useState(false);
+
+  const tailWindow = (len) => ({ start: Math.max(0, len - VIRT_WINDOW), end: len });
+  const focusWindow = (idx, len) => {
+    let start = Math.max(0, Math.min(idx, Math.max(0, len - 1)) - Math.floor(VIRT_WINDOW / 2));
+    if (idx < start) start = Math.max(0, idx - 5);
+    const end = Math.min(len, Math.max(idx + 1, start + VIRT_WINDOW));
+    return { start, end };
+  };
+  const applyWindow = (next) => {
+    winRef.current = next;
+    setWin(next);
+  };
+
+  // 长会话滚动优化：原生 passive 监听 + rAF 合并；atBottomRef 立即更新（发送依赖），
+  // setShowJump 仅跨阈值时更新一次；滚回真实底部时窗口复位到尾部（裁剪远端 DOM）。
+  React.useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return undefined;
+    let raf = 0;
+    const onScroll = () => {
+      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 120;
+      atBottomRef.current = atBottom;
+      if (atBottom) {
+        const len = store.getMsgs().length;
+        if (winRef.current.end < len) {
+          anchorRef.current = null;
+          forceBottomRef.current = true;
+          applyWindow(tailWindow(len));
+          setShowJump(false);
+          return;
+        }
+      }
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (!el.isConnected) return;
+        const need = !atBottomRef.current && el.scrollHeight > el.clientHeight + 240;
+        setShowJump((prev) => (prev === need ? prev : need));
+      });
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [store]);
+
+  // 会话切换：渲染窗口重置到末尾（有定位目标时不覆盖窗口）
+  React.useEffect(() => {
+    if (pendingScrollRef.current != null) return;
+    const list = store.getMsgs();
+    const w = tailWindow(list.length);
+    applyWindow(w);
+    atBottomRef.current = true;
+    forceBottomRef.current = true;
+  }, [activeId, store]);
+
+  // 贴底 / 窗口维护用 layout effect：在浏览器绘制前完成滚动与锚点校正
+  React.useLayoutEffect(() => {
+    const len = msgs.length;
+    const sc = scrollRef.current;
+    if (len === 0) {
+      if (win.start !== 0 || win.end !== 0) applyWindow({ start: 0, end: 0 });
+      return;
+    }
+    // 1) 加载更早消息后恢复阅读位置：scrollTop 补偿新增内容高度
+    if (anchorRef.current && sc) {
+      const a = anchorRef.current;
+      anchorRef.current = null;
+      sc.scrollTop = a.top + (sc.scrollHeight - a.height);
+    }
+    let w = win;
+    let changed = false;
+    if (!(w.end > w.start) || w.start >= len || w.end > len) {
+      // 初始窗口 / 会话删除后越界：覆盖末尾
+      w = tailWindow(len);
+      changed = true;
+    } else if (atBottomRef.current || forceBottomRef.current) {
+      // 贴底跟随：窗口锁定尾部（DOM 有界，旧消息交给顶部占位）
+      const tw = tailWindow(len);
+      if (w.start !== tw.start || w.end !== tw.end) { w = tw; changed = true; }
+    }
+    if (changed) applyWindow(w);
+    if (sc && (atBottomRef.current || forceBottomRef.current)) {
+      sc.scrollTop = sc.scrollHeight;
+      forceBottomRef.current = false;
+    } else if (len > w.end) {
+      setShowJump((prev) => (prev ? prev : true));
+    }
+  }, [msgs, win]);
+
+  // 顶部哨兵：滚动到窗口顶部时增量加载更早消息（保持 DOM 上界，裁剪远端）
+  React.useEffect(() => {
+    const sentinel = topSentinelRef.current;
+    if (!sentinel || win.start === 0) return undefined;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (!(entries[0] && entries[0].isIntersecting)) return;
+        const el = scrollRef.current;
+        if (el) anchorRef.current = { top: el.scrollTop, height: el.scrollHeight };
+        setWin((w) => {
+          const newStart = Math.max(0, w.start - VIRT_LOAD);
+          if (newStart === w.start) return w;
+          const newEnd = Math.max(newStart, Math.min(w.end, newStart + VIRT_MAX_RENDER));
+          const nw = { start: newStart, end: newEnd };
+          winRef.current = nw;
+          return nw;
+        });
+      },
+      { root: scrollRef.current, rootMargin: "160px 0px" }
+    );
+    obs.observe(sentinel);
+    return () => obs.disconnect();
+  }, [win.start, win.end, msgs.length]);
+
+  // 定位等待：窗口包含目标后把消息滚到视口中间
+  React.useEffect(() => {
+    if (pendingScrollRef.current == null) return undefined;
+    const idx = pendingScrollRef.current;
+    const t = setTimeout(() => {
+      const el = document.querySelector(`[data-msg-idx="${idx}"]`);
+      if (el) {
+        pendingScrollRef.current = null;
+        el.scrollIntoView({ behavior: mq("(prefers-reduced-motion: reduce)") ? "auto" : "smooth", block: "center" });
+      }
+    }, 60);
+    return () => clearTimeout(t);
+  }, [win.start, win.end, msgs]);
+
+  React.useImperativeHandle(ref, () => ({
+    gotoMessage(idx) {
+      if (!scrollRef.current) return;
+      const list = store.getMsgs();
+      if (!(idx >= 0) || idx >= list.length) return;
+      const w = winRef.current;
+      if (idx < w.start || idx >= w.end) {
+        pendingScrollRef.current = idx;
+        atBottomRef.current = false;
+        forceBottomRef.current = false;
+        applyWindow(focusWindow(idx, list.length));
+        return;
+      }
+      const el = document.querySelector(`[data-msg-idx="${idx}"]`);
+      if (el) el.scrollIntoView({ behavior: mq("(prefers-reduced-motion: reduce)") ? "auto" : "smooth", block: "center" });
+    },
+    setPendingScroll(idx) {
+      const list = store.getMsgs();
+      if (!(idx >= 0) || idx >= list.length) return;
+      pendingScrollRef.current = idx;
+      atBottomRef.current = false;
+      forceBottomRef.current = false;
+      applyWindow(focusWindow(idx, list.length));
+    },
+    stickBottom() {
+      atBottomRef.current = true;
+      forceBottomRef.current = true;
+      anchorRef.current = null;
+      const list = store.getMsgs();
+      applyWindow(tailWindow(list.length));
+      setShowJump(false);
+      const sc = scrollRef.current;
+      if (sc) sc.scrollTop = sc.scrollHeight;
+    },
+  }), [store]);
+
+  return (
+    <>
+      <div
+        className="chat-scroll"
+        ref={scrollRef}
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions text"
+        data-density={density}
+        style={{ fontSize: `${fontSize}px` }}
+      >
+        {multiSel && multiSel.size > 0 && (
+          <div className="multi-bar">
+            <span>已选 {multiSel.size} 条</span>
+            <button className="msg-op" onClick={multiDelete}><Icon name="trash" size={13} /> 删除选中</button>
+            <button className="msg-op" onClick={multiExport}><Icon name="download" size={13} /> 导出选中</button>
+            <button className="msg-op" onClick={multiStar}><Icon name="star" size={13} /> 收藏选中</button>
+            <button className="msg-op" onClick={toggleMulti}><Icon name="x" size={13} /> 退出多选</button>
+          </div>
+        )}
+        <div className="chat-spacer" aria-hidden="true" />
+        {msgs.length === 0 && (
+          <div className="chat-empty">
+            <div className="empty-whale" aria-hidden="true">
+              <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12c1.5-4 4-6 7-6 3.5 0 5.5 2 9 2 1.6 0 2.8-.6 4-1.5-1 3-3 4.5-5 4.8.6 1.4.9 2.9.9 4.5 0 .8-.1 1.6-.3 2.3-1-.4-1.8-1-2.2-1.8-.9 1-2.4 1.7-4.2 1.7s-3.3-.7-4.2-1.7c-.4.8-1.2 1.4-2.2 1.8A11 11 0 015 15c0-1.6.3-3.1.9-4.5C4.7 10.2 3.3 8.7 3 12z" />
+              </svg>
+            </div>
+            <div className="empty-kicker">
+              <span className="empty-kicker-dot" aria-hidden="true" />
+              {isTask ? "WhaleTalk 工作台 · 本地 AI 智能体" : activePersona ? "角色对话 · 沉浸式陪伴" : "WhaleTalk · 轻量对话"}
+            </div>
+            <h1>{isTask ? "今天想做点什么？" : activePersona ? `和${activePersona.name}聊聊` : "随便聊聊"}</h1>
+            <p>
+              {isTask
+                ? "看得见屏幕、听得见语音、动得了鼠标键盘与浏览器 · 全量能力随叫随到"
+                : activePersona
+                ? (activePersona.tagline || "角色对话 · 不调用工具 · 可随时在头部切换角色")
+                : "纯问答 · 不调用工具 · 适合聊天、翻译、写作、答疑"}
+            </p>
+            {!isTask && activePersona?.greeting ? (
+              <div className="persona-empty-greeting">“{activePersona.greeting}”</div>
+            ) : null}
+            <div className="empty-suggest">
+              {(isTask
+                ? ["帮我调研一个主题并输出报告", "把这个文件夹整理成Markdown索引", "分析这张图片的内容", "帮我定时巡检一个网站"]
+                : activePersona
+                ? ["介绍一下你自己", "今天有点累", "陪我聊会儿天", "你记得我什么？"]
+                : ["用一句话介绍你自己", "翻译：Knowledge is power", "帮我写一首关于海的短诗", "帮我解释一个概念，比如 HTTP"]
+              ).map((s, i) => {
+                const icon = isTask
+                  ? ["search", "folder", "image", "clock"][i]
+                  : activePersona
+                  ? ["user", "message", "book", "help"][i]
+                  : ["sparkles", "book", "pencil", "help"][i];
+                return (
+                  <button key={s} className="suggest-chip" style={{ "--i": i }} onClick={() => onSend(s)}>
+                    <span className="sc-icon" aria-hidden="true"><Icon name={icon || "sparkles"} size={13} /></span>
+                    {s}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {win.start > 0 && (
+          <>
+            <div ref={topSentinelRef} style={{ height: 1 }} />
+            <div className="vir-spacer" style={{ height: win.start * VIRT_EST_H }} />
+          </>
+        )}
+        {msgs.slice(win.start, win.end).map((m, i) => {
+          const gi = win.start + i;
+          return (
+            <div
+              key={gi}
+              data-msg-idx={gi}
+              className={`msg-wrap ${multiSel && multiSel.has(gi) ? "msg-wrap-selected" : ""}`}
+              role={multiSel ? "checkbox" : undefined}
+              aria-checked={multiSel ? multiSel.has(gi) : undefined}
+              tabIndex={multiSel ? 0 : undefined}
+              onClick={multiSel ? (e) => {
+                if (e.target && e.target.closest && e.target.closest("button, a, input, textarea, select, .msg-ops")) return;
+                toggleSelect(gi);
+              } : undefined}
+              onContextMenu={multiSel ? undefined : (e) => {
+                if (e.target && e.target.closest && e.target.closest("input, textarea, select, a, button")) return;
+                openMsgMenu(e, gi);
+              }}
+              onKeyDown={multiSel ? (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); toggleSelect(gi); } } : undefined}
+            >
+              <Message
+                msg={m}
+                enter={gi >= msgs.length - 2}
+                onOpenTrace={() => openTrace(gi)}
+                onResend={onSend}
+                onStar={() => onStarMsg(gi)}
+                onPin={() => onPinMsg(gi)}
+                onQuote={() => onQuoteMsg(gi)}
+                onFork={() => onForkMsg(gi)}
+                onEdit={() => onEditMsg(gi)}
+                onRegenerate={m.role === "assistant" ? onRegenerate : undefined}
+                onCompactRetry={onCompactRetry}
+                onNewChat={onStartNewChat}
+                onGoSettings={onGoSettings}
+                onContinue={m.role === "assistant" && !m.streaming ? () => onContinue(gi) : undefined}
+                onFocusActivity={focusActivity}
+                onPlanControl={handlePlanControl}
+              />
+            </div>
+          );
+        })}
+        {win.end < msgs.length && (
+          <div className="vir-spacer vir-spacer-bottom" aria-hidden="true"
+            style={{ height: (msgs.length - win.end) * VIRT_EST_H }} />
+        )}
+      </div>
+
+      {showJump && msgs.length > 0 && (
+        <button
+          className="jump-bottom"
+          title="回到最新"
+          style={composerH ? { bottom: composerH + 14 } : undefined}
+          onClick={() => {
+            const len = store.getMsgs().length;
+            atBottomRef.current = true;
+            forceBottomRef.current = true;
+            anchorRef.current = null;
+            applyWindow(tailWindow(len));
+            setShowJump(false);
+          }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 5v14M6 13l6 6 6-6" />
+          </svg>
+        </button>
+      )}
+    </>
+  );
+});
+
 export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onApplyDone, openSessionId, onOpenSessionDone, openPersonaId, onOpenPersonaDone, quietMode, onToggleQuiet, active = true }) {
   const { mode, switchMode } = React.useContext(ModeContext);
   // 组件内统一用 chatMode 指代当前工作模式（"task" | "dialog"），与 useBackendChat
@@ -852,9 +1307,17 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   const { flash } = React.useContext(FlashContext);
   const { toast } = React.useContext(ToastContext);
 
-  const [genState, setGenState] = React.useState({ on: false, text: "" });
-  // 生成中的实时输出速率（tok/s，来自后端 metrics 事件），结束/停止时清零
-  const [genTps, setGenTps] = React.useState(0);
+  // 流式会话外部 store：msgs / busy / genState / genTps 高频状态不放在根组件，
+  // 只有订阅它们的子树（ChatMessages / LiveStatusBar / LiveAuxPanel 等）重渲染。
+  const chatStoreRef = React.useRef(null);
+  if (chatStoreRef.current === null) chatStoreRef.current = createChatStore();
+  const chatStore = chatStoreRef.current;
+  const setGenState = chatStore.setGenState;
+  const setGenTps = chatStore.setGenTps;
+  const setMsgs = chatStore.setMsgs;
+  const setBusy = chatStore.setBusy;
+  const busy = useChatBusy(chatStore);
+  const chatViewRef = React.useRef(null);
   const [activeId, setActiveId] = React.useState(null);
   // 角色卡：清单用于头部选择器；personaId 为当前会话绑定（空 = 普通对话）。
   const [personas, setPersonas] = React.useState([]);
@@ -873,12 +1336,9 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   // 同一会话内跨轮稳定。与业务 session_id 解耦，后端只用于请求头，不用于落盘。
   const gwSessionRef = React.useRef(null);
   if (gwSessionRef.current == null) gwSessionRef.current = newGwSessionId();
-  // 实时镜像 msgs：hook 内函数式更新 + 组件体 onFinished 共用，保证续写/保存拿到最新消息
-  const msgsRef = React.useRef([]);
-  const [msgs, setMsgs] = React.useState([]);
-  // 兜底同步：任何直接 setMsgs（onSend/onPickSession/onFork/…）都要让镜像跟上，
-  // 否则流式/保存会对着旧会话的镜像操作（历史串会话、落盘错乱）。
-  React.useEffect(() => { msgsRef.current = msgs; }, [msgs]);
+  // 实时镜像 msgs 与外部 store 同源（getter 直接读最新快照，无需 effect 同步）
+  const msgsRef = chatStore.msgsRef;
+  const getMsgs = () => chatStore.getMsgs();
   // 每次回到会话页刷新角色清单（角色页新增/删除后立即可见）；持久化上次选择。
   React.useEffect(() => {
     if (!active) return undefined;
@@ -896,7 +1356,6 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   React.useEffect(() => {
     try { localStorage.setItem("whaletalk.persona", personaId || ""); } catch (e) { silentWarn(e, "ChatPage"); }
   }, [personaId]);
-  const [busy, setBusy] = React.useState(false);
   const [bgJob, setBgJob] = React.useState(null);
   // 时间预算提醒：到点只在界面上说一句，**不中断**执行。
   // 没有后端时钟就没有真正的中止能力——与其假装能拦，不如老实提醒。
@@ -966,7 +1425,6 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   const [batchFiles, setBatchFiles] = React.useState("");
   const [batchTpl, setBatchTpl] = React.useState("请处理以下文件：{file}");
   // 长会话「回到最新」浮钮：向上翻阅后出现，避免手动拖到底
-  const [showJump, setShowJump] = React.useState(false);
   // 拖拽文件到对话区时的高亮遮罩状态（全局 dragenter/leave 计数维护）
   const [dropActive, setDropActive] = React.useState(false);
   // 体验：浮层互斥——任一模态打开时自动收起其他浮层，避免遮罩叠加导致点击无响应。
@@ -1080,107 +1538,6 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
     };
   }, [auxPop, auxOpen]);
 
-  // ── 活动镜像：把"最近一次工具链"喂给侧栏「🔧 活动」标签 ──
-  // 取最新的 assistant 消息（含工具或正在流式）作为实时活动；工具执行从聊天流"搬"到侧栏，
-  // 聊天正文只保留精简摘要。streaming=true 时侧栏自动切到活动标签并显示进行中。
-  const liveActivity = React.useMemo(() => {
-    // 单条 assistant 消息 → 步骤数组（含 args 原对象，供活动面板结构化渲染）
-    const mapSteps = (last) => (last.tools || []).map((t) => ({
-      tool: t.tool || "?",
-      status: t.status || (last.streaming ? "running" : "done"),
-      duration: t.duration,
-      result: t.result,
-      args: t.args,
-      argsText: t.args ? JSON.stringify(t.args).slice(0, 200) : undefined,
-    }));
-    // 全量会话时间线：不再只保留「最近一次」，每一轮含工具调用的 assistant 消息都留档
-    const turns = [];
-    msgs.forEach((m, i) => {
-      if (!m || m.role !== "assistant") return;
-      if (!((m.tools && m.tools.length > 0) || m.streaming)) return;
-      const steps = mapSteps(m);
-      const failed = steps.filter((s) => s.status === "failed").length;
-      turns.push({
-        // 稳定任务标识：同一条 assistant 消息内不变，新消息即新任务 → 供活动面板重置展开态
-        taskId: i,
-        time: m.time || "",
-        steps,
-        streaming: !!m.streaming,
-        failed,
-        label: m.streaming ? "AI 正在执行" : failed ? "含失败步骤" : "已完成",
-      });
-    });
-    if (!turns.length) return { steps: [], streaming: false, text: "", taskId: -1, turns: [] };
-    const last = turns[turns.length - 1];
-    return {
-      steps: last.steps,
-      streaming: last.streaming,
-      text: msgs[last.taskId]?.text || "",
-      taskId: last.taskId,
-      label: last.streaming ? "AI 正在执行" : "最近一次工具调用",
-      turns,
-    };
-  }, [msgs]);
-
-  // ── 会话内「产物书架」：累计本会话所有 assistant 产出，去重、新→旧排好 ──
-  // 不像"最近一次"那样每次新消息被冲掉——像书架上按顺序摆好的书，反复可看。
-  const liveProducts = React.useMemo(() => {
-    const seen = new Set();
-    const list = [];
-    // 从后往前扫，让"最近产出"排最前
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      const m = msgs[i];
-      if (!m || m.role === "user") continue;
-      const textParts = [m.text || ""];
-      (m.tools || []).forEach((t) => {
-        if (t.result) textParts.push(String(t.result));
-        // 工具「参数」里的目标路径同样是产物来源（write_file.path / html_to_pdf.output /
-        // image_process.output / run_python 代码里写出的路径…）——只取路径类键，不整坨 JSON，
-        // 避免把文件内容里引用的路径误当产物。
-        const a = t.args;
-        if (a && typeof a === "object") {
-          for (const k of PRODUCT_PATH_KEYS) if (a[k]) textParts.push(String(a[k]));
-          if (Array.isArray(a.paths)) textParts.push(a.paths.join("\n"));
-          if (typeof a.code === "string") textParts.push(a.code);
-        }
-      });
-      const paths = extractProducts(textParts.join("\n"), 0);
-      for (const p of paths) {
-        if (seen.has(p)) continue;
-        seen.add(p);
-        list.push({ path: p, name: String(p).split(/[\\/]/).pop(), at: i, from: m.role });
-      }
-    }
-    return list;
-  }, [msgs]);
-
-  // ── 本会话统计：从消息的 usage/metrics 汇总（输入/输出/缓存 + 平均输出速率/TTFT）──
-  const sessionStats = React.useMemo(() => {
-    const usage = { prompt: 0, completion: 0, cache_hit: 0, cache_miss: 0 };
-    let gen_ms = 0;
-    let total_ms = 0;
-    let ttft = null;
-    let turns = 0;
-    for (const m of msgs) {
-      if (!m || m.role !== "assistant") continue;
-      turns += 1;
-      const mt = m.metrics || {};
-      // 统一口径：优先累计 metrics（多轮正确），无则退回单轮 usage
-      const u = (mt.prompt || mt.completion) ? mt : (m.usage || {});
-      usage.prompt += u.prompt || 0;
-      usage.completion += u.completion || 0;
-      usage.cache_hit += u.cache_hit || 0;
-      usage.cache_miss += u.cache_miss || 0;
-      if (mt.gen_ms || mt.total_ms || mt.ttft_ms != null) {
-        gen_ms += mt.gen_ms || 0;
-        total_ms += mt.total_ms || 0;
-        if (ttft == null && mt.ttft_ms != null) ttft = mt.ttft_ms;
-      }
-    }
-    const tps = gen_ms > 50 ? Math.round((usage.completion / (gen_ms / 1000)) * 10) / 10 : 0;
-    return { usage, gen_ms, total_ms, ttft, tps, turns };
-  }, [msgs]);
-
   const doBatch = () => {
     const files = batchFiles.split("\n").map((s) => s.trim()).filter(Boolean);
     if (!files.length) return;
@@ -1212,9 +1569,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   const pendingRef = React.useRef({ text: "", images: [], files: [] });
   const historyRef = React.useRef([]);
   const stopSignalRef = React.useRef(null);
-  const scrollRef = React.useRef(null);
   // ── 对话模式联网搜索开关（localStorage 持久化）──
-  // 隐私模式/禁用存储下 getItem 抛 SecurityError，套 try/catch 防首次渲染崩溃
   const [webSearch, setWebSearch] = React.useState(() => {
     try { return localStorage.getItem("whaletalk.webSearch") === "1"; }
     catch { return false; }
@@ -1227,43 +1582,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
       return nv;
     });
   }, []);
-  // ── 长会话窗口化渲染（P2）：默认只渲染最近 VIRT_WINDOW 条消息，
-  // 顶部哨兵可见时增量加载更早的（替代全量渲染，长会话不卡）。──
-  const VIRT_WINDOW = 60;
-  const VIRT_LOAD = 40;
-  const VIRT_EST_H = 90; // 未渲染条目的估算高度（px），用于顶部占位
-  // 活动消息窗口上界（回合数）：状态里实际保留多少回合；更早的整回合丢弃
-  // （已完整落盘，重开会话可查看）。防止 msgs 数组随会话长度无限增长。
   const MAX_LIVE_TURNS = 40;
-  const [renderStart, setRenderStart] = React.useState(0);
-  const renderStartRef = React.useRef(0);
-  renderStartRef.current = renderStart;
-  const atBottomRef = React.useRef(true);
-  // 长会话滚动优化：原生 passive 监听 + rAF 合并，不经过 React 合成事件层；
-  // atBottomRef 立即更新（发送依赖它），setShowJump 仅跨阈值时更新一次。
-  React.useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return undefined;
-    let raf = 0;
-    const onScroll = () => {
-      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 120;
-      atBottomRef.current = atBottom;
-      if (raf) return;
-      raf = requestAnimationFrame(() => {
-        raf = 0;
-        if (!el.isConnected) return;
-        const need = !atBottomRef.current && el.scrollHeight > el.clientHeight + 240;
-        setShowJump((prev) => (prev === need ? prev : need));
-      });
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      el.removeEventListener("scroll", onScroll);
-      if (raf) cancelAnimationFrame(raf);
-    };
-  }, []);
-  const topSentinelRef = React.useRef(null);
-  const pendingScrollRef = React.useRef(null);
   const composerRef = React.useRef(null);
   // 最近一次网关自动重试进度（retry 事件）与「压缩上下文并重试」标记
   const retryInfoRef = React.useRef(null);
@@ -1441,7 +1760,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
         // 续写不产生新 user 消息、msg 为空，直接以镜像消息链为准
         try {
           const updated = toSaveMessages(
-            msgsRef.current.length ? msgsRef.current : msgs
+            msgsRef.current.length ? msgsRef.current : getMsgs()
           );
           await api.saveSession({
             id: activeId || undefined,
@@ -1543,12 +1862,12 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
         localStorage.setItem("whaletalk.peak.notified", today);
       }
     } catch (e) { silentWarn(e, "ChatPage"); }
-    let base = msgs;
+    let base = msgsRef.current || [];
     let editedAtt = null;
     if (resendIdxRef.current != null) {
       // 编辑重发：删除该消息及之后；保留原消息附件（编辑文字不该丢掉原图/原文件）
       editedAtt = editAttRef.current;
-      base = msgs.slice(0, resendIdxRef.current);
+      base = msgsRef.current.slice(0, resendIdxRef.current);
       resendIdxRef.current = null;
       editAttRef.current = null;
     }
@@ -1589,7 +1908,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
     pendingRef.current = { text, images, files };
     historyRef.current = buildHistory(base.filter((m) => !m.streaming), chatMode);
     // 发送即回到底部跟随：即便此前翻看历史，也不应错过新回复的流式输出
-    atBottomRef.current = true;
+    chatViewRef.current?.stickBottom?.();
     // 新一轮生成：分配新的 stream_id（后端据此新建独立作业）
     streamIdRef.current = newStreamId();
     // 连续对话：保留已有消息（useBackendChat 在 base 上追加本轮 user+assistant），
@@ -1615,7 +1934,8 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   onInjectFileRef.current = onInjectFile;
 
     const onContinue = (idx) => {
-    if (busy || !msgs[idx] || msgs[idx].role !== "assistant") return;
+    const cur = getMsgs();
+    if (busy || !cur[idx] || cur[idx].role !== "assistant") return;
     // 不再预构建历史：续写效果会从 msgsRef 原始消息重建到 idx（避免二次构建把内容清空）
     continueRef.current = { active: true, idx };
     streamIdRef.current = newStreamId();
@@ -1940,10 +2260,11 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
 
   // 消息右键菜单（与 hover 操作条等价，触屏/键盘更可达）
   const openMsgMenu = (e, gi) => {
-    const m = msgs[gi];
+    const cur = getMsgs();
+    const m = cur[gi];
     if (!m || m.streaming) return;
     const isUser = m.role === "user";
-    const isLast = gi === msgs.length - 1;
+    const isLast = gi === cur.length - 1;
     msgMenu.open(e, [
       { label: "复制", icon: "copy", onClick: () => { try { navigator.clipboard?.writeText(unwrapLongText(m.text || "")); } catch (err) { silentWarn(err, "ChatPage"); } } },
       isUser
@@ -1964,7 +2285,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   const markMsg = (idx, patch) => setMsgs((m) => m.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
 
   const onStarMsg = (idx) => {
-    const m = msgs[idx];
+    const m = getMsgs()[idx];
     if (!m) return;
     const key = `${m.role}\u0000${m.text || ""}`;
     const starred = !starsRef.current.has(key);
@@ -1974,7 +2295,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   };
 
   const onPinMsg = (idx) => {
-    const m = msgs[idx];
+    const m = getMsgs()[idx];
     if (!m) return;
     const key = `${m.role}\u0000${m.text || ""}`;
     const pinned = !pinsRef.current.has(key);
@@ -1984,7 +2305,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   };
 
   const onQuoteMsg = (idx) => {
-    const m = msgs[idx];
+    const m = getMsgs()[idx];
     if (!m) return;
     const lines = (m.text || "").split("\n").slice(0, 8);
     const quote = lines.map((l) => `> ${l}`).join("\n");
@@ -1996,14 +2317,15 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
     starsRef.current = new Set();
     pinsRef.current = new Set();
     continueRef.current = { active: false, idx: -1 };
-    historyRef.current = buildHistory(msgs.slice(0, idx + 1), chatMode);
+    const cur = getMsgs();
+    historyRef.current = buildHistory(cur.slice(0, idx + 1), chatMode);
     setActiveId(null);
-    setMsgs(msgs.slice(0, idx + 1));
+    setMsgs(cur.slice(0, idx + 1));
     setBackendNote("分支会话：已从此处创建新会话");
   };
 
   const onEditMsg = (idx) => {
-    const m = msgs[idx];
+    const m = getMsgs()[idx];
     if (!m) return;
     // 只允许编辑「用户」消息并重发；编辑助手消息会被当成新的 user 回合，语义错乱
     if (m.role !== "user") return;
@@ -2053,7 +2375,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   };
 
   const restoreVariant = (v) => {
-    if (!msgs.length) return;
+    if (!getMsgs().length) return;
     setMsgs((m) => m.map((x, i) => (i === m.length - 1 ? { ...x, text: v.text, think: v.think, streaming: false } : x)));
     setVariantPanel(false);
     toast("已恢复该版本");
@@ -2061,26 +2383,27 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
 
   const onRegenerate = () => {
     if (busy) return;
+    const cur = getMsgs();
     let lastUser = -1;
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      if (msgs[i].role === "user") {
+    for (let i = cur.length - 1; i >= 0; i--) {
+      if (cur[i].role === "user") {
         lastUser = i;
         break;
       }
     }
     if (lastUser < 0) return;
     // 保存旧版到变体
-    const lastAssistant = msgs[msgs.length - 1];
+    const lastAssistant = cur[cur.length - 1];
     if (lastAssistant && lastAssistant.role === "assistant") saveVariant(lastAssistant);
-    const text = msgs[lastUser].text;
-    const base = msgs.slice(0, lastUser);
+    const text = cur[lastUser].text;
+    const base = cur.slice(0, lastUser);
     starsRef.current = new Set();
     pinsRef.current = new Set();
     continueRef.current = { active: false, idx: -1 };
     historyRef.current = buildHistory(base, chatMode);
     setActiveId(null);
     setMsgs(base);
-    pendingRef.current = { text, images: msgs[lastUser].images || [], files: msgs[lastUser].files || [] };
+    pendingRef.current = { text, images: cur[lastUser].images || [], files: cur[lastUser].files || [] };
     setBusy(true);
     setBackendNote("");
   };
@@ -2095,7 +2418,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   // 「新开会话」：把刚才的问题带入新会话输入框，避免重打；清空旧上下文避免再次超窗
   const onStartNewChat = () => {
     if (busy) return;
-    const cur = msgsRef.current || msgs || [];
+    const cur = msgsRef.current || [];
     let lastUser = null;
     for (let i = cur.length - 1; i >= 0; i--) {
       if (cur[i] && cur[i].role === "user") { lastUser = cur[i]; break; }
@@ -2120,7 +2443,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   // 费用确认后重发最后一条 user（不新增用户消息、不重置会话 id；空 assistant 占位已由 finish 移除）。
   const resendLastUser = () => {
     if (busy) return;
-    const cur = msgsRef.current || msgs;
+    const cur = msgsRef.current || [];
     let lastUser = -1;
     for (let i = cur.length - 1; i >= 0; i--) {
       if (cur[i].role === "user") { lastUser = i; break; }
@@ -2164,7 +2487,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
 
   const multiExport = () => {
     if (!multiSel || !multiSel.size) return;
-    const sel = msgs.filter((_, i) => multiSel.has(i));
+    const sel = getMsgs().filter((_, i) => multiSel.has(i));
     const md = sel.map((m) => (m.role === "user" ? `## 我\n\n${m.text || ""}` : `## 助手\n\n${m.think ? `（思考）${m.think}\n\n` : ""}${m.text || ""}`)).join("\n\n");
     navigator.clipboard.writeText(md).then(() => toast("已复制选中消息到剪贴板")).catch(() => {});
   };
@@ -2221,23 +2544,12 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
       }));
       // 搜索定位：目标在窗口外时先展开渲染窗口（渲染后由 pendingScrollRef 定位）
       const targetIdx = Number(r.index) || 0;
-      const start = Math.max(0, Math.min((got.messages || []).length - VIRT_WINDOW, targetIdx - 5));
-      pendingScrollRef.current = targetIdx;
-      setRenderStart(start);
+      chatViewRef.current?.setPendingScroll?.(targetIdx);
     }
   };
 
   const gotoMessage = (idx) => {
-    if (!scrollRef.current) return;
-    // 目标在窗口外：先展开渲染窗口再定位（渲染后由 pendingScrollRef 触发 scrollIntoView）
-    if (idx < renderStart || idx >= msgs.length) {
-      const start = Math.max(0, Math.min(msgs.length - VIRT_WINDOW, idx - 5));
-      pendingScrollRef.current = idx;
-      setRenderStart(start);
-      return;
-    }
-    const el = document.querySelector(`[data-msg-idx="${idx}"]`);
-    if (el) el.scrollIntoView({ behavior: mq("(prefers-reduced-motion: reduce)") ? "auto" : "smooth", block: "center" });
+    chatViewRef.current?.gotoMessage?.(idx);
   };
 
   const onRenameSession = async (id, name) => {
@@ -2257,8 +2569,9 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   const onExportSession = () => {
     import("../exporters.js").then(({ exportSession, exportSessionJson }) => {
       const meta = { model: activeSession?.model || "", name: activeSession?.title || "" };
-      exportSession(msgs, meta);
-      exportSessionJson(msgs);
+      const cur = getMsgs();
+      exportSession(cur, meta);
+      exportSessionJson(cur);
     });
   };
 
@@ -2278,56 +2591,6 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
       if (sid) refreshSessions();
     } catch (e) { silentWarn(e, "ChatPage"); }
   };
-
-  // ── 窗口化渲染：会话切换/消息加载时重置窗口到末尾 ──
-  React.useEffect(() => {
-    setRenderStart(Math.max(0, msgs.length - VIRT_WINDOW));
-  }, [activeId]);
-  // 贴底用 layout effect：在浏览器绘制前完成滚动，流式增量不会先蹦到屏外再跳回来
-  React.useLayoutEffect(() => {
-    if (msgs.length === 0) return;
-    const sc = scrollRef.current;
-    const tail = Math.max(0, msgs.length - VIRT_WINDOW);
-    let s = renderStartRef.current;
-    let changed = false;
-    // 会话切换/消息删除后窗口越界：回退窗口覆盖末尾（防全部消息不渲染）
-    if (msgs.length <= s) { s = tail; changed = true; }
-    // 新消息到来：用户在底部则贴底 + 窗口覆盖末尾；不在底部则保持阅读位置
-    if (sc && atBottomRef.current) {
-      if (tail > s) { s = tail; changed = true; }
-      sc.scrollTop = sc.scrollHeight;
-    }
-    if (changed) {
-      renderStartRef.current = s;
-      setRenderStart(s);
-    }
-  }, [msgs]);
-  // 顶部哨兵：滚动到窗口顶部时加载更早消息
-  React.useEffect(() => {
-    const sentinel = topSentinelRef.current;
-    if (!sentinel || renderStart === 0) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (entries[0] && entries[0].isIntersecting) {
-          setRenderStart((s) => Math.max(0, s - VIRT_LOAD));
-        }
-      },
-      { root: scrollRef.current, rootMargin: "160px 0px" }
-    );
-    obs.observe(sentinel);
-    return () => obs.disconnect();
-  }, [renderStart, msgs.length]);
-  // 定位等待：gotoMessage 展开窗口后执行 scrollIntoView
-  React.useEffect(() => {
-    if (pendingScrollRef.current == null) return;
-    const idx = pendingScrollRef.current;
-    pendingScrollRef.current = null;
-    const t = setTimeout(() => {
-      const el = document.querySelector(`[data-msg-idx="${idx}"]`);
-      if (el) el.scrollIntoView({ behavior: mq("(prefers-reduced-motion: reduce)") ? "auto" : "smooth", block: "center" });
-    }, 60);
-    return () => clearTimeout(t);
-  }, [renderStart]);
 
   const activeSession = sessions.find((s) => s.id === activeId);
   const isTask = mode === "task";
@@ -2578,140 +2841,37 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
             </div>
           )}
 
-          <div
-            className="chat-scroll"
-            ref={scrollRef}
-            role="log"
-            aria-live="polite"
-            aria-relevant="additions text"
-            data-density={density}
-            style={{ fontSize: `${fontSize}px` }}
-          >
-            {multiSel && multiSel.size > 0 && (
-              <div className="multi-bar">
-                <span>已选 {multiSel.size} 条</span>
-                <button className="msg-op" onClick={multiDelete}><Icon name="trash" size={13} /> 删除选中</button>
-                <button className="msg-op" onClick={multiExport}><Icon name="download" size={13} /> 导出选中</button>
-                <button className="msg-op" onClick={multiStar}><Icon name="star" size={13} /> 收藏选中</button>
-                <button className="msg-op" onClick={toggleMulti}><Icon name="x" size={13} /> 退出多选</button>
-              </div>
-            )}
-            {/* 短会话时吸收剩余空间，让消息贴近输入区；内容超出一屏时自动收缩为 0 */}
-            <div className="chat-spacer" aria-hidden="true" />
-            {msgs.length === 0 && (
-              <div className="chat-empty">
-                <div className="empty-whale" aria-hidden="true">
-                  <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M3 12c1.5-4 4-6 7-6 3.5 0 5.5 2 9 2 1.6 0 2.8-.6 4-1.5-1 3-3 4.5-5 4.8.6 1.4.9 2.9.9 4.5 0 .8-.1 1.6-.3 2.3-1-.4-1.8-1-2.2-1.8-.9 1-2.4 1.7-4.2 1.7s-3.3-.7-4.2-1.7c-.4.8-1.2 1.4-2.2 1.8A11 11 0 015 15c0-1.6.3-3.1.9-4.5C4.7 10.2 3.3 8.7 3 12z" />
-                  </svg>
-                </div>
-                <div className="empty-kicker">
-                  <span className="empty-kicker-dot" aria-hidden="true" />
-                  {isTask ? "WhaleTalk 工作台 · 本地 AI 智能体" : activePersona ? "角色对话 · 沉浸式陪伴" : "WhaleTalk · 轻量对话"}
-                </div>
-                <h1>{isTask ? "今天想做点什么？" : activePersona ? `和${activePersona.name}聊聊` : "随便聊聊"}</h1>
-                <p>
-                  {isTask
-                    ? "看得见屏幕、听得见语音、动得了鼠标键盘与浏览器 · 全量能力随叫随到"
-                    : activePersona
-                    ? (activePersona.tagline || "角色对话 · 不调用工具 · 可随时在头部切换角色")
-                    : "纯问答 · 不调用工具 · 适合聊天、翻译、写作、答疑"}
-                </p>
-                {!isTask && activePersona?.greeting ? (
-                  <div className="persona-empty-greeting">“{activePersona.greeting}”</div>
-                ) : null}
-                <div className="empty-suggest">
-                  {(isTask
-                    ? ["帮我调研一个主题并输出报告", "把这个文件夹整理成Markdown索引", "分析这张图片的内容", "帮我定时巡检一个网站"]
-                    : activePersona
-                    ? ["介绍一下你自己", "今天有点累", "陪我聊会儿天", "你记得我什么？"]
-                    : ["用一句话介绍你自己", "翻译：Knowledge is power", "帮我写一首关于海的短诗", "帮我解释一个概念，比如 HTTP"]
-                  ).map((s, i) => {
-                    const icon = isTask
-                      ? ["search", "folder", "image", "clock"][i]
-                      : activePersona
-                      ? ["user", "message", "book", "help"][i]
-                      : ["sparkles", "book", "pencil", "help"][i];
-                    return (
-                      <button key={s} className="suggest-chip" style={{ "--i": i }} onClick={() => onSend(s)}>
-                        <span className="sc-icon" aria-hidden="true"><Icon name={icon || "sparkles"} size={13} /></span>
-                        {s}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-            {renderStart > 0 && (
-              <>
-                <div ref={topSentinelRef} style={{ height: 1 }} />
-                <div className="vir-spacer" style={{ height: renderStart * VIRT_EST_H }} />
-              </>
-            )}
-            {msgs.slice(renderStart).map((m, i) => {
-              const gi = renderStart + i;
-              return (
-                <div
-                  key={gi}
-                  data-msg-idx={gi}
-                  className={`msg-wrap ${multiSel && multiSel.has(gi) ? "msg-wrap-selected" : ""}`}
-                  role={multiSel ? "checkbox" : undefined}
-                  aria-checked={multiSel ? multiSel.has(gi) : undefined}
-                  tabIndex={multiSel ? 0 : undefined}
-                  onClick={multiSel ? (e) => {
-                    // 不吞掉消息内操作按钮（复制/收藏/引用…）的点击——否则点复制会顺带切换选中
-                    if (e.target && e.target.closest && e.target.closest("button, a, input, textarea, select, .msg-ops")) return;
-                    toggleSelect(gi);
-                  } : undefined}
-                  onContextMenu={multiSel ? undefined : (e) => {
-                    // 输入框/按钮/链接上右键保留原生菜单（与 hover 操作条一致）
-                    if (e.target && e.target.closest && e.target.closest("input, textarea, select, a, button")) return;
-                    openMsgMenu(e, gi);
-                  }}
-                  onKeyDown={multiSel ? (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); toggleSelect(gi); } } : undefined}
-                >
-                  {/* 只有「新到达」的末尾消息播放入场动画：切换会话时整段历史
-                      同时动画会同时启动几十个合成器动画，正是打开旧会话卡顿的来源 */}
-                  <Message
-                    msg={m}
-                    enter={gi >= msgs.length - 2}
-                    onOpenTrace={() => openTrace(gi)}
-                    onResend={onSend}
-                    onStar={() => onStarMsg(gi)}
-                    onPin={() => onPinMsg(gi)}
-                    onQuote={() => onQuoteMsg(gi)}
-                    onFork={() => onForkMsg(gi)}
-                    onEdit={() => onEditMsg(gi)}
-                    onRegenerate={m.role === "assistant" ? onRegenerate : undefined}
-                    onCompactRetry={onCompactRetry}
-                    onNewChat={onStartNewChat}
-                    onGoSettings={onGoSettings}
-                    onContinue={m.role === "assistant" && !m.streaming ? () => onContinue(gi) : undefined}
-                    onFocusActivity={focusActivity}
-                    onPlanControl={handlePlanControl}
-                  />
-                </div>
-              );
-            })}
-          </div>
-
-          {showJump && msgs.length > 0 && (
-            <button
-              className="jump-bottom"
-              title="回到最新"
-              style={composerH ? { bottom: composerH + 14 } : undefined}
-              onClick={() => {
-                const sc = scrollRef.current;
-                if (sc) sc.scrollTop = sc.scrollHeight;
-                atBottomRef.current = true;
-                setShowJump(false);
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 5v14M6 13l6 6 6-6" />
-              </svg>
-            </button>
-          )}
+          <ChatMessages
+            ref={chatViewRef}
+            store={chatStore}
+            density={density}
+            fontSize={fontSize}
+            isTask={isTask}
+            activePersona={activePersona}
+            activeId={activeId}
+            multiSel={multiSel}
+            toggleSelect={toggleSelect}
+            toggleMulti={toggleMulti}
+            multiDelete={multiDelete}
+            multiExport={multiExport}
+            multiStar={multiStar}
+            openMsgMenu={openMsgMenu}
+            onSend={onSend}
+            onStarMsg={onStarMsg}
+            onPinMsg={onPinMsg}
+            onQuoteMsg={onQuoteMsg}
+            onForkMsg={onForkMsg}
+            onEditMsg={onEditMsg}
+            onRegenerate={onRegenerate}
+            onCompactRetry={onCompactRetry}
+            onStartNewChat={onStartNewChat}
+            onGoSettings={onGoSettings}
+            onContinue={onContinue}
+            focusActivity={focusActivity}
+            handlePlanControl={handlePlanControl}
+            openTrace={openTrace}
+            composerH={composerH}
+          />
 
           <div className="composer-dock" ref={composerDockRef}>
             <Composer ref={composerRef} busy={busy} onSend={composerOnSend} onStop={composerOnStop} isTask={isTask} />
@@ -2720,19 +2880,19 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
 
         {ctxOpen && <div className="drawer-scrim scrim-ctx" onClick={() => setCtxOpen(false)} />}
         {ctxOpen && (
-          <ContextPanel data={{ ...(ctx || {}), session: sessionStats }} loading={!ctx && !loadErr} err={loadErr || ""} onClose={() => setCtxOpen(false)} />
+          <LiveContextPanel store={chatStore} ctx={ctx} loadErr={loadErr} onClose={() => setCtxOpen(false)} />
         )}
 
         {auxOpen && !auxPop && <div className="drawer-scrim scrim-aux" onClick={() => setAuxOpen(false)} />}
         {auxOpen && !auxPop && (
-          <AuxPanel onClose={() => setAuxOpen(false)} onInjectFile={onInjectFile} activity={liveActivity} onGoSettings={onGoSettings}
-            products={liveProducts} sessionId={activeId}
+          <LiveAuxPanel store={chatStore} onClose={() => setAuxOpen(false)} onInjectFile={onInjectFile} onGoSettings={onGoSettings}
+            sessionId={activeId}
             tab={auxTab} onTabChange={setAuxTab} onPopout={() => setAuxPop(true)}
             focusTurn={traceTurn} />
         )}
         {auxOpen && auxPop && popoutEl && createPortal(
-          <AuxPanel onClose={() => { setAuxPop(false); setAuxOpen(false); }} onInjectFile={onInjectFile} activity={liveActivity} onGoSettings={onGoSettings}
-            products={liveProducts} sessionId={activeId}
+          <LiveAuxPanel store={chatStore} onClose={() => { setAuxPop(false); setAuxOpen(false); }} onInjectFile={onInjectFile} onGoSettings={onGoSettings}
+            sessionId={activeId}
             tab={auxTab} onTabChange={setAuxTab} onPopout={() => setAuxPop(false)} inPopout
             focusTurn={traceTurn} />,
           popoutEl
@@ -2741,7 +2901,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
 
       <ContextMenu menu={msgMenu.menu} onClose={msgMenu.close} />
 
-      <StatusBar mode={mode} onSwitchMode={switchMode} generating={genState.on} generatingText={genState.text} tps={genTps} />
+      <LiveStatusBar store={chatStore} mode={mode} onSwitchMode={switchMode} />
 
       <ConfirmGate
         req={promptReq}
@@ -2790,10 +2950,10 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
         onGoSettings={onGoSettings}
       />
 
-      <TimelinePanel
+      <LiveTimelinePanel
+        store={chatStore}
         open={timelinePanel}
         onClose={() => setTimelinePanel(false)}
-        msgs={msgs}
         onGoto={gotoMessage}
       />
 
@@ -2832,10 +2992,10 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
         onOpen={openSearchResult}
       />
 
-      <StarPanel
+      <LiveStarPanel
+        store={chatStore}
         open={starPanel}
         onClose={toggleStarPanel}
-        msgs={msgs}
         onStar={onStarMsg}
         onPin={onPinMsg}
         onGoto={gotoMessage}

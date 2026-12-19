@@ -1,6 +1,6 @@
 import React, { useMemo } from "react";
 import { unwrapLongText } from "../longTextUtil.js";
-import { parseMarkdown } from "../mdParser.js";
+import { parseMarkdown, createStreamingMarkdownParser } from "../mdParser.js";
 import { parseInline } from "../mdInline.js";
 import { highlight } from "../mdHighlight.js";
 import { parseMath, mathToReact } from "../mdMath.js";
@@ -353,13 +353,24 @@ function useGatedText(text, streaming, costRef) {
 // ── 主组件 ─────────────────────────
 function Markdown({ text, deferCode = false, streaming = false }) {
   const costRef = React.useRef(0);
+  const streamParserRef = React.useRef(null);
+  if (streamParserRef.current === null) streamParserRef.current = createStreamingMarkdownParser();
   const shown = useGatedText(text, streaming, costRef);
   const blocks = useMemo(() => {
     const t0 = nowMs();
-    const b = parseMarkdown(unwrapLongText(shown)).blocks;
+    const src = unwrapLongText(shown);
+    let b;
+    if (streaming) {
+      // 流式：复用稳定前缀块，只重解析尾部未闭合块
+      b = streamParserRef.current.parse(src).blocks;
+    } else {
+      // 终态：全量解析保证与离线结果一致，并重置增量状态
+      streamParserRef.current.reset();
+      b = parseMarkdown(src).blocks;
+    }
     costRef.current = nowMs() - t0;      // 供下一次节流决策（自适应）
     return b;
-  }, [shown]);
+  }, [shown, streaming]);
   // 流式文本被节流（shown 未变）时 blocks 引用不变：复用已生成的元素树，
   // 避免每帧重新 map 并 diff 整篇长文；代码块等子组件各自 React.memo。
   const rendered = useMemo(() => blocks.map((b, i) => {

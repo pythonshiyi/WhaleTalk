@@ -4,6 +4,15 @@
 
 ## 未发版（2026-12-17）—— 🔑 首启 Key 向导 + 🧯 错误分级与一键处置
 
+### ⚡ 优先级 1：流式状态下沉 + 增量 Markdown + 有界虚拟列表（v3.32）
+
+- **流式状态外部化**：新增 `webui/src/chatStore.js`（`createChatStore` + `useSyncExternalStore` 细粒度 hooks），`msgs / busy / genState / genTps` 从 `ChatPage` 根组件抽离；新增 `ChatMessages`、`LiveStatusBar`、`LiveAuxPanel`、`LiveContextPanel`、`LiveTimelinePanel`、`LiveStarPanel` 订阅子树，流式 token 刷新时根组件、顶栏、侧栏与各类弹层不再逐帧重渲染；`msgsRef` 与 store 同源（同步语义，保存/续写/兜底零延迟）。
+- **增量 Markdown 解析**：`mdParser.js` 新增 `createStreamingMarkdownParser()`——按空白行（避开围栏代码 / 列表 / 引用 / 表格 / 脚注 / details）计算安全边界，复用已完成前缀块，只重解析尾部未闭合块；`Markdown` 在流式时走增量、终态全量解析并重置增量状态，逐字符等价性测试通过；基准（24k 文档 / 260 帧）解析总耗时约降 48%（1.94×）。
+- **有界滑动虚拟列表**：`ChatMessages` 维护 `{start, end}` 窗口（尾部 60 条、每次上翻 40 条、DOM 上限 100 条），上下 spacer 占位；加载更早消息时以 scrollHeight 差值恢复阅读锚点；滚回真实底部自动复位尾部窗口并裁剪远端 DOM（140 条历史会话实测：初始 60 → 上翻 100 → 回底 60）。
+- **性能门禁与冒烟**：新增 `webui/perf/bench.mjs`（`npm run perf`：全量/增量解析、`parseInline`/`highlight` 缓存、`chatStore` 更新，带阈值）；新增 `tools/ui_smoke_e2e.py`（Playwright：临时服务 + 假模型流 → 新会话发送 → 断言流式思考/正文、会话落盘、切页与 View Transitions；无浏览器自动 SKIP）。
+- 回归：`webui/tests/renderPerf.test.mjs` 扩充增量解析等价/前缀复用、`chatStore` 同步语义、有界窗口与 root 隔离断言；前端 40/40 套件、typecheck、build、E2E 冒烟、perf 基准全部通过。
+
+
 ### 🧭 页面统一视觉 + View Transitions + 前端渲染性能（v3.31）
 
 - **设置 / 工作台 / 创作 / 能力页统一视觉**：页面标题渐变 + 底部分隔光条；统一分段胶囊标签（`.ab-tabs/.ab-tab`）；卡片统一 16px 圆角、渐变表面、内高光与悬浮光晕过渡；区块标题统一发光竖条；设置导航玻璃卡 + 选中流光条；工作台总览条/快捷行动图标胶囊；角色卡头像悬浮弹性缩放与渐入；搜索/筛选控件统一圆角与聚焦反馈。

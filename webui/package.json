@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "node runTests.mjs",
     "test:fast": "node runTests.mjs --fast",
+    "perf": "node perf/bench.mjs",
     "typecheck": "tsc --noEmit -p jsconfig.json"
   },
   "dependencies": {

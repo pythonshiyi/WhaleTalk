@@ -8,8 +8,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { parseMarkdown } from "../src/mdParser.js";
+import { parseMarkdown, createStreamingMarkdownParser } from "../src/mdParser.js";
 import { parseInline } from "../src/mdInline.js";
+import { createChatStore } from "../src/chatStore.js";
 import { highlight } from "../src/mdHighlight.js";
 import { parseMath } from "../src/mdMath.js";
 
@@ -58,6 +59,59 @@ describe("Markdown 解析缓存", () => {
   });
 });
 
+describe("增量 Markdown 解析（前缀块复用）", () => {
+  it("逐字符流式解析与全量解析 AST 完全一致", () => {
+    const bases = [
+      "## Title\n\nfirst para\n\n```js\nconst a=1;\n```\n\n- item1\n- item2\n\nfinal para",
+      "# H\n\n> quote line\n> quote2\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nend",
+      "para\n\n```\nopen fence\n\ninside\n```\n\nafter fence",
+    ];
+    for (const base of bases) {
+      const p = createStreamingMarkdownParser();
+      for (let i = 1; i <= base.length; i++) {
+        const chunk = base.slice(0, i);
+        assert.deepEqual(p.parse(chunk).blocks, parseMarkdown(chunk).blocks, `diff at ${i}`);
+      }
+    }
+  });
+
+  it("已完成的稳定前缀块对象在后续增量中复用", () => {
+    const p = createStreamingMarkdownParser();
+    const r1 = p.parse("## T\n\npara one");
+    const r2 = p.parse("## T\n\npara one two");
+    const r3 = p.parse("## T\n\npara one two\n\nnext");
+    assert.equal(r1.blocks[0], r2.blocks[0]);
+    assert.equal(r2.blocks[0], r3.blocks[0]);
+    assert.equal(r3.blocks.length, 3);
+  });
+});
+
+describe("chatStore 流式状态仓库", () => {
+  it("同步更新快照、msgsRef 同源、通知与去重", () => {
+    const store = createChatStore();
+    let emits = 0;
+    const off = store.subscribe(() => { emits += 1; });
+    store.setMsgs((m) => [...m, { role: "user", text: "hi" }]);
+    assert.equal(store.getMsgs().length, 1);
+    assert.equal(store.msgsRef.current.length, 1);
+    assert.equal(store.getState().msgs.length, 1);
+    const first = store.getMsgs();
+    store.setMsgs(first);
+    assert.equal(emits, 1, "相同引用不应重复通知");
+    store.setBusy(true);
+    assert.equal(store.getState().busy, true);
+    store.setGenState({ on: true, text: "思考中" });
+    const e2 = emits;
+    store.setGenState({ on: true, text: "思考中" });
+    assert.equal(emits, e2, "相同生成态不应重复通知");
+    store.msgsRef.current = [];
+    assert.equal(store.getState().msgs.length, 0);
+    off();
+    store.setGenTps(12);
+    assert.equal(store.getState().genTps, 12);
+  });
+});
+
 describe("流式渲染与长会话滚动优化", () => {
   const md = read("components/Markdown.jsx");
   const chat = read("components/ChatPage.jsx");
@@ -76,6 +130,17 @@ describe("流式渲染与长会话滚动优化", () => {
     assert.ok(!chat.includes("onScrollThrottled"));
   });
 
+  it("外部 store 下沉：根组件不再持有 msgs state，消息区独立订阅", () => {
+    assert.ok(chat.includes("createChatStore()"));
+    assert.ok(chat.includes("useChatMsgs(store)"));
+    assert.ok(chat.includes("useChatBusy(chatStore)"));
+    assert.ok(chat.includes("LiveStatusBar"));
+    assert.ok(!chat.includes("const [msgs, setMsgs] = React.useState"));
+    assert.ok(!chat.includes("const [genState, setGenState] = React.useState"));
+    assert.ok(chat.includes("onSend={composerOnSend}"));
+    assert.ok(chat.includes("onPick={slStable.onPick}"));
+  });
+
   it("流式刷新时 SessionList / Composer 通过稳定回调 + memo 跳过重渲染", () => {
     assert.ok(chat.includes("composerOnSend"));
     assert.ok(chat.includes("onSend={composerOnSend}"));
@@ -85,9 +150,12 @@ describe("流式渲染与长会话滚动优化", () => {
     assert.ok(sess.includes("export default React.memo(SessionListInner)"));
   });
 
-  it("renderStart 只在跨窗口边界时更新状态", () => {
-    assert.ok(chat.includes("renderStartRef"));
-    assert.ok(chat.includes("if (changed) {"));
+  it("有界滑动虚拟窗口：上下 spacer + 稳定 DOM 上界", () => {
+    assert.ok(chat.includes("VIRT_MAX_RENDER = 100"));
+    assert.ok(chat.includes("msgs.slice(win.start, win.end)"));
+    assert.ok(chat.includes("vir-spacer-bottom"));
+    assert.ok(chat.includes("newEnd = Math.max(newStart, Math.min(w.end, newStart + VIRT_MAX_RENDER))"));
+    assert.ok(chat.includes("anchorRef.current = { top: el.scrollTop, height: el.scrollHeight }"));
   });
 });
 
