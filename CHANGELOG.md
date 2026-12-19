@@ -4,6 +4,14 @@
 
 ## 未发版（2026-12-17）—— 🔑 首启 Key 向导 + 🧯 错误分级与一键处置
 
+### 🧱 第 4 轮 B 起步：显式 Runtime + SQLite(WAL) 存储 + api/jobs 领域迁出（v3.36）
+
+- **显式 Runtime**：新增 `runtime.py`（`Runtime` 不可变 dataclass + `configure_runtime/get_runtime/reset_runtime`），统一解析 base/data/config 与 sessions/jobs/workspace/logs/undo/uploads/archives/task_plans/stream_jobs/storage_db 路径；`api_server` 启动时配置 `RUNTIME` 并从中取 `DATA_DIR/CONFIG_PATH`，测试可显式隔离 Runtime。
+- **SQLite WAL 存储层**：新增 `storage.py`（`jobs` + `meta` 表、WAL/NORMAL/5s busy_timeout、按操作连接、异常绝不外抛）；`jobs.append_record` 成功写 JSONL 后双写 SQLite（失败不影响主链路），`jobs.get_job/list_jobs` 在 JSONL 无结果时回落 SQLite；`api_server.start_server` 初始化 `DATA_DIR/whaletalk.db` 并幂等迁移历史 `jobs/*.jsonl`。
+- **api/ 包第一步**：新增 `api/__init__.py`、`api/jobs.py`，将 `_g_v1_jobs` 的列表/运行中/详情/`/trace` 全部领域逻辑迁出（`build_job_trace` + `handle_jobs_get`，依赖注入 running_snapshot/safe_int），`api_server._g_v1_jobs` 收敛为薄路由适配；路由装饰与既有 URL 行为不变。
+- 回归：新增 `tests/test_runtime_storage.py`（Runtime 路径/环境变量隔离、WAL/CRUD/迁移幂等、api.jobs 列表/详情/trace/404/running）；`tests/test_silent_except_gate.py`、`tests/test_api_routes.py`、`tests/test_jobs.py`、`tests/test_trace_persist.py` 与 E2E 冒烟全部通过。
+
+
 ### 🗺 第 4 轮 A：可观测性闭环与工作流直达（v3.35）
 
 - **阶段时间线持久化**：`_save_session` / `_load_session_messages` 白名单新增 `stages`（phase + elapsed_ms + 60 字内文案，最多 96 条）；`ChatPage` 的 `toSavedStages` 随会话保存 `stageLog`，重开历史会话由 `pickSession` 恢复 `stageLog`，TracePanel 在刷新/重开后仍能回放阶段瀑布；仅有阶段日志（无工具）的轮次也进入轨迹面板，`total_ms` 提供末段时长。

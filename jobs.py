@@ -196,6 +196,11 @@ def append_record(rec):
         with _lock():
             with open(path, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
+        try:
+            import storage as _storage
+            _storage.record_job_if_configured(rec)
+        except Exception:  # silent-except: SQLite 双写失败不影响 JSONL 主链路
+            pass
         return True
     except Exception:  # noqa: BLE001 作业记账失败不得影响生成
         return False
@@ -247,6 +252,13 @@ def list_jobs(limit=50, session_id="", status=""):
             out.append(rec)
         if len(out) >= lim:
             break
+    if not out:
+        try:
+            import storage as _storage
+            if _storage.is_configured():
+                out = _storage.list_jobs(limit=lim, session_id=want_sid, status=want_status)
+        except Exception:  # silent-except: SQLite 回落读取失败按空列表处理
+            pass
     out.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
     return out[:lim]
 
@@ -259,6 +271,12 @@ def get_job(job_id):
         for rec in _read_file(path):
             if isinstance(rec, dict) and str(rec.get("id") or "") == want:
                 return rec
+    try:
+        import storage as _storage
+        if _storage.is_configured():
+            return _storage.get_job(want)
+    except Exception:  # silent-except: SQLite 回落读取失败按未找到处理
+        pass
     return None
 
 

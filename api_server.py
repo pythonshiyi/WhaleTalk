@@ -6419,8 +6419,14 @@ BASE_DIR = _runtime_dir()
 _ORIG_DIR = os.path.dirname(os.path.abspath(__file__))
 # 配置路径：env WHALETALK_CONFIG 显式指定（评测/便携/多配置并行），否则程序旁 config.json。
 # 与 WHALETALK_DATA_DIR 同一哲学：评测必须能在不碰用户配置的前提下起独立实例。
-CONFIG_PATH = (os.environ.get("WHALETALK_CONFIG", "").strip()
-               or os.path.join(BASE_DIR, "config.json"))
+try:
+    import runtime as _runtime_mod
+    RUNTIME = _runtime_mod.configure_runtime(base_dir=BASE_DIR)
+    CONFIG_PATH = RUNTIME.config_path
+except Exception:
+    RUNTIME = None
+    CONFIG_PATH = (os.environ.get("WHALETALK_CONFIG", "").strip()
+                   or os.path.join(BASE_DIR, "config.json"))
 try:
     import config_utils as _cu
     _cu.DEFAULT_CONFIG_PATH = CONFIG_PATH
@@ -6464,7 +6470,7 @@ def _resolve_data_dir():
 
 
 # 数据目录：会话历史/记忆/大脑数据/工作区产物等全部落此（默认程序旁 data/，可 env 覆盖）。
-DATA_DIR = _resolve_data_dir()
+DATA_DIR = RUNTIME.data_dir if RUNTIME is not None else _resolve_data_dir()
 task_plan.configure(os.path.join(DATA_DIR, "task_plans"))
 
 _VOICE_CACHE_DIR = os.path.join(DATA_DIR, "voice", "cache")
@@ -8102,59 +8108,18 @@ class _Handler(BaseHTTPRequestHandler):
 
     @_get_route(("pre", "/v1/jobs", ""))
     def _g_v1_jobs(self):
-        """执行历史：GET /v1/jobs?limit&session_id&status ；GET /v1/jobs/<id>
-
-        作业记录只含「发生了什么」（工具名/耗时/失败/用量），不含完整参数与结果
-        （可能含密钥或隐私），所以这里也不需要额外的脱敏分支。
-        """
-        from urllib.parse import parse_qs, urlparse
-        u = urlparse(self.path)
-        path = (u.path or "").rstrip("/")
+        """作业历史与执行轨迹（领域逻辑已迁至 api/jobs.py，此处仅做薄路由适配）。"""
         try:
-            import jobs as _jobs_mod
+            from api import jobs as _api_jobs
         except Exception:
-            self._json(200, {"jobs": [], "summary": {"count": 0, "failed": 0, "seconds": 0}})
+            self._json(500, {"error": "jobs api unavailable"})
             return
-        if path in ("/v1/jobs", ""):
-            qs = parse_qs(u.query or "")
-            limit = _safe_int((qs.get("limit") or ["50"])[0])
-            sid = (qs.get("session_id") or [""])[0]
-            status = (qs.get("status") or [""])[0]
-            recs = _jobs_mod.list_jobs(limit=limit, session_id=sid, status=status)
-            self._json(200, {"jobs": recs, "summary": _jobs_mod.summary(recs)})
-            return
-        if path == "/v1/jobs/running":
-            self._json(200, {"jobs": _running_job_snapshot()})
-            return
-        if path.startswith("/v1/jobs/") and path.endswith("/trace"):
-            jid = path[len("/v1/jobs/"):-len("/trace")]
-            rec = _jobs_mod.get_job(jid)
-            if not rec:
-                self._json(404, {"error": "job not found"})
-            else:
-                self._json(200, {
-                    "id": rec.get("id", ""),
-                    "session_id": rec.get("session_id", ""),
-                    "status": rec.get("status", ""),
-                    "started_at": rec.get("started_at", ""),
-                    "ended_at": rec.get("ended_at", ""),
-                    "duration_s": rec.get("duration_s", 0),
-                    "model": rec.get("model", ""),
-                    "user_text": rec.get("user_text", ""),
-                    "stages": rec.get("stages") or [],
-                    "steps": rec.get("steps") or [],
-                    "step_count": rec.get("step_count", 0),
-                    "failed_count": rec.get("failed_count", 0),
-                    "usage": rec.get("usage") or {},
-                    "error": rec.get("error", ""),
-                })
-            return
-        jid = path[len("/v1/jobs/"):] if path.startswith("/v1/jobs/") else ""
-        rec = _jobs_mod.get_job(jid)
-        if not rec:
-            self._json(404, {"error": "job not found"})
-        else:
-            self._json(200, rec)
+        status, payload = _api_jobs.handle_jobs_get(
+            getattr(self, "path", ""),
+            running_snapshot=_running_job_snapshot,
+            safe_int=_safe_int,
+        )
+        self._json(status, payload)
 
 
     @_get_route("/v1/wechat/config")
@@ -11031,6 +10996,12 @@ def start_server(port=8745, token=""):
         logger.error("API 服务创建失败，拒绝启动：%s", e)
         return None, "", f"API 服务创建失败: {e}"
     _SERVER = server
+    try:
+        import storage as _storage
+        _storage.configure(os.path.join(DATA_DIR, "whaletalk.db"))
+        _storage.migrate_jobs_jsonl(os.path.join(DATA_DIR, "jobs"))
+    except Exception:
+        logger.warning("SQLite 存储初始化失败（可降级，继续使用 JSONL）", exc_info=True)
     # ── 可降级：外围能力逐项初始化，失败只损失对应能力 ──
     try:
         n = _migrate_legacy_profiles()
