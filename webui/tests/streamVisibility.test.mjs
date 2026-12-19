@@ -1,0 +1,47 @@
+// 回归守卫：流式输出的可见性/响应速度约定。
+// 1) 前端增量不能只靠 rAF（后台/遮挡时暂停 → 输出完才一次性出现），需定时器兜底
+// 2) 首字返回前要有等待占位与耗时计时，避免「以为卡住」
+// 3) 实时思考默认展开且生成结束后不自动折叠；思考正文 pre-wrap + 内部滚动
+// 4) 消息更新时用 layout effect 贴底跟随，发送时强制回到底部
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SRC = path.resolve(__dirname, "../src");
+const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
+
+describe("流式可见性与响应速度", () => {
+  const chat = read("components/ChatPage.jsx");
+  const msg = read("components/Message.jsx");
+  const status = read("components/StatusBar.jsx");
+  const css = read("app.css");
+
+  it("增量刷新有 rAF + 定时器双保险", () => {
+    assert.ok(chat.includes("flushTimerRef"));
+    assert.ok(chat.includes("setTimeout(flushBatch, 80)"));
+    assert.ok(chat.includes("clearFlushTimers"));
+  });
+
+  it("发送后立即给出等待反馈与耗时计时", () => {
+    assert.ok(chat.includes("等待模型响应"));
+    assert.ok(msg.includes("stream-wait"));
+    assert.ok(status.includes("genElapsed"));
+    assert.ok(status.includes("setInterval(tick, 500)"));
+    assert.ok(css.includes(".stream-wait-dots"));
+  });
+
+  it("实时思考不自动折叠，长思考内部滚动", () => {
+    assert.ok(msg.includes("useState(!!streaming)"));
+    assert.ok(!msg.includes("if (!streaming) setOpen(false)"), "生成结束不应强制折叠思考");
+    assert.ok(css.includes("white-space: pre-wrap"));
+    assert.ok(css.includes("max-height: min(40vh, 380px)"));
+  });
+
+  it("流式贴底用 layout effect，发送时强制跟随", () => {
+    assert.ok(chat.includes("React.useLayoutEffect"));
+    assert.ok(chat.includes("atBottomRef.current = true"));
+  });
+});

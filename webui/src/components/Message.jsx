@@ -132,8 +132,17 @@ function UserAttachments({ images, files }) {
 
 // ── 思考块（生成中展开+脉冲；结束自动收起）─────────────
 function ThinkBlock({ text, streaming }) {
-  const [open, setOpen] = React.useState(streaming);
-  React.useEffect(() => { if (!streaming) setOpen(false); }, [streaming]);
+  // 实时生成默认展开；生成结束后保持用户当前的开合状态（不再自动折叠，
+  // 否则用户回看时「看不到思考」）。历史消息挂载时 streaming=false，默认折叠。
+  const [open, setOpen] = React.useState(!!streaming);
+  const bodyRef = React.useRef(null);
+  React.useEffect(() => {
+    if (!streaming) return;
+    const el = bodyRef.current;
+    if (!el || el.scrollHeight <= el.clientHeight + 2) return;
+    // 仅当用户没有手动往上翻时，跟随最新思考行
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 96) el.scrollTop = el.scrollHeight;
+  }, [text, streaming]);
   const chars = (text || "").length;
   const meta = chars >= 1000 ? `${(chars / 1000).toFixed(1)}k 字` : `${chars} 字`;
   return (
@@ -144,13 +153,13 @@ function ThinkBlock({ text, streaming }) {
         <span className="think-dot" />
         <span>思考过程</span>
         {streaming
-          ? <span className="think-streaming">进行中</span>
+          ? <span className="think-streaming">思考中</span>
           : <span className="think-meta">{meta}</span>}
         <svg className="think-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
           <path d="M6 9l6 6 6-6" />
         </svg>
       </div>
-      {open && <div className="think-body">{text}</div>}
+      {open && <div className="think-body" ref={bodyRef}>{text}</div>}
     </div>
   );
 }
@@ -622,6 +631,12 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
         <TaskPlanBlock plan={msg.taskPlan} onControl={onPlanControl} />
         <TaskRecallBlock card={msg.taskRecall} />
         <PlanBlock plan={msg.plan} tools={msg.tools} />
+        {msg.streaming && !msg.think && !msg.text && stepCount === 0 && !(msg.plan && msg.plan.length) && (
+          <div className="stream-wait" role="status" aria-live="polite">
+            <span className="stream-wait-dots" aria-hidden="true"><i /><i /><i /></span>
+            <span>正在连接模型并思考…</span>
+          </div>
+        )}
         {msg.think && <ThinkBlock text={msg.think} streaming={msg.streaming} />}
         {flow.map((b, i) => (b.type === "steps"
           ? <StepGroup key={`s${i}`} steps={b.steps} start={b.start || 0}

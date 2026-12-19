@@ -377,7 +377,7 @@ button {
   box-shadow: 0 0 0 4px rgba(var(--brand-rgb),.05), 0 3px 10px rgba(var(--brand-rgb),.14);
 }
 .msg-avatar svg { width: 17px; height: 17px; }
-.msg-body { flex: 1; min-width: 0; max-width: min(1100px, 100%); user-select: text; -webkit-user-select: text; }
+.msg-body { flex: 1; min-width: 0; max-width: min(1100px, 100%); user-select: text; -webkit-user-select: text; overflow-wrap: anywhere; }
 
 /* 思考块 */
 .think-block {
@@ -413,6 +413,32 @@ button {
   border-top: 1px solid var(--border);
   animation: msgIn .2s var(--ease);
   user-select: text;
+  white-space: pre-wrap;
+  word-break: break-word;
+  /* 长思考不再把整屏撑爆：块内滚动、保持回复正文可见 */
+  max-height: min(40vh, 380px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+/* 首字前等待占位：有呼吸的动画点，避免空白像卡死 */
+.stream-wait {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 0; color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+.stream-wait-dots { display: inline-flex; gap: 3px; align-items: center; }
+.stream-wait-dots i {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--ai); opacity: .3;
+  animation: streamDot 1.2s ease-in-out infinite;
+}
+.stream-wait-dots i:nth-child(2) { animation-delay: .18s; }
+.stream-wait-dots i:nth-child(3) { animation-delay: .36s; }
+@keyframes streamDot {
+  0%, 80%, 100% { opacity: .25; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2px); }
 }
 
 /* 工具调用卡片 */
@@ -608,7 +634,7 @@ button {
 
 /* 光标 */
 .caret {
-  display: inline-block; width: 2px; height: 15px;
+  display: inline-block; width: 3px; height: 15px;
   background: linear-gradient(180deg, var(--brand-strong), var(--brand));
   vertical-align: -2px; margin-left: 3px;
   border-radius: 1px;

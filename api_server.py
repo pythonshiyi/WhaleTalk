@@ -148,7 +148,8 @@ class _ChatJob:
     """
 
     __slots__ = ("id", "sid", "stop_key", "stop_event", "status", "events",
-                 "cond", "subscribers", "created", "finished", "thread", "plan_id")
+                 "cond", "subscribers", "created", "finished", "thread", "plan_id",
+                 "_evfile", "_evlast", "_evlock")
 
     def __init__(self, jid, sid, stop_key):
         self.id = jid
@@ -163,6 +164,9 @@ class _ChatJob:
         self.finished = None
         self.thread = None
         self.plan_id = ""   # P3-1：作业与长任务计划双向绑定，便于断线重连/暂停只影响本计划
+        self._evfile = None
+        self._evlast = 0.0
+        self._evlock = threading.Lock()
 
     def emit(self, event, data):
         with self.cond:
@@ -171,7 +175,7 @@ class _ChatJob:
             self.events.append((seq, event, dict(data or {})))
             self.cond.notify_all()
         # R1：事件逐条落盘，进程重启/作业被回收后仍可回放（IO 不持锁）
-        _append_stream_event(self.id, payload)
+        self._ev_write(payload)
 
     def finish(self, status):
         changed = False
@@ -183,8 +187,41 @@ class _ChatJob:
             self.cond.notify_all()
         # 终态只写一次：作业线程 finally 会兜底重复调用 finish
         if changed:
-            _append_stream_event(self.id, {"seq": -1, "type": "job_meta",
-                                           "data": {"status": self.status}})
+            self._ev_write({"seq": -1, "type": "job_meta",
+                            "data": {"status": self.status}})
+            self._ev_flush(close=True)
+
+    def _ev_write(self, payload):
+        path = _stream_job_file(self.id)
+        if not path:
+            return
+        try:
+            with self._evlock:
+                if self._evfile is None:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    self._evfile = open(path, "a", encoding="utf-8", buffering=8192)
+                self._evfile.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+                now = time.time()
+                if now - self._evlast >= 0.5:
+                    self._evfile.flush()
+                    self._evlast = now
+        except Exception as e:
+            logger.warning("流式事件落盘失败（不影响生成）：%s", e)
+
+    def _ev_flush(self, close=False):
+        try:
+            with self._evlock:
+                f = self._evfile
+                if f is not None:
+                    f.flush()
+                    if close:
+                        f.close()
+                        self._evfile = None
+        except Exception:
+            logger.debug("stream events flush failed", exc_info=True)
+
+    def close_events(self):
+        self._ev_flush(close=True)
 
     def snapshot(self):
         with self.cond:
@@ -308,35 +345,36 @@ def _stop_task_plan_jobs(plan):
 
 
 def _chat_jobs_gc():
-    """回收已完成且超过 TTL 的作业（防内存增长）。
-
-    两道判据（第二道为兜底，防 job 永久滞留）：
-    1. 正常路径：已 finish 且超过 `_CHAT_JOB_TTL`。
-    2. 兜底路径：状态仍是 "running" 但承载它的线程**已死**——说明线程在
-       `finish()` 之前异常退出（见 `_run_chat_job_thread` 的 finally 兜底）。
-       这类作业原本永远不满足 `status != "running"` 而无法回收，且会让同
-       `stream_id` 的后续请求无限等待。线程已死则回放缓冲毫无意义，直接回收；
-       `_handle_chat_stream` 找不到旧作业会新建一个，语义正确。
-    """
+    """回收已过 TTL 的已完成作业，以及线程已死亡的僵尸作业。"""
     now = time.time()
     zombie_plans = []
+
+    def _drop(key):
+        dead = _CHAT_JOBS.pop(key, None)
+        if dead is not None:
+            try:
+                dead.close_events()
+            except Exception:
+                logger.debug("stream events close failed", exc_info=True)
+        return dead
+
     with _CHAT_JOBS_LOCK:
         for k, j in list(_CHAT_JOBS.items()):
             if j.status != "running" and j.finished and (now - j.finished) > _CHAT_JOB_TTL:
-                _CHAT_JOBS.pop(k, None)
+                _drop(k)
                 continue
             if j.status == "running":
                 th = getattr(j, "thread", None)
                 if th is not None and not th.is_alive():
-                    logger.warning("回收僵尸聊天作业（线程已死但状态仍为 running）: %s", k)
+                    logger.warning("回收僵尸作业（线程已结束但状态仍为 running）: %s", k)
                     if getattr(j, "plan_id", ""):
                         zombie_plans.append(j.plan_id)
-                    _CHAT_JOBS.pop(k, None)
+                    _drop(k)
     for plan_id in zombie_plans:
         try:
             task_plan.note_runtime_error(plan_id, "job_crashed", "作业线程异常退出，计划已保留可恢复")
         except Exception:
-            logger.exception("僵尸作业的任务状态标记失败")
+            logger.exception("僵尸作业关联计划状态更新失败")
 
 
 _APPROVAL_LOCK = threading.Lock()
@@ -10956,6 +10994,16 @@ def start_server(port=8745, token=""):
     # ── 可降级：外部 MCP server 工具（mcp_client → 运行时能力包）──
     # 后台线程装载：外部进程握手可能很慢，不能拖住启动；未配置时不产生任何行为。
     threading.Thread(target=_load_mcp_tools, daemon=True, name="mcp-tools").start()
+    try:
+        def _warm_llm():
+            try:
+                import deepseek_client as _dcw
+                _dcw._prewarm_llm_clients()
+            except Exception:
+                logger.debug("LLM client prewarm failed (degradable)", exc_info=True)
+        threading.Thread(target=_warm_llm, daemon=True, name="llm-prewarm").start()
+    except Exception:
+        logger.debug("llm prewarm thread start failed", exc_info=True)
     if _SCHEDULER_THREAD is None:
         _SCHEDULER_STOP.clear()
         _SCHEDULER_THREAD = threading.Thread(target=_scheduler_loop, daemon=True)

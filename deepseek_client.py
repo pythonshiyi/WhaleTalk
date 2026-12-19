@@ -13,7 +13,7 @@ import queue
 import time
 import uuid
 import weakref
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from concurrent.futures.thread import _threads_queues, _worker  # 内部接口：daemon 化所需
 from datetime import datetime
@@ -1044,7 +1044,8 @@ def _bind_thread_client(client):
 
 
 def _close_client(c):
-    """尽力关闭客户端底层连接池（配置变更重建时回收，避免 TCP/TLS 连接泄漏）。"""
+    if getattr(c, "_uses_shared_client", False):
+        return
     try:
         inner = getattr(c, "client", None)
         if inner is not None and hasattr(inner, "close"):
@@ -5511,11 +5512,87 @@ def _use_native_search_legacy(client, web_search):
     return bool(getattr(client, "is_official", False))
 
 
+# ── 共享 OpenAI/httpx 客户端缓存（降低每轮请求前的固定延迟）──
+# OpenAI() 构造会新建 httpx.Client（加载证书/SSL 上下文），在部分 Windows 机器上
+# 单次构造可达数秒；此前每个请求都重建一次，首字前白等。改为按
+# (api_key, base_url, timeout) 复用同一个 OpenAI 实例 + 共享连接池，
+# 网关会话头改为每次请求通过 extra_headers 传入。
+_LLM_HTTP_LOCK = threading.Lock()
+_LLM_HTTP_CLIENT = None
+_LLM_OPENAI_LOCK = threading.Lock()
+_LLM_OPENAI_CACHE = OrderedDict()
+_LLM_OPENAI_MAX = 12
+
+
+def _llm_http_client():
+    global _LLM_HTTP_CLIENT
+    if _LLM_HTTP_CLIENT is None:
+        with _LLM_HTTP_LOCK:
+            if _LLM_HTTP_CLIENT is None:
+                _LLM_HTTP_CLIENT = httpx.Client(
+                    timeout=None,
+                    limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+                )
+    return _LLM_HTTP_CLIENT
+
+
+def _openai_for(api_key, base_url, timeout=0.0):
+    try:
+        timeout = float(timeout or 0.0)
+    except (TypeError, ValueError):
+        timeout = 0.0
+    base_url = normalize_base_url(base_url) or DEFAULT_BASE_URL
+    if timeout > 0:
+        _t = (10.0, timeout)
+    else:
+        _t = httpx.Timeout(connect=10.0, read=None, write=None, pool=None)
+    key = (str(api_key or ""), base_url, timeout)
+    with _LLM_OPENAI_LOCK:
+        c = _LLM_OPENAI_CACHE.get(key)
+        if c is not None:
+            _LLM_OPENAI_CACHE.move_to_end(key)
+            return c
+    c = OpenAI(api_key=api_key, base_url=base_url, timeout=_t, http_client=_llm_http_client())
+    with _LLM_OPENAI_LOCK:
+        existing = _LLM_OPENAI_CACHE.get(key)
+        if existing is not None:
+            return existing
+        _LLM_OPENAI_CACHE[key] = c
+        while len(_LLM_OPENAI_CACHE) > _LLM_OPENAI_MAX:
+            _LLM_OPENAI_CACHE.popitem(last=False)
+    return c
+
+
+def _prewarm_llm_clients():
+    """启动后台预热：提前构建 httpx/SSL 连接池、当前配置的 OpenAI 客户端与 tokenizer，
+    避免首条消息前白等（实测部分 Windows 机器单次构建就要数秒）。"""
+    try:
+        _llm_http_client()
+    except Exception:
+        logger.debug("prewarm: httpx client failed", exc_info=True)
+    try:
+        import tokens
+        tokens.get_encoder()
+    except Exception:
+        logger.debug("prewarm: tokenizer failed", exc_info=True)
+    try:
+        import config_utils
+        cfg = config_utils.load_config()
+        key = str(cfg.get("api_key") or "").strip()
+        if key:
+            try:
+                to = float(cfg.get("timeout") or 0.0)
+            except (TypeError, ValueError):
+                to = 0.0
+            _openai_for(key, cfg.get("base_url") or DEFAULT_BASE_URL, to)
+    except Exception:
+        logger.debug("prewarm: openai client failed", exc_info=True)
+
+
 class DeepSeekClient:
     def __init__(self, api_key, base_url=DEFAULT_BASE_URL, model=DEFAULT_MODEL, timeout=0.0,
                  gateway_session=None):
         self.api_key = api_key
-        # 规范化：去掉用户误粘的 /chat/completions 尾巴（否则 SDK 会再拼一次）
         base_url = normalize_base_url(base_url) or DEFAULT_BASE_URL
         self.base_url = base_url
         self.model = model
@@ -5524,23 +5601,13 @@ class DeepSeekClient:
         except (TypeError, ValueError):
             timeout = 0.0
         self.timeout = timeout
-        # 请求超时：<=0 = 不限（默认）；仍保留连接超时 10s，读取/写入不设限，
-        # 避免网络正常但生成慢时被中途掐断。
-        if timeout and timeout > 0:
-            _http_timeout = (10.0, timeout)
-        else:
-            _http_timeout = httpx.Timeout(connect=10.0, read=None, write=None, pool=None)
-        # 官方端点标记：决定是否下发 DeepSeek 专属参数（thinking / reasoning_effort
-        # / prefix / strict 等）。第三方 OpenAI 兼容网关一律走通用路径。
         self.is_official = is_official_endpoint(base_url)
-        # 网关专属默认头（OpenCode Go/Zen 需 x-opencode-session；其它网关为 None）。
+        # 网关专用头按请求附加（不写进 OpenAI default_headers），
+        # 让同一 (key, base_url, timeout) 的底层客户端可跨会话/跨请求复用。
         self.gateway_headers = gateway_default_headers(base_url, gateway_session)
-        self.client = OpenAI(
-            api_key=api_key,
-            base_url=base_url,
-            timeout=_http_timeout,
-            **({"default_headers": self.gateway_headers} if self.gateway_headers else {}),
-        )
+        self._gateway_session = str(gateway_session or "")
+        self.client = _openai_for(api_key, base_url, timeout)
+        self._uses_shared_client = True
 
     @staticmethod
     def _sanitize_messages(messages):
@@ -6590,7 +6657,15 @@ class DeepSeekClient:
         for i in range(1, attempts + 1):
             reason = "retry"
             try:
-                return self.client.chat.completions.create(**kwargs)
+                _kw = kwargs
+                _gh = getattr(self, "gateway_headers", None)
+                if _gh:
+                    _hdrs = dict(kwargs.get("extra_headers") or {})
+                    for _k, _v in _gh.items():
+                        _hdrs.setdefault(_k, _v)
+                    _kw = dict(kwargs)
+                    _kw["extra_headers"] = _hdrs
+                return self.client.chat.completions.create(**_kw)
             except RateLimitError as e:
                 last_error = e
                 reason = "rate_limit"

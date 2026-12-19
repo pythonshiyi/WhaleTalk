@@ -170,6 +170,7 @@ function useBackendChat({
   // 每次都 setState 会触发整树重渲染；改为 rAF 帧批量 flush。
   const batchRef = React.useRef({ think: "", text: "", gen: "" });
   const rafRef = React.useRef(null);
+  const flushTimerRef = React.useRef(null);
 
   React.useEffect(() => {
     if (!busy) return;
@@ -212,13 +213,28 @@ function useBackendChat({
         { role: "user", text: userText, time: t0, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) },
         { role: "assistant", think: "", tools: [], text: "", streaming: true, time: t0 }]);
     }
+    // 立即进入可见的等待态：首字返回前状态栏就有反馈（含耗时计时），避免显得卡住
+    setGenState({ on: true, text: "⏳ 已发送，等待模型响应…" });
     if (!stopSignalRef.current || stopSignalRef.current.signal.aborted) stopSignalRef.current = new AbortController();
 
     const targetIdx = () => (isContinue ? continueIdx : -1);
 
-    // rAF 批量 flush：一帧内累积的 thinking/content 增量合并为一次状态更新
+    // 批量 flush：一帧内累积的 thinking/content 增量合并为一次状态更新。
+    // 不能只依赖 requestAnimationFrame——窗口被遮挡/最小化/后台标签时 rAF 会被暂停，
+    // 事件全攒到结束才一次性出现（表现为「卡住，输出完才看到」）。用 rAF + 80ms
+    // 定时器双保险：可见时逐帧刷新，不可见时也按定时器持续推进。
+    const clearFlushTimers = () => {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (flushTimerRef.current) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+    };
     const flushBatch = () => {
-      rafRef.current = null;
+      clearFlushTimers();
       const b = batchRef.current;
       batchRef.current = { think: "", text: "", gen: "" };
       if (!b.think && !b.text && !b.gen) return;
@@ -237,14 +253,13 @@ function useBackendChat({
       batchRef.current.think += patch.think || "";
       batchRef.current.text += patch.text || "";
       if (patch.gen) batchRef.current.gen = patch.gen;
-      if (!rafRef.current) rafRef.current = requestAnimationFrame(flushBatch);
+      if (!rafRef.current && !flushTimerRef.current) {
+        rafRef.current = requestAnimationFrame(flushBatch);
+        flushTimerRef.current = setTimeout(flushBatch, 80);
+      }
     };
     const flushNow = () => {
-      if (rafRef.current) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-        flushBatch();
-      }
+      if (rafRef.current || flushTimerRef.current) flushBatch();
     };
 
     // ── 自动朗读（跟随设置 voice_config.auto_mode：off/on）──
@@ -376,7 +391,7 @@ function useBackendChat({
               }
               acc += chunk;
               feedAuto();
-              scheduleBatch({ text: chunk, gen: "⏳ 等待模型响应…" });
+              scheduleBatch({ text: chunk, gen: "✍ 正在输出…" });
             },
             onToolStart: ({ name, args, id }) => {
               if (!alive || stopRef.current) return;
@@ -589,10 +604,7 @@ function useBackendChat({
       alive = false;
       stopRef.current = true;
       // 取消挂起的 rAF 批处理：防止停止/卸载后下一帧仍执行 updateMsgs（多冒半帧 / 卸载后 setState）
-      if (rafRef.current) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
+      clearFlushTimers();
       // 清空累积缓冲：停止/中断走 AbortError 分支直接 return 不 flushNow，
       // 残留的 think/text 会被下一轮 scheduleBatch 累加进新回复开头（串味）——必须复位。
       batchRef.current = { think: "", text: "", gen: "" };
@@ -1551,6 +1563,8 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
     }
     pendingRef.current = { text, images, files };
     historyRef.current = buildHistory(base.filter((m) => !m.streaming), chatMode);
+    // 发送即回到底部跟随：即便此前翻看历史，也不应错过新回复的流式输出
+    atBottomRef.current = true;
     // 新一轮生成：分配新的 stream_id（后端据此新建独立作业）
     streamIdRef.current = newStreamId();
     // 连续对话：保留已有消息（useBackendChat 在 base 上追加本轮 user+assistant），
@@ -2244,7 +2258,8 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   React.useEffect(() => {
     setRenderStart(Math.max(0, msgs.length - VIRT_WINDOW));
   }, [activeId]);
-  React.useEffect(() => {
+  // 贴底用 layout effect：在浏览器绘制前完成滚动，流式增量不会先蹦到屏外再跳回来
+  React.useLayoutEffect(() => {
     if (msgs.length === 0) return;
     // 会话切换/消息删除后窗口越界：回退窗口覆盖末尾（防全部消息不渲染）
     setRenderStart((s) => (msgs.length <= s ? Math.max(0, msgs.length - VIRT_WINDOW) : s));

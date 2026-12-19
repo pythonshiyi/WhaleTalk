@@ -81,6 +81,21 @@ export default function StatusBar({ mode, onSwitchMode, generating, generatingTe
 
   const flashText = flashMsg?.text || "";
   const busy = !!(flashText || generatingText);
+  // 生成中实时计时：首字等待/长思考期间也让用户看到「在动」，不再怀疑卡死
+  const [genElapsed, setGenElapsed] = React.useState(0);
+  const genStartRef = React.useRef(0);
+  React.useEffect(() => {
+    if (!generating) {
+      genStartRef.current = 0;
+      setGenElapsed((v) => (v === 0 ? v : 0));
+      return undefined;
+    }
+    if (!genStartRef.current) genStartRef.current = Date.now();
+    const tick = () => setGenElapsed(Math.max(0, Math.floor((Date.now() - genStartRef.current) / 1000)));
+    tick();
+    const iv = setInterval(tick, 500);
+    return () => clearInterval(iv);
+  }, [generating]);
 
   const togglePanel = (name) => setPanel((p) => (p === name ? null : name));
 
@@ -135,6 +150,7 @@ export default function StatusBar({ mode, onSwitchMode, generating, generatingTe
           <span className={`st-activity ${flashText ? "is-flash" : "is-live"}`} role="status" aria-live="polite">
             {!flashText && <span className="st-activity-spin" aria-hidden="true" />}
             <span className="st-activity-text">{flashText || generatingText}</span>
+            {generating && !flashText && genElapsed > 0 && <span className="st-tps">· {genElapsed}s</span>}
             {generating && !flashText && tps > 0 && <span className="st-tps">⚡ {tps} tok/s</span>}
           </span>
         ) : (
