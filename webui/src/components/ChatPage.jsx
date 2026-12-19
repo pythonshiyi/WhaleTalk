@@ -158,6 +158,7 @@ function useBackendChat({
   chatMode, webSearch, quietMode, personaId,
   onFinished, stopSignalRef, onPrompt, setGenState,
   continueRef, sessionIdRef, gwSessionRef, streamIdRef, costConfirmedRef, onSession, setGenTps, toast,
+  retryInfoRef, compactNextRef,
 }) {
 
   const updateMsgs = (fn) => {
@@ -1378,6 +1379,8 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
     onSession: (sid) => onSessionRef.current && onSessionRef.current(sid),
     setGenTps,
     toast,
+    retryInfoRef,
+    compactNextRef,
   });
 
   // 会话保存：每次 render 同步到 ref，保证 useBackendChat 用的是最新闭包
@@ -1387,7 +1390,11 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
         toast("✅ 回复完成");
       } else if (error) {
         toast(`⚠️ 发送失败：${error}`);
-        setBackendNote("⚠️ 发送失败：后端未响应，请确认「鲸语 WhaleTalk」服务在运行");
+        const _err = String(error || "").trim();
+        const _offline = /failed to fetch|networkerror|load failed|fetch failed|后端服务未连接|请求超时/i.test(_err);
+        setBackendNote(_offline
+          ? "⚠️ 发送失败：后端未响应，请确认「鲸语 WhaleTalk」服务在运行"
+          : `⚠️ 发送失败：${_err}`);
         return;
       }
       if (!ok) return;

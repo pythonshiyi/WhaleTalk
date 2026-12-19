@@ -7666,7 +7666,7 @@ class _Handler(BaseHTTPRequestHandler):
                 getattr(self, handler)()
             except Exception as e:
                 logger.exception("GET %s 失败", self.path)
-                self._fail(500, e, code=500)
+                self._fail(500, e)
         else:
             # 静态资源；_serve_static 内部先分流直播 HUD（/live/*），再走 SPA 兜底
             self._serve_static(self.path)
@@ -9936,7 +9936,7 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self._drain_unread_body()
             logger.exception("POST %s 失败", self.path)
-            self._fail(500, e, code=500)
+            self._fail(500, e)
 
     def _valid_messages(self, body):
         messages = body.get("messages") or []
