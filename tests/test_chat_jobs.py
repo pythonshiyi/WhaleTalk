@@ -372,6 +372,31 @@ def test_fallback_save_skipped_when_subscriber_present(monkeypatch):
 
 # ── 引擎契约 ─────────────────────────────────────────
 
+def test_job_emits_stage_progress_for_streaming(monkeypatch, tmp_path):
+    """对话作业应推送 stage 阶段事件（连接/等待/思考/输出），供前端过程动画展示。"""
+    _stub_pipeline(monkeypatch)
+    monkeypatch.setattr(api_server, "DATA_DIR", str(tmp_path))
+
+    class _StageFakeClient:
+        def chat(self, messages, **kwargs):
+            if kwargs.get("on_reasoning"):
+                kwargs["on_reasoning"]("思考")
+            if kwargs.get("on_content"):
+                kwargs["on_content"]("回答")
+            return True
+
+    monkeypatch.setattr(api_server._Handler, "_client_from_cfg",
+                        lambda self, body: (_StageFakeClient(), {}))
+    h = _FakeHandler.__new__(_FakeHandler)
+    job = api_server._ChatJob("st-stage", "sid-stage", "gw-stage")
+    body = {"messages": [{"role": "user", "content": "hi"}], "mode": "dialog"}
+    api_server._Handler._run_chat_job_thread(h, job, body, [{"role": "user", "content": "hi"}])
+    stages = [d.get("phase") for _s, e, d in job.events if e == "stage"]
+    for phase in ("connecting", "awaiting", "thinking", "writing"):
+        assert phase in stages, f"缺少 stage.{phase}: {stages}"
+    assert stages.index("connecting") < stages.index("awaiting") < stages.index("thinking") < stages.index("writing")
+
+
 def test_chat_exposes_new_messages_out():
     params = inspect.signature(deepseek_client.DeepSeekClient.chat).parameters
     assert "new_messages_out" in params

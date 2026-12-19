@@ -1541,7 +1541,7 @@ def _parse_steps(text: str, goal: str) -> Tuple[List[Dict[str, Any]], str]:
     return out, strategy
 
 
-def create(client, goal: str, session_id: str, priority: Optional[int] = None) -> TaskPlan:
+def create(client, goal: str, session_id: str, priority: Optional[int] = None, on_stage=None) -> TaskPlan:
     """按当前目标拆步：用户显式步骤优先，其次模型规划，最后本地兜底。"""
     goal = str(goal or "").strip()
     # 规划只需要任务意图，不需要凭证：先脱敏，避免 Cookie/API Key 进入规划请求与计划文件。
@@ -1555,6 +1555,27 @@ def create(client, goal: str, session_id: str, priority: Optional[int] = None) -
         steps = explicit
         strategy = _guess_strategy(goal_safe)
     elif not any(h in goal_safe for h in SIMPLE_HINTS):
+        if on_stage is not None:
+            try:
+                on_stage("planning", "正在搭建执行计划", "拆解目标 · 编排步骤 · 分配依赖")
+            except Exception:
+                logger.debug("planning stage callback failed", exc_info=True)
+        draft_chars = 0
+        last_stage = 0.0
+
+        def _on_plan_delta(t):
+            nonlocal draft_chars, last_stage
+            parts.append(t)
+            draft_chars += len(str(t or ""))
+            now = time.monotonic()
+            if on_stage is not None and now - last_stage >= 0.35:
+                last_stage = now
+                try:
+                    on_stage("planning", "正在搭建执行计划",
+                             f"已起草 {draft_chars} 字执行草案…", chars=draft_chars)
+                except Exception:
+                    logger.debug("planning stage callback failed", exc_info=True)
+
         try:
             client.chat(
                 [
@@ -1565,10 +1586,10 @@ def create(client, goal: str, session_id: str, priority: Optional[int] = None) -
                 json_output=True,
                 max_tokens=1000,
                 temperature=0.2,
-                on_content=lambda t: parts.append(t),
+                on_content=_on_plan_delta,
             )
         except Exception as e:
-            logger.warning("任务规划模型不可用，改用本地拆步：%s", e)
+            logger.warning("任务规划模型不可用，改用本地步进：%s", e)
             parts = []
         steps, strategy = _parse_steps("".join(parts), goal_safe)
     if not steps:
@@ -1600,7 +1621,7 @@ def _looks_like_continuation(goal: str, prev_goal: str) -> bool:
     return len(a & b) / min(len(a), len(b)) >= 0.5
 
 
-def prepare(client, session_id: str, goal: str, priority: Optional[int] = None) -> Optional[TaskPlan]:
+def prepare(client, session_id: str, goal: str, priority: Optional[int] = None, on_stage=None) -> Optional[TaskPlan]:
     """新任务重开；同会话有未完成计划则续跑；不需要拆步时返回 None。"""
     text = str(goal or "")
     prev = None if any(h in text for h in NEW_TASK_HINTS) else find_incomplete(session_id)
@@ -1621,10 +1642,16 @@ def prepare(client, session_id: str, goal: str, priority: Optional[int] = None) 
     # 简单任务不建计划：直接让模型调工具做完。
     if not needs_plan(text):
         return None
-    plan = create(client, text, session_id, priority=priority)
+    plan = create(client, text, session_id, priority=priority, on_stage=on_stage)
     if not plan.steps:
         return None
     save(plan)
+    if on_stage is not None:
+        try:
+            on_stage("planned", "执行计划已生成", f"共 {len(plan.steps)} 步 · 即将开始执行",
+                     steps=len(plan.steps))
+        except Exception:
+            logger.debug("planned stage callback failed", exc_info=True)
     return plan
 
 

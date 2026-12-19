@@ -204,7 +204,7 @@ function useBackendChat({
     };
 
     if (isContinue) {
-      updateMsgs((m) => m.map((x, i) => (i === continueIdx ? { ...x, streaming: true } : x)));
+      updateMsgs((m) => m.map((x, i) => (i === continueIdx ? { ...x, streaming: true, stage: null } : x)));
     } else {
       const t0 = nowClock();
       // 不再保留局部 msg 变量：后续一律经 patchLast 不可变更新，
@@ -296,13 +296,13 @@ function useBackendChat({
         if (needsConfirm) {
           if (costConfirmedRef) costConfirmedRef.current = false;
           if (!isContinue) updateMsgs((m) => (m.length && m[m.length - 1].role === "assistant" ? m.slice(0, -1) : m));
-          updateMsgs((m) => m.map((x, i) => (i === (isContinue ? continueIdx : m.length - 1) ? { ...x, streaming: false } : x)));
+          updateMsgs((m) => m.map((x, i) => (i === (isContinue ? continueIdx : m.length - 1) ? { ...x, streaming: false, stage: null } : x)));
           setBusy(false);
           setGenState({ on: false, text: "" });
           setGenTps(0);
           return;
         }
-        updateMsgs((m) => m.map((x, i) => (i === (isContinue ? continueIdx : m.length - 1) ? { ...x, streaming: false } : x)));
+        updateMsgs((m) => m.map((x, i) => (i === (isContinue ? continueIdx : m.length - 1) ? { ...x, streaming: false, stage: null } : x)));
         setBusy(false);
         setGenState({ on: false, text: "" });
         setGenTps(0);
@@ -474,6 +474,26 @@ function useBackendChat({
               if (isContinue) updateMsgs((m) => m.map((x, i) => (i === continueIdx ? { ...x, retryInfo: info } : x)));
               else patchLast((x) => ({ ...x, retryInfo: info }));
             },
+            onStage: (ev) => {
+              // AI 当前工作阶段（连接/规划/思考/执行工具/输出/重试…）：
+              // 展示过程动画，让长等待（尤其任务规划）可见、可感知
+              if (!alive || stopRef.current) return;
+              const phase = String((ev && ev.phase) || "").trim();
+              if (!phase) return;
+              const stage = {
+                phase,
+                text: String((ev && ev.text) || ""),
+                detail: String((ev && ev.detail) || ""),
+                ...(ev && ev.chars ? { chars: Number(ev.chars) || 0 } : {}),
+                ...(ev && ev.steps ? { steps: Number(ev.steps) || 0 } : {}),
+                ...(ev && ev.tool ? { tool: String(ev.tool) } : {}),
+              };
+              if (isContinue) updateMsgs((m) => m.map((x, i) => (i === continueIdx ? { ...x, stage } : x)));
+              else patchLast((x) => ({ ...x, stage }));
+              const label = stage.text || "";
+              const extra = stage.detail ? (label ? ` · ${stage.detail}` : stage.detail) : "";
+              setGenState({ on: true, text: `${label}${extra}`.trim() || "AI 正在工作…" });
+            },
             onCompressed: (ev) => {
               if (!alive) return;
               if (!isContinue) {
@@ -561,7 +581,7 @@ function useBackendChat({
               const _retried = Math.max(0, Number(meta && meta.retried) || 0);
               retryInfoRef.current = null;
               updateMsgs((m) => m.map((x, i) => (i === (isContinue ? continueIdx : m.length - 1)
-                ? { ...x, error: _errText, errorCode: _code, errorRetried: _retried, retryInfo: null, streaming: false }
+                ? { ...x, error: _errText, errorCode: _code, errorRetried: _retried, retryInfo: null, streaming: false, stage: null }
                 : x)));
               setBusy(false);
               setGenState({ on: false, text: "" });
@@ -1619,7 +1639,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
     continueRef.current = { active: false, idx: -1 };
     // R3：主动停止也标记中断，消息上会出现「继续」入口，而不是无声消失
     setMsgs((m) => m.map((x) => (x.streaming
-      ? { ...x, streaming: false, interrupted: true } : x)));
+      ? { ...x, streaming: false, interrupted: true, stage: null } : x)));
     setBusy(false);
     setGenStateThrottled({ on: false, text: "" });
     setGenTps(0);

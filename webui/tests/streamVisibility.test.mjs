@@ -45,3 +45,34 @@ describe("流式可见性与响应速度", () => {
     assert.ok(chat.includes("atBottomRef.current = true"));
   });
 });
+
+describe("AI 工作过程可视化（stage 动画）", () => {
+  const api = read("api.js");
+  const chat = read("components/ChatPage.jsx");
+  const msg = read("components/Message.jsx");
+  const act = read("components/ActivityStage.jsx");
+  const css = read("app.css");
+
+  it("SSE stage 事件贯通 api.js → ChatPage → Message", () => {
+    assert.ok(api.includes('ev.type === "stage"'));
+    assert.ok(api.includes("handlers.onStage?.(ev)"));
+    assert.ok(chat.includes("onStage: (ev) =>"));
+    assert.ok(chat.includes("{ ...x, stage }"));
+    assert.ok(msg.includes("ActivityStage"));
+    assert.ok(msg.includes("msg.streaming && msg.stage"));
+  });
+
+  it("规划阶段展示搭建过程节点与起草进度", () => {
+    for (const phase of ["connecting", "preparing", "planning", "planned", "awaiting", "thinking", "writing", "tool", "retrying", "compacting"]) {
+      assert.ok(act.includes(phase), `缺少阶段 ${phase}`);
+    }
+    assert.ok(act.includes("act-build"));
+    assert.ok(act.includes("已起草"));
+    assert.ok(act.includes("fmtSecs"));
+    assert.ok(css.includes(".act-stage"));
+    assert.ok(css.includes("@keyframes actNode"));
+    assert.ok(css.includes("@keyframes actScan"));
+    assert.ok(css.includes("@keyframes actSweep"));
+    assert.ok(css.includes("prefers-reduced-motion"));
+  });
+});

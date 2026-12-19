@@ -36,7 +36,7 @@ const REQUEST_TIMEOUT = 15000;
  * tool_duration→name+duration；usage→usage 对象；compressed→removed_turns 等；
  * ask/approval→id/kind/提示语；error→message。
  * @typedef {Object} SSEEvent
- * @property {"reasoning"|"content"|"tool_start"|"tool"|"tool_duration"|"usage"|"metrics"|"compressed"|"notice"|"retry"|"ask_request"|"approval_request"|"plan_request"|"task_plan"|"task_recall"|"needs_confirmation"|"interrupted"|"replay_end"|"session"|"done"|"error"} type 事件类型
+ * @property {"reasoning"|"content"|"tool_start"|"tool"|"tool_duration"|"usage"|"metrics"|"compressed"|"notice"|"retry"|"stage"|"ask_request"|"approval_request"|"plan_request"|"task_plan"|"task_recall"|"needs_confirmation"|"interrupted"|"replay_end"|"session"|"done"|"error"} type 事件类型
  * @property {string} [text] 增量文本
  * @property {string} [name] 工具名
  * @property {Object} [args] 工具参数
@@ -44,6 +44,11 @@ const REQUEST_TIMEOUT = 15000;
  * @property {number} [duration] 工具耗时（秒）
  * @property {{prompt:number, completion:number, cache_hit:number, cache_miss:number}} [usage] token 用量与缓存命中
  * @property {Object} [metrics] 实时速率统计（首次字延迟/输出 tok/s 等）
+ * @property {string} [phase] stage 事件阶段（connecting/preparing/planning/planned/awaiting/thinking/writing/tool/retrying/compacting）
+ * @property {string} [detail] stage 事件副文案（进度/说明）
+ * @property {number} [chars] planning 阶段已起草字数
+ * @property {number} [steps] planned 阶段计划总步数
+ * @property {string} [tool] tool 阶段工具名
  * @property {{removed_turns:number, removed_msgs?:number, mode:string, archived_path?:string}} [compressed] 上下文压缩信息
  * @property {string} [id] 审批/询问请求 id（回传 /v1/respond）
  * @property {string} [kind] 审批类别（ask/approval）
@@ -82,6 +87,7 @@ const REQUEST_TIMEOUT = 15000;
  * @property {(ev:SSEEvent)=>void} [onCompressed] 上下文已压缩
  * @property {(ev:SSEEvent)=>void} [onNotice] 生成过程的可见提示（截断/循环防护/未正常完成等）
  * @property {(ev:SSEEvent)=>void} [onRetry] 模型网关自动重试进度（429/网络/5xx/备用网关）
+ * @property {(ev:SSEEvent)=>void} [onStage] AI 当前工作阶段（连接/规划/思考/执行工具/输出/重试…）
  * @property {(ev:SSEEvent)=>void} [onAskRequest] 询问（需 POST /v1/respond 回传）
  * @property {(ev:SSEEvent)=>void} [onApprovalRequest] 审批请求
  * @property {(ev:SSEEvent)=>void} [onPlanRequest] 工具批计划确认（steps，可编辑参数后回传）
@@ -486,6 +492,7 @@ function dispatchSSE(handlers, ev) {
   else if (ev.type === "compressed") handlers.onCompressed?.(ev);
   else if (ev.type === "notice") handlers.onNotice?.(ev);
   else if (ev.type === "retry") handlers.onRetry?.(ev);
+  else if (ev.type === "stage") handlers.onStage?.(ev);
   else if (ev.type === "ask_request") handlers.onAskRequest?.(ev);
   else if (ev.type === "approval_request") handlers.onApprovalRequest?.(ev);
   else if (ev.type === "plan_request") handlers.onPlanRequest?.(ev);

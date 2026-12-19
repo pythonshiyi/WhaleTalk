@@ -8,6 +8,7 @@ import { extractTurnArtifacts } from "../extractProducts.js";
 import { buildTurnFlow } from "../segmentNotes.js";
 import { resolveErrorKind, errorActions, retryTipText } from "../errorKinds.js";
 import { Icon } from "./icons.jsx";
+import ActivityStage from "./ActivityStage.jsx";
 
 import { silentWarn } from "../quiet.js";
 
@@ -628,10 +629,11 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
           {!msg.streaming && totalMs > 0 && <span className="msg-time">· ⏱ {fmtMs(totalMs)}</span>}
         </div>
 
+        {msg.streaming && msg.stage && <ActivityStage stage={msg.stage} />}
         <TaskPlanBlock plan={msg.taskPlan} onControl={onPlanControl} />
         <TaskRecallBlock card={msg.taskRecall} />
         <PlanBlock plan={msg.plan} tools={msg.tools} />
-        {msg.streaming && !msg.think && !msg.text && stepCount === 0 && !(msg.plan && msg.plan.length) && (
+        {msg.streaming && !msg.stage && !msg.think && !msg.text && stepCount === 0 && !(msg.plan && msg.plan.length) && !msg.taskPlan && (
           <div className="stream-wait" role="status" aria-live="polite">
             <span className="stream-wait-dots" aria-hidden="true"><i /><i /><i /></span>
             <span>正在连接模型并思考…</span>

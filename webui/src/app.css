@@ -5177,3 +5177,128 @@ body.wt-popout { margin: 0; background: var(--bg-0); overflow: hidden; }
   border-bottom: 1px solid rgba(var(--brand-rgb), .25);
   font-size: var(--fs-xs); color: var(--text-2);
 }
+
+
+/* ===== 活动舞台（AI 过程可视化）：连接 / 任务规划搭建 / 思考 / 工具 / 输出 / 重试 ===== */
+.act-stage {
+  position: relative;
+  display: flex; align-items: flex-start; gap: 14px;
+  margin: 2px 0 10px;
+  padding: 12px 14px;
+  border-radius: var(--r-lg);
+  border: 1px solid rgba(var(--act-rgb), .28);
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgba(var(--act-rgb), .15), transparent 55%),
+    linear-gradient(180deg, var(--bg-1), var(--bg-2));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .03);
+  overflow: hidden;
+  --act-rgb: var(--brand-rgb);
+  --act-c: var(--brand);
+}
+.act-stage.act-brand { --act-rgb: var(--brand-rgb); --act-c: var(--brand); }
+.act-stage.act-ai { --act-rgb: var(--ai-rgb); --act-c: var(--ai); }
+.act-stage.act-ok { --act-rgb: var(--ok-rgb); --act-c: var(--ok); }
+.act-stage.act-warn { --act-rgb: var(--warn-rgb); --act-c: var(--warn); }
+.act-stage::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: radial-gradient(240px 90px at 14% 50%, rgba(var(--act-rgb), .12), transparent 70%);
+}
+.act-orb { position: relative; width: 46px; height: 46px; flex-shrink: 0; display: grid; place-items: center; }
+.act-orb svg { width: 100%; height: 100%; overflow: visible; }
+.act-ring { fill: none; stroke: var(--act-c); transform-box: fill-box; transform-origin: center; }
+.act-ring-1 { stroke-width: 1.4; stroke-dasharray: 6 8; opacity: .55; animation: actSpin 6s linear infinite; }
+.act-ring-2 { stroke-width: 1; stroke-dasharray: 2 6; opacity: .45; animation: actSpin 3.6s linear infinite reverse; }
+.act-core { fill: var(--act-c); opacity: .88; filter: drop-shadow(0 0 6px var(--act-c)); transform-box: fill-box; transform-origin: center; animation: actPulse 1.8s ease-in-out infinite; }
+.act-sat { fill: var(--act-c); filter: drop-shadow(0 0 4px var(--act-c)); transform-box: view-box; transform-origin: 32px 32px; animation: actSpin 2.4s linear infinite; }
+.act-orb-ic { position: absolute; inset: 0; display: grid; place-items: center; color: var(--act-c); }
+@keyframes actSpin { to { transform: rotate(360deg); } }
+@keyframes actPulse {
+  0%, 100% { transform: scale(.82); opacity: .72; }
+  50% { transform: scale(1.12); opacity: 1; }
+}
+.act-main { position: relative; z-index: 1; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.act-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.act-title { font-size: var(--fs-sm); font-weight: 700; color: var(--text-1); letter-spacing: .2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-dots { display: inline-flex; gap: 3px; align-items: center; flex-shrink: 0; }
+.act-dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--act-c); opacity: .25; animation: actDot 1.2s ease-in-out infinite; }
+.act-dots i:nth-child(2) { animation-delay: .16s; }
+.act-dots i:nth-child(3) { animation-delay: .32s; }
+@keyframes actDot {
+  0%, 80%, 100% { opacity: .22; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2px); }
+}
+.act-time {
+  margin-left: auto; flex-shrink: 0;
+  font-family: var(--font-mono); font-size: var(--fs-3xs); color: var(--act-c);
+  background: rgba(var(--act-rgb), .12); border: 1px solid rgba(var(--act-rgb), .25);
+  padding: 1px 7px; border-radius: var(--r-full); font-variant-numeric: tabular-nums;
+}
+.act-sub { font-size: var(--fs-xs); color: var(--text-2); line-height: 1.55; word-break: break-word; }
+.act-build {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-top: 3px; padding: 6px 8px;
+  border-radius: var(--r-md);
+  background: rgba(var(--act-rgb), .07);
+  border: 1px dashed rgba(var(--act-rgb), .26);
+}
+.act-node {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: var(--fs-3xs); color: var(--text-2); white-space: nowrap;
+  opacity: .35;
+  animation: actNode 2.8s var(--ease) infinite;
+  animation-delay: calc(var(--i) * .42s);
+}
+.act-node i {
+  width: 13px; height: 13px; border-radius: 50%; display: grid; place-items: center;
+  font-style: normal; font-size: 8px; line-height: 1; font-weight: 700;
+  color: transparent; background: rgba(var(--act-rgb), .16);
+  border: 1px solid rgba(var(--act-rgb), .42);
+}
+.act-link {
+  width: 18px; height: 2px; border-radius: 2px;
+  background: linear-gradient(90deg, var(--act-c), rgba(var(--act-rgb), .15));
+  transform-origin: left center; opacity: .2;
+  animation: actLink 2.8s var(--ease) infinite;
+  animation-delay: calc(var(--i) * .42s);
+}
+@keyframes actNode {
+  0%, 12% { opacity: .3; transform: translateY(2px) scale(.96); }
+  28%, 78% { opacity: 1; transform: translateY(0) scale(1); }
+  94%, 100% { opacity: .3; transform: translateY(0) scale(.97); }
+}
+@keyframes actLink {
+  0%, 18% { transform: scaleX(0); opacity: .15; }
+  36%, 82% { transform: scaleX(1); opacity: .9; }
+  95%, 100% { transform: scaleX(1); opacity: .15; }
+}
+.act-plan-done .act-node { opacity: 1; animation: none; color: var(--text-1); }
+.act-plan-done .act-node i { background: var(--ok); border-color: var(--ok); color: var(--ok-text, #04121f); }
+.act-plan-done .act-link { opacity: .8; animation: none; background: linear-gradient(90deg, var(--ok), rgba(var(--ok-rgb), .25)); }
+.act-draft {
+  display: flex; align-items: center; gap: 8px; margin-top: 2px;
+  font-size: var(--fs-3xs); color: var(--text-3); font-variant-numeric: tabular-nums;
+}
+.act-draft-bar { position: relative; width: 96px; height: 4px; border-radius: var(--r-full); background: rgba(var(--act-rgb), .14); overflow: hidden; flex-shrink: 0; }
+.act-draft-bar i { position: absolute; inset: 0; width: 45%; border-radius: inherit; background: linear-gradient(90deg, transparent, var(--act-c), transparent); animation: actSweep 1.4s linear infinite; }
+@keyframes actSweep { from { transform: translateX(-110%); } to { transform: translateX(240%); } }
+.act-draft-done { color: var(--ok); }
+.act-scan {
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(105deg, transparent 35%, rgba(var(--act-rgb), .10) 50%, transparent 65%);
+  transform: translateX(-100%);
+  animation: actScan 2.6s ease-in-out infinite;
+}
+@keyframes actScan { 0%, 55% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+
+@media (max-width: 640px) {
+  .act-stage { padding: 10px 11px; gap: 10px; }
+  .act-orb { width: 38px; height: 38px; }
+  .act-link { width: 10px; }
+  .act-build { gap: 4px; padding: 5px 6px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .act-ring-1, .act-ring-2, .act-sat, .act-core, .act-dots i, .act-scan,
+  .act-node, .act-link, .act-draft-bar i { animation: none !important; }
+  .act-node { opacity: 1; }
+  .act-link { opacity: .8; transform: none; }
+}

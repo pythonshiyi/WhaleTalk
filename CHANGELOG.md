@@ -4,6 +4,14 @@
 
 ## 未发版（2026-12-17）—— 🔑 首启 Key 向导 + 🧯 错误分级与一键处置
 
+### 🎬 AI 工作过程可视化（阶段动画 · 任务规划搭建过程可见）
+
+- **后端阶段事件**：`/v1/chat/stream` 新增 SSE `stage` 事件（`phase` / `text` / `detail` / `chars` / `steps` / `tool`），覆盖 connecting / preparing / planning / planned / awaiting / thinking / writing / tool / retrying / compacting；`task_plan.create/prepare` 支持 `on_stage` 回调，规划流式输出时约每 0.35s 推送已起草字数，计划生成后推送步数。
+- **前端活动舞台**：新增 `webui/src/components/ActivityStage.jsx`——轨道粒子、扫描光带、阶段计时；规划阶段展示「理解目标 → 拆解步骤 → 编排依赖 → 准备执行」节点依次点亮 + 起草字数进度条，完成后节点打勾并显示步数，随后过渡到任务计划卡片；思考 / 输出 / 工具 / 重试各有图标与配色，`prefers-reduced-motion` 自动降级。
+- **状态互通**：阶段事件同步驱动底部状态栏文案；`api.js` 的 SSE 类型与派发、`ChatPage`、`Message` 全链路接通；流式结束 / 停止 / 出错自动清理 `stage`。
+- 回归：`tests/test_activity_stage.py`、`tests/test_chat_jobs.py`、`webui/tests/streamVisibility.test.mjs`；无头 Chromium 实测规划 4 节点依次点亮、起草字数递增、计划卡出现、思考与正文渐进输出。
+
+
 ### ⚡ 流式响应速度与可见性优化（首字更快 · 不再「卡住」）
 
 - **后端首字延迟**：按 `(api_key, base_url, timeout)` 复用共享 `httpx` 连接池与 OpenAI 客户端；OpenCode 网关会话头改为按请求 `extra_headers` 注入，不再为每个会话重建客户端；启动后台预热客户端与 tokenizer；流式事件落盘改为复用文件句柄 + 缓冲（不再每个 token 都 `open/write/close`）。

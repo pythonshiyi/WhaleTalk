@@ -10298,6 +10298,7 @@ class _Handler(BaseHTTPRequestHandler):
             # 避免「前端另存一份」与兜底落盘各生成一个 id）。
             send("session", {"id": job.sid, "stream_id": job.id})
             _save_progress(force=True)  # 先落一版（仅本轮 user）：此刻起即使进程被杀也不丢会话
+            send("stage", {"phase": "connecting", "text": "正在连接模型网关", "detail": "建立安全会话并准备模型上下文"})
             client, cfg = self._client_from_cfg(body)
             kb = self._budget_block(cfg)
             if kb:
@@ -10329,6 +10330,7 @@ class _Handler(BaseHTTPRequestHandler):
             _compact_req = bool(body.get("compact_context"))
             _cfg_compress = cfg
             if _compact_req:
+                send("stage", {"phase": "compacting", "text": "正在压缩上下文", "detail": "摘要早期对话并保留关键约束"})
                 _cfg_compress = dict(cfg)
                 _cfg_compress["max_context_tokens"] = 1
                 _cfg_compress["max_context_chars"] = 1
@@ -10357,7 +10359,19 @@ class _Handler(BaseHTTPRequestHandler):
                     _priority = body.get("task_priority")
                     if _priority is None:
                         _priority = task_plan.priority_from_goal(_goal)
-                    task_plan_obj = task_plan.prepare(client, job.sid, _goal, priority=_priority)
+                    send("stage", {"phase": "preparing", "text": "正在理解任务", "detail": "分析目标并准备执行计划"})
+
+                    def _on_plan_stage(phase, text, detail="", **extra):
+                        try:
+                            payload = {"phase": phase, "text": text, "detail": detail}
+                            payload.update(extra)
+                            send("stage", payload)
+                        except Exception:
+                            logger.debug("stage callback failed", exc_info=True)
+
+                    task_plan_obj = task_plan.prepare(
+                        client, job.sid, _goal, priority=_priority, on_stage=_on_plan_stage
+                    )
                     if task_plan_obj is not None:
                         job.plan_id = task_plan_obj.plan_id
                         task_plan.bind_stream(task_plan_obj.plan_id, job.id)
@@ -10400,6 +10414,7 @@ class _Handler(BaseHTTPRequestHandler):
             # 本轮速率统计（TTFT/输出速率/输入输出，跨工具轮累计）：最后一次即为本轮终值，
             # 供会话落盘与会话级「本会话」展示。
             last_metrics = {}
+            _stage_once = {"thinking": False, "writing": False}
 
             def _on_metrics(m):
                 try:
@@ -10409,14 +10424,30 @@ class _Handler(BaseHTTPRequestHandler):
                     pass
                 send("metrics", m)
 
+            def _on_reasoning(t):
+                if not _stage_once["thinking"]:
+                    _stage_once["thinking"] = True
+                    send("stage", {"phase": "thinking", "text": "模型正在深度思考", "detail": "分析问题并推导解法"})
+                send("reasoning", {"text": t})
+
             def _on_content(t):
+                if not _stage_once["writing"]:
+                    _stage_once["writing"] = True
+                    send("stage", {"phase": "writing", "text": "正在输出回答", "detail": "结果将逐字实时呈现"})
                 send("content", {"text": t})
                 reply_parts.append(t)
                 _save_progress()
 
+            def _on_tool_start(n, a, cid=None):
+                send("stage", {"phase": "tool", "text": f"正在执行工具：{n}", "detail": "等待工具返回结果", "tool": n})
+                send("tool_start", {"name": n, "args": a, "id": cid})
+
             def _on_tool(n, a, r, cid=None):
                 nonlocal task_plan_obj
                 send("tool", {"name": n, "args": a, "result": r, "id": cid})
+                _stage_once["thinking"] = False
+                _stage_once["writing"] = False
+                send("stage", {"phase": "thinking", "text": f"正在分析 {n} 的执行结果", "detail": "已完成工具调用"})
                 _tool_bookkeeping(n, a, r)
                 _save_progress(force=True)
                 # 步骤验收工具执行后，立刻把最新计划推给前端（进度条实时更新）
@@ -10448,14 +10479,19 @@ class _Handler(BaseHTTPRequestHandler):
                     n = int(payload.get("attempt") or 0)
                     _retry_state["count"] = max(_retry_state["count"], n)
                     send("retry", payload)
+                    send("stage", {
+                        "phase": "retrying",
+                        "text": f"网关繁忙，{payload.get('wait_s', 1)} 秒后自动重试",
+                        "detail": f"第 {n}/{payload.get('max_retries', 0)} 次 · {payload.get('reason') or 'retry'}",
+                    })
                 except Exception:
                     logger.exception("推送重试进度失败（可降级）")
 
             kwargs.update({
-                "on_reasoning": lambda t: send("reasoning", {"text": t}),
+                "on_reasoning": _on_reasoning,
                 "on_content": _on_content,
                 "on_retry": _on_retry,
-                "on_tool_start": lambda n, a, cid=None: send("tool_start", {"name": n, "args": a, "id": cid}),
+                "on_tool_start": _on_tool_start,
                 "on_tool": _on_tool,
                 "on_tool_duration": lambda n, d, cid=None: send("tool_duration", {"name": n, "duration": d, "id": cid}),
                 "on_usage": lambda u: (send("usage", u), _record_usage(u, cfg, body), _usage_acc.append(u)),
@@ -10481,6 +10517,8 @@ class _Handler(BaseHTTPRequestHandler):
                 # 本轮新增消息（供断连兜底做「只追加本轮」的落盘，避免长会话丢历史）
                 "new_messages_out": generated,
             })
+            if _slot_ok:
+                send("stage", {"phase": "awaiting", "text": "模型正在思考并准备响应", "detail": "首字即将到达"})
             ok = client.chat(messages, **kwargs) if _slot_ok else False
             if (_slot_ok and task_plan_obj is not None and not ok
                     and not job.stop_event.is_set()):
@@ -10538,6 +10576,7 @@ class _Handler(BaseHTTPRequestHandler):
                 _resume = {"role": "user", "content": task_plan.resume_prompt(latest)}
                 messages.append(_resume)
                 generated.append(_resume)
+                send("stage", {"phase": "awaiting", "text": "正在继续执行任务", "detail": f"自动续跑第 {_auto_continue} 轮"})
                 ok = client.chat(messages, **kwargs)
                 if not ok and not job.stop_event.is_set():
                     _p, _wait, _blocked = task_plan.note_runtime_error(
