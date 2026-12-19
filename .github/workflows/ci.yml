@@ -106,6 +106,10 @@ jobs:
           npm run build
       - name: UI smoke (boot only, no API key)
         run: python tools/e2e_smoke.py --boot-only
+      - name: Install Playwright Chromium
+        run: python -m playwright install chromium
+      - name: UI flow smoke (stream / command palette / stage trace persistence)
+        run: python tools/ui_smoke_e2e.py
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -132,3 +136,6 @@ jobs:
       - name: Test webui
         working-directory: webui
         run: npm test
+      - name: Performance baseline
+        working-directory: webui
+        run: npm run perf

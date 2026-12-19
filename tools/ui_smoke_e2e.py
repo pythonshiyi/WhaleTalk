@@ -154,6 +154,7 @@ def main():
                 browser.close()
                 return 1
             print("PASS: 流式思考 + 正文增量渲染正常")
+            page.wait_for_timeout(900)  # 等 done 后前端异步保存完成
             # 会话已自动落盘
             req = urllib.request.Request(
                 f"http://127.0.0.1:{port}/v1/sessions",
@@ -166,6 +167,23 @@ def main():
                 browser.close()
                 return 1
             print("PASS: 会话自动落盘")
+            # 阶段时间线随会话落盘（历史会话可回放阶段瀑布）
+            matched = next((x for x in sessions if "冒烟测试" in str(x.get("name") or "")), None)
+            sid = (matched or {}).get("id") or ""
+            msgs = []
+            if sid:
+                req_m = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/v1/sessions/{sid}/messages",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                with urllib.request.urlopen(req_m, timeout=5) as r:
+                    msgs = json.loads(r.read().decode("utf-8")).get("messages") or []
+            stg = next((m.get("stages") for m in msgs if m.get("role") == "assistant" and m.get("stages")), None)
+            if not stg or not all(isinstance(x.get("elapsed_ms"), int) for x in stg):
+                print("FAIL: 阶段时间线未随会话落盘或缺少 elapsed_ms")
+                browser.close()
+                return 1
+            print(f"PASS: 阶段时间线持久化（{len(stg)} 个阶段）")
             # 命令面板 3.0：拼音匹配动作 -> 切换主题 -> 新建对话
             page.keyboard.press("Control+k")
             page.wait_for_selector(".cmdk-input", timeout=5000)

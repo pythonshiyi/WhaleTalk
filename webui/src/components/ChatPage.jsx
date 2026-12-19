@@ -40,6 +40,20 @@ function mq(query) {
 // 工具参数中的「路径类」键：这些键的值若为绝对路径，视为本会话产物来源。
 const PRODUCT_PATH_KEYS = ["path", "output", "file", "filename", "dst", "dest", "target", "dir", "out"];
 
+// 阶段时间线落盘格式（与后端 _save_session 白名单字段一致，控制大小）
+function toSavedStages(log) {
+  if (!Array.isArray(log) || !log.length) return null;
+  const rows = [];
+  for (const s of log.slice(-96)) {
+    if (!s || !s.phase) continue;
+    const row = { phase: String(s.phase).slice(0, 24), elapsed_ms: Math.max(0, Number(s.elapsed_ms) || 0) };
+    const txt = String(s.text || "").trim().slice(0, 60);
+    if (txt) row.text = txt;
+    rows.push(row);
+  }
+  return rows.length ? rows : null;
+}
+
 // 落盘用消息链：与 buildMessageChain 结构一致，但额外携带 usage/metrics（速率统计），
 // 且**仅用于保存**——绝不送入模型（避免未知字段导致 API 400）。
 function toSaveMessages(msgs) {
@@ -63,6 +77,8 @@ function toSaveMessages(msgs) {
       if (m.segs && m.segs.length) am.segs = m.segs;
       if (m.usage) am.usage = m.usage;
       if (m.metrics) am.metrics = m.metrics;
+      const _stg = toSavedStages(m.stageLog);
+      if (_stg) am.stages = _stg;
       if (m.tools && m.tools.length) {
         am.tool_calls = m.tools.map((t, i) => ({
           id: `call_${i}`,
@@ -785,9 +801,10 @@ function useDataSources() {
               streaming: false,
               // 多段输出的分段锚点（用于重载后还原「↳ 基于第 N 步」）
               ...(Array.isArray(m.segs) && m.segs.length ? { segs: m.segs } : {}),
-              // 历史会话回显：单条用量/速率
+              // 历史会话回显：单条用量/速率 + 阶段时间线（阶段瀑布回放）
               usage: m.usage,
               metrics: m.metrics,
+              stageLog: Array.isArray(m.stages) ? m.stages : [],
             };
             asstByOrig.set(origIdx, obj);
             mapped.push(obj);
@@ -867,7 +884,8 @@ function computeLiveActivity(msgs) {
   const turns = [];
   msgs.forEach((m, i) => {
     if (!m || m.role !== "assistant") return;
-    if (!((m.tools && m.tools.length > 0) || m.streaming)) return;
+    const hasStages = !!(Array.isArray(m.stageLog) && m.stageLog.length);
+    if (!((m.tools && m.tools.length > 0) || m.streaming || hasStages)) return;
     const steps = mapSteps(m);
     const failed = steps.filter((s) => s.status === "failed").length;
     turns.push({
@@ -875,6 +893,7 @@ function computeLiveActivity(msgs) {
       time: m.time || "",
       steps,
       stages: Array.isArray(m.stageLog) ? m.stageLog : [],
+      total_ms: Number((m.metrics && m.metrics.total_ms) || 0) || 0,
       streaming: !!m.streaming,
       failed,
       label: m.streaming ? "AI 正在执行" : failed ? "含失败步骤" : "已完成",
@@ -1825,6 +1844,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
               // 用量/速率随消息落盘（历史会话回显；后端据此汇总会话级统计）
               ...(msg.usage ? { usage: msg.usage } : {}),
               ...(msg.metrics ? { metrics: msg.metrics } : {}),
+              ...(toSavedStages(msg.stageLog) ? { stages: toSavedStages(msg.stageLog) } : {}),
             },
             ...toolMsgs,
           ],
@@ -2067,6 +2087,24 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
       silentWarn(e, "ChatPage.taskResume");
       toast("⚠️ 恢复任务失败：" + ((e && e.message) || "后端未连接"));
     }
+  };
+
+  // 任务计划 → 执行轨迹：打开侧栏「轨迹」并定位到该计划所在轮次（历史阶段瀑布/工具瀑布）
+  const openPlanTrace = async (plan) => {
+    if (!plan) return;
+    setTaskCenterOpen(false);
+    setAuxOpen(true);
+    setAuxTab("trace");
+    if (plan.session_id && plan.session_id !== activeId && !busy) {
+      await onPickSession(plan.session_id);
+    }
+    const list = getMsgs();
+    let idx = -1;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const tp = list[i] && list[i].taskPlan;
+      if (tp && String(tp.plan_id || "") === String(plan.plan_id || "")) { idx = i; break; }
+    }
+    setTraceTurn({ turn: idx, at: Date.now() });
   };
 
   // R1：浏览器刷新 / 崩溃后自动从断点接回上一次流式作业。
@@ -3021,6 +3059,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
         onControl={handlePlanControl}
         onResume={resumeTaskPlan}
         onSync={syncTaskPlan}
+        onTrace={openPlanTrace}
         onRollback={handlePlanRollback}
       />
     </div>

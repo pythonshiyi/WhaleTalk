@@ -10,6 +10,7 @@
     "test": "node runTests.mjs",
     "test:fast": "node runTests.mjs --fast",
     "perf": "node perf/bench.mjs",
+    "e2e": "python ../tools/ui_smoke_e2e.py",
     "typecheck": "tsc --noEmit -p jsconfig.json"
   },
   "dependencies": {

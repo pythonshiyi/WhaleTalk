@@ -4,6 +4,16 @@
 
 ## 未发版（2026-12-17）—— 🔑 首启 Key 向导 + 🧯 错误分级与一键处置
 
+### 🗺 第 4 轮 A：可观测性闭环与工作流直达（v3.35）
+
+- **阶段时间线持久化**：`_save_session` / `_load_session_messages` 白名单新增 `stages`（phase + elapsed_ms + 60 字内文案，最多 96 条）；`ChatPage` 的 `toSavedStages` 随会话保存 `stageLog`，重开历史会话由 `pickSession` 恢复 `stageLog`，TracePanel 在刷新/重开后仍能回放阶段瀑布；仅有阶段日志（无工具）的轮次也进入轨迹面板，`total_ms` 提供末段时长。
+- **作业执行轨迹 API**：`jobs.fold_stages(events)` 从作业事件流提取阶段时间线，`build_record` 写入 `stages`；新增 `GET /v1/jobs/<id>/trace`（阶段 + 步骤 + 用量 + 状态），`api.js` 增加 `jobTrace(id)`。
+- **任务中心直达轨迹**：计划卡新增「执行轨迹」入口；`ChatPage.openPlanTrace` 打开侧栏轨迹页并定位到该计划所在轮次（跨会话自动先切会话）。
+- **设置页搜索快捷入口**：高级模式按 `/` 聚焦设置搜索框（输入态不拦截），清空按钮带无障碍标签。
+- **E2E 冒烟扩展**：发送完成后轮询会话消息，断言 `stages` 已随会话落盘且每条带 `elapsed_ms`。
+- 回归：新增 `tests/test_trace_persist.py`、`webui/tests/round4a.test.mjs`；前端 44/44 套件、typecheck、build、E2E 冒烟、相关 pytest 全部通过。
+
+
 ### 🔭 全链路阶段可观测性（v3.34）：阶段时间线瀑布 + 作业耗时戳
 
 - **后端**：`/v1/chat/stream` 的 `stage` 事件追加 `elapsed_ms`（距作业创建毫秒），不改变既有字段；作业阶段从连接 → 规划 → 思考 → 工具 → 输出均有精确时间点。

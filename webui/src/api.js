@@ -933,6 +933,11 @@ export async function jobDetail(id) {
   return api(`/v1/jobs/${encodeURIComponent(String(id))}`);
 }
 
+/** 作业执行轨迹（阶段时间线 + 工具步骤 + 用量） @param {string} id */
+export async function jobTrace(id) {
+  return api(`/v1/jobs/${encodeURIComponent(String(id))}/trace`);
+}
+
 /** 当前仍在生成的后台聊天作业（不含正文/参数）
  * @returns {Promise<{jobs:Array<{id:string,session_id:string,seconds:number,last_tool:string,events:number}>}>} */
 export async function runningJobs() {

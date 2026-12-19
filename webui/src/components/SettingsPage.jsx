@@ -1063,6 +1063,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
     onTab?.(next);
   }, [onTab]);
   const [search, setSearch] = React.useState("");
+  const searchRef = React.useRef(null);
   const q = search.trim().toLowerCase();
   const matchedOtherTabs = q ? TAB_INDEX.filter((t) => t.keys.toLowerCase().includes(q) && t.id !== tab) : [];
   const [cfg, setCfg] = React.useState(null);
@@ -1074,6 +1075,20 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
   const [baseUrlDraft, setBaseUrlDraft] = React.useState(null);
   const [apiKeyDraft, setApiKeyDraft] = React.useState(null);
   const [loadErr, setLoadErr] = React.useState("");
+
+  // 高级模式按「/」快速聚焦设置搜索（输入框内不拦截）
+  React.useEffect(() => {
+    if (mode !== "advanced") return undefined;
+    const onKey = (e) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mode]);
 
   // 外部深链（创作 → 公众号写作 / 通知 → 权限）必须直接落在高级模式的对应标签，
   // 不能被上次留下的「简单模式」挡在模型预设页。
@@ -1371,12 +1386,13 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
         <>
           <div className="set-searchbar">
             <input
+              ref={searchRef}
               className="set-select set-combo"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="🔍 搜索设置（如：依赖、大脑、语音、备份…）"
             />
-            {search && <button className="msg-op" onClick={() => setSearch("")}>✕</button>}
+            {search && <button className="msg-op" aria-label="清空搜索" title="清空搜索" onClick={() => setSearch("")}>✕</button>}
           </div>
           {q && (
             matchedOtherTabs.length > 0 ? (

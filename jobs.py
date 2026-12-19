@@ -125,6 +125,30 @@ def fold_events(events):
     return steps
 
 
+def fold_stages(events):
+    """从作业事件流提取阶段时间线 [{phase, elapsed_ms, text}]（供 /v1/jobs/<id>/trace）。"""
+    out = []
+    for item in events or []:
+        if not isinstance(item, (list, tuple)) or len(item) < 3:
+            continue
+        _seq, event, data = item[0], item[1], item[2]
+        if event != "stage" or not isinstance(data, dict):
+            continue
+        phase = str(data.get("phase") or "").strip()[:24]
+        if not phase:
+            continue
+        try:
+            ems = int(data.get("elapsed_ms") or 0)
+        except (TypeError, ValueError):
+            ems = 0
+        row = {"phase": phase, "elapsed_ms": max(0, ems)}
+        text = _preview(data.get("text") or "", 60)
+        if text:
+            row["text"] = text
+        out.append(row)
+    return out[:96]
+
+
 def build_record(job, *, user_text="", model="", usage=None, error=""):
     """由作业对象构造一条可持久化的记录。
 
@@ -151,6 +175,7 @@ def build_record(job, *, user_text="", model="", usage=None, error=""):
         "model": str(model or ""),
         "user_text": _preview(user_text, 120),
         "steps": steps,
+        "stages": fold_stages(events),
         "step_count": len(steps),
         "failed_count": failed,
         "usage": {k: u.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens") if u.get(k) is not None},

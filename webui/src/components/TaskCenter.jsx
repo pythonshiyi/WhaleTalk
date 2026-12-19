@@ -69,7 +69,7 @@ function ArtifactItem({ plan, art, onRollback }) {
   );
 }
 
-function PlanCard({ plan, onControl, onResume, onSync, onRollback }) {
+function PlanCard({ plan, onControl, onResume, onSync, onRollback, onTrace }) {
   const active = ["queued", "running", "paused", "blocked"].includes(plan.status);
   const pct = plan.total ? Math.round((plan.done / plan.total) * 100) : 0;
   const rt = plan.runtime || {};
@@ -105,6 +105,9 @@ function PlanCard({ plan, onControl, onResume, onSync, onRollback }) {
         {active && <button onClick={() => onControl(plan.plan_id, "cancel")}>取消</button>}
         {rt.stream_id && (
           <button onClick={() => onSync(plan)}>同步进度</button>
+        )}
+        {onTrace && (
+          <button onClick={() => onTrace(plan)} title="查看该任务的阶段时间线与工具执行瀑布">执行轨迹</button>
         )}
         {plan.status !== "cancelled" && (
           <button className="tc-primary" onClick={() => onResume(plan)}>续跑</button>
@@ -156,7 +159,7 @@ function PlanCard({ plan, onControl, onResume, onSync, onRollback }) {
   );
 }
 
-export default function TaskCenter({ open, onClose, plans = [], loading, queue = [], recoverable = 0, onRefresh, onControl, onResume, onSync, onRollback }) {
+export default function TaskCenter({ open, onClose, plans = [], loading, queue = [], recoverable = 0, onRefresh, onControl, onResume, onSync, onRollback, onTrace }) {
   const [filter, setFilter] = React.useState("all");
   // 任务中心打开且存在运行中/排队计划时，5s 自动刷新进度（无需手动点刷新）
   React.useEffect(() => {
@@ -193,7 +196,7 @@ export default function TaskCenter({ open, onClose, plans = [], loading, queue =
           {loading && <div className="tc-empty">正在加载任务计划…</div>}
           {!loading && shown.length === 0 && <div className="tc-empty">这里还没有任务计划。任务模式下多步任务会自动生成计划。</div>}
           {shown.map((p) => <PlanCard key={p.plan_id} plan={p} onControl={onControl}
-            onResume={onResume} onSync={onSync} onRollback={onRollback} />)}
+            onResume={onResume} onSync={onSync} onRollback={onRollback} onTrace={onTrace} />)}
         </div>
       </aside>
     </>

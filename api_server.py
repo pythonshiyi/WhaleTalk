@@ -7228,6 +7228,26 @@ class _Handler(BaseHTTPRequestHandler):
                             segs.append({"i": _i, "n": _n})
                     if segs:
                         item["segs"] = segs
+                # 阶段时间线：历史会话回放阶段瀑布（与 _save_session 白名单一致）
+                if isinstance(m.get("stages"), list):
+                    stg = []
+                    for st in m["stages"][:96]:
+                        if not isinstance(st, dict):
+                            continue
+                        ph = str(st.get("phase") or "").strip()[:24]
+                        if not ph:
+                            continue
+                        try:
+                            ems = int(st.get("elapsed_ms") or 0)
+                        except (TypeError, ValueError):
+                            ems = 0
+                        row = {"phase": ph, "elapsed_ms": max(0, ems)}
+                        txt = str(st.get("text") or "").strip()[:60]
+                        if txt:
+                            row["text"] = txt
+                        stg.append(row)
+                    if stg:
+                        item["stages"] = stg
                 msgs.append(item)
             return {
                 "id": str(d.get("id") or sid),
@@ -7528,6 +7548,27 @@ class _Handler(BaseHTTPRequestHandler):
                         cleaned_segs.append({"i": _i, "n": _n})
                 if cleaned_segs:
                     item["segs"] = cleaned_segs
+            # 阶段时间线（阶段名 + 到达毫秒 + 短文案）：随消息落盘，历史会话可回放阶段瀑布
+            stg = m.get("stages")
+            if isinstance(stg, list):
+                cleaned_stg = []
+                for st in stg[:96]:
+                    if not isinstance(st, dict):
+                        continue
+                    ph = str(st.get("phase") or "").strip()[:24]
+                    if not ph:
+                        continue
+                    try:
+                        ems = int(st.get("elapsed_ms") or 0)
+                    except (TypeError, ValueError):
+                        ems = 0
+                    row = {"phase": ph, "elapsed_ms": max(0, ems)}
+                    txt = str(st.get("text") or "").strip()[:60]
+                    if txt:
+                        row["text"] = txt
+                    cleaned_stg.append(row)
+                if cleaned_stg:
+                    item["stages"] = cleaned_stg
             clean.append(item)
         raw_sid = str(body.get("id") or "").strip()
         sid = self._safe_sid(raw_sid)
@@ -8084,6 +8125,29 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/v1/jobs/running":
             self._json(200, {"jobs": _running_job_snapshot()})
+            return
+        if path.startswith("/v1/jobs/") and path.endswith("/trace"):
+            jid = path[len("/v1/jobs/"):-len("/trace")]
+            rec = _jobs_mod.get_job(jid)
+            if not rec:
+                self._json(404, {"error": "job not found"})
+            else:
+                self._json(200, {
+                    "id": rec.get("id", ""),
+                    "session_id": rec.get("session_id", ""),
+                    "status": rec.get("status", ""),
+                    "started_at": rec.get("started_at", ""),
+                    "ended_at": rec.get("ended_at", ""),
+                    "duration_s": rec.get("duration_s", 0),
+                    "model": rec.get("model", ""),
+                    "user_text": rec.get("user_text", ""),
+                    "stages": rec.get("stages") or [],
+                    "steps": rec.get("steps") or [],
+                    "step_count": rec.get("step_count", 0),
+                    "failed_count": rec.get("failed_count", 0),
+                    "usage": rec.get("usage") or {},
+                    "error": rec.get("error", ""),
+                })
             return
         jid = path[len("/v1/jobs/"):] if path.startswith("/v1/jobs/") else ""
         rec = _jobs_mod.get_job(jid)
