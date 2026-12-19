@@ -146,10 +146,26 @@ function buildRules(name) {
 const MAX_HIGHLIGHT_CHARS = 300000;   // 超大块直接转义不烧高亮（防御性上限）
 const MAX_MATCHES_PER_RULE = 200000;  // 单规则匹配数上限（防退化输入耗尽内存）
 
+const HL_CACHE = new Map();
+const HL_CACHE_MAX = 32;
+const HL_CACHE_MAX_CHARS = 24000;
+let _hlCacheChars = 0;
+
 export function highlight(code, lang) {
+  code = String(code == null ? "" : code);
   const name = getLang(lang);
   if (name === "plaintext") return escapeHtml(code);
   if (code.length > MAX_HIGHLIGHT_CHARS) return escapeHtml(code);
+  const cacheable = code.length <= HL_CACHE_MAX_CHARS;
+  const cacheKey = cacheable ? name + "\u0000" + code : "";
+  if (cacheable) {
+    const hit = HL_CACHE.get(cacheKey);
+    if (hit !== undefined) {
+      HL_CACHE.delete(cacheKey);
+      HL_CACHE.set(cacheKey, hit);
+      return hit;
+    }
+  }
   const rules = buildRules(name);
   const streams = rules.map((r) => {
     const arr = [];
@@ -186,7 +202,17 @@ export function highlight(code, lang) {
     out.push(`<span class="hl-${best.s.cls}">${escapeHtml(code.slice(st, en))}</span>`);
     pos = en;
   }
-  return out.join("");
+  const html = out.join("");
+  if (cacheable) {
+    HL_CACHE.set(cacheKey, html);
+    _hlCacheChars += cacheKey.length;
+    while (HL_CACHE.size > HL_CACHE_MAX || _hlCacheChars > 240000) {
+      const oldest = HL_CACHE.keys().next().value;
+      HL_CACHE.delete(oldest);
+      _hlCacheChars -= oldest.length;
+    }
+  }
+  return html;
 }
 
 export { getLang };

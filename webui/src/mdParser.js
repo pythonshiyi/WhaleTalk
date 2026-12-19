@@ -245,9 +245,24 @@ function tryCollectDetails(lines, i, depth) {
 // 纯段落，内容不丢、不再向下递归。
 const MAX_MD_DEPTH = 32;
 
+const PARSE_CACHE = new Map();
+const PARSE_CACHE_MAX = 24;
+const PARSE_CACHE_MAX_CHARS = 60000;
+let _parseCacheChars = 0;
+
 export function parseMarkdown(text, opts = {}) {
   const depth = opts.__depth || 0;
-  const lines = String(text == null ? "" : text).split("\n");
+  const src = String(text == null ? "" : text);
+  const cacheable = depth === 0 && src.length <= PARSE_CACHE_MAX_CHARS;
+  if (cacheable) {
+    const hit = PARSE_CACHE.get(src);
+    if (hit !== undefined) {
+      PARSE_CACHE.delete(src);
+      PARSE_CACHE.set(src, hit);
+      return hit;
+    }
+  }
+  const lines = src.split("\n");
   if (depth > MAX_MD_DEPTH) return { blocks: [{ t: "p", lines }] };
   const blocks = [];
   const defs = new Map();
@@ -345,5 +360,15 @@ export function parseMarkdown(text, opts = {}) {
   if (defs.size) {
     blocks.push({ t: "footnotes", defs: [...defs.entries()].map(([id, text]) => ({ id, text })) });
   }
-  return { blocks };
+  const result = { blocks };
+  if (cacheable) {
+    PARSE_CACHE.set(src, result);
+    _parseCacheChars += src.length;
+    while (PARSE_CACHE.size > PARSE_CACHE_MAX || _parseCacheChars > PARSE_CACHE_MAX_CHARS * 6) {
+      const oldest = PARSE_CACHE.keys().next().value;
+      PARSE_CACHE.delete(oldest);
+      _parseCacheChars -= oldest.length;
+    }
+  }
+  return result;
 }

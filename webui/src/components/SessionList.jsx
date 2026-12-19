@@ -7,7 +7,7 @@ import ContextMenu, { useContextMenu } from "./ContextMenu.jsx";
 import { silentWarn } from "../quiet.js";
 import { tagColorClass } from "../tagColor.js";
 
-export default function SessionList({ sessions, activeId, onPick, onClose, onDelete, onPin, onRename, onEditTags, onExport, onImport, onBatchDelete, onBatchPin, onBatchTag, hasMore, total, onLoadMore }) {
+function SessionListInner({ sessions, activeId, onPick, onClose, onDelete, onPin, onRename, onEditTags, onExport, onImport, onBatchDelete, onBatchPin, onBatchTag, hasMore, total, onLoadMore }) {
   const [q, setQ] = React.useState("");
   const [tagFilter, setTagFilter] = React.useState(null);
   const [editingId, setEditingId] = React.useState(null);
@@ -359,3 +359,5 @@ export default function SessionList({ sessions, activeId, onPick, onClose, onDel
     </aside>
   );
 }
+
+export default React.memo(SessionListInner);

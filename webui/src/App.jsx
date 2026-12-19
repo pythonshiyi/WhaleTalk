@@ -1,4 +1,5 @@
 import React, { lazy, Suspense } from "react";
+import { flushSync } from "react-dom";
 import Sidebar from "./components/Sidebar.jsx";
 import FirstRunPage from "./components/FirstRunPage.jsx";
 import ChatPage, { BackendBanner } from "./components/ChatPage.jsx";
@@ -197,29 +198,83 @@ export default function App() {
     } catch (e) { silentWarn(e, "App"); }
   };
 
+  // 页面切换：优先使用 View Transitions API（平滑的旧页淡出 + 新页上浮），
+  // 不支持 / 用户偏好减少动效时直接切页；懒加载页面在空闲时预取，避免过渡中卡在 Suspense。
+  const pageRef = React.useRef(page);
+  pageRef.current = page;
+  const runPageChange = React.useCallback((next, before) => {
+    if (!next) {
+      if (typeof before === "function") before();
+      return;
+    }
+    const apply = () => {
+      if (typeof before === "function") before();
+      setPage(next);
+    };
+    if (next === pageRef.current) { apply(); return; }
+    const reduce = typeof window !== "undefined" && typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (typeof document === "undefined" || typeof document.startViewTransition !== "function" || reduce) {
+      apply();
+      return;
+    }
+    try {
+      document.startViewTransition(() => {
+        flushSync(() => {
+          if (typeof before === "function") before();
+          setPage(next);
+        });
+      });
+    } catch (e) {
+      silentWarn(e, "App");
+      apply();
+    }
+  }, []);
+  const goPage = React.useCallback((next) => runPageChange(next), [runPageChange]);
+
+  React.useEffect(() => {
+    const warm = () => {
+      try {
+        import("./components/Pages.jsx").catch(() => {});
+        import("./components/CreatePage.jsx").catch(() => {});
+      } catch (e) { silentWarn(e, "App"); }
+    };
+    if (typeof window === "undefined") return undefined;
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(warm, { timeout: 2500 });
+      return () => { try { window.cancelIdleCallback(id); } catch (e) { silentWarn(e, "App"); } };
+    }
+    const t = setTimeout(warm, 1200);
+    return () => clearTimeout(t);
+  }, []);
+
   // 全局导航：命令面板 / 待处理收件箱 / 后台任务条共用。
   const navigate = React.useCallback((dest) => {
     if (!dest || typeof dest !== "object") return;
-    if (dest.workbenchTab) setWorkbenchTab(dest.workbenchTab);
-    if (dest.createTab) setCreateTab(dest.createTab);
-    if (dest.settingsTab) setSettingsTab(dest.settingsTab);
-    if (dest.focusField != null) setSettingsFocus(String(dest.focusField));
-    if (dest.toolQuery != null) setAbilitiesQuery(String(dest.toolQuery));
-    if (dest.assetPath != null) setAssetPath(String(dest.assetPath));
-    if (dest.sessionId != null) setOpenSessionId(dest.sessionId);
-    if (dest.personaId != null) setOpenPersonaId(dest.personaId);
-    if (dest.prompt != null) setApplyPrompt(dest.prompt);
-    if (dest.page) setPage(dest.page);
-  }, []);
+    const apply = () => {
+      if (dest.workbenchTab) setWorkbenchTab(dest.workbenchTab);
+      if (dest.createTab) setCreateTab(dest.createTab);
+      if (dest.settingsTab) setSettingsTab(dest.settingsTab);
+      if (dest.focusField != null) setSettingsFocus(String(dest.focusField));
+      if (dest.toolQuery != null) setAbilitiesQuery(String(dest.toolQuery));
+      if (dest.assetPath != null) setAssetPath(String(dest.assetPath));
+      if (dest.sessionId != null) setOpenSessionId(dest.sessionId);
+      if (dest.personaId != null) setOpenPersonaId(dest.personaId);
+      if (dest.prompt != null) setApplyPrompt(dest.prompt);
+    };
+    if (dest.page) runPageChange(dest.page, apply);
+    else apply();
+  }, [runPageChange]);
 
   // 会话页「去设置」：可带目标标签/字段（如 {tab:"model", focusField:"api_key"}）
   const goSettings = React.useCallback((opts) => {
-    if (opts && typeof opts === "object") {
-      if (opts.tab) setSettingsTab(opts.tab);
-      if (opts.focusField != null) setSettingsFocus(String(opts.focusField));
-    }
-    setPage("settings");
-  }, []);
+    runPageChange("settings", () => {
+      if (opts && typeof opts === "object") {
+        if (opts.tab) setSettingsTab(opts.tab);
+        if (opts.focusField != null) setSettingsFocus(String(opts.focusField));
+      }
+    });
+  }, [runPageChange]);
 
   const loadRunningJobs = React.useCallback(async () => {
     try {
@@ -270,7 +325,7 @@ export default function App() {
             <ToastProvider>
               <DialogHost />
               <div className="app">
-                <Sidebar page={page} onPage={setPage} onNavigate={navigate} runningCount={runningJobs.length} />
+                <Sidebar page={page} onPage={goPage} onNavigate={navigate} runningCount={runningJobs.length} />
                 <main className="app-main">
                   <BackendBanner />
                   <InstallBanner />
@@ -295,7 +350,7 @@ export default function App() {
                   <DepsBanner
                     onGoSettings={() => {
                       try { window.location.hash = "#deps"; } catch (e) { silentWarn(e, "App"); }
-                      setPage("settings");
+                            runPageChange("settings");
                     }}
                   />
                   <ErrorBoundary>
@@ -306,7 +361,7 @@ export default function App() {
                         独立作业线程，切页/关标签/多标签页都不会打断。 */}
                     <div className="chat-keepalive" hidden={page !== "chat"}>
                       <ChatPage
-                        onGoWorkbench={() => setPage("workbench")}
+                        onGoWorkbench={() => runPageChange("workbench")}
                         onGoSettings={goSettings}
                         applyPrompt={applyPrompt}
                         onApplyDone={() => setApplyPrompt(null)}
@@ -326,12 +381,10 @@ export default function App() {
                           tab={workbenchTab}
                           onTab={setWorkbenchTab}
                           onApply={(text) => {
-                            setApplyPrompt(text);
-                            setPage("chat");
+                            runPageChange("chat", () => { setApplyPrompt(text); });
                           }}
                           onPickSession={(id) => {
-                            setOpenSessionId(id);
-                            setPage("chat");
+                            runPageChange("chat", () => { setOpenSessionId(id); });
                           }}
                         />
                       );
@@ -342,8 +395,7 @@ export default function App() {
                         <P
                           initialQuery={abilitiesQuery}
                           onAskTool={(name) => {
-                            setApplyPrompt(`请解释工具 ${name} 的用途、参数和一个最小调用示例；先不要执行它。`);
-                            setPage("chat");
+                            runPageChange("chat", () => { setApplyPrompt(`请解释工具 ${name} 的用途、参数和一个最小调用示例；先不要执行它。`); });
                           }}
                         />
                       );
@@ -355,16 +407,13 @@ export default function App() {
                           tab={createTab}
                           onTab={setCreateTab}
                           onChatPersona={(persona) => {
-                            setOpenPersonaId(persona.id);
-                            setPage("chat");
+                            runPageChange("chat", () => { setOpenPersonaId(persona.id); });
                           }}
                           onApply={(text) => {
-                            setApplyPrompt(text);
-                            setPage("chat");
+                            runPageChange("chat", () => { setApplyPrompt(text); });
                           }}
                           onGoWechat={() => {
-                            setSettingsTab("wechat");
-                            setPage("settings");
+                            runPageChange("settings", () => { setSettingsTab("wechat"); });
                           }}
                           assetPath={assetPath}
                         />
@@ -379,14 +428,12 @@ export default function App() {
                           focusField={settingsFocus}
                           onFocusDone={() => setSettingsFocus(null)}
                           onGoPrompts={() => {
-                            setCreateTab("prompts");
-                            setPage("create");
+                            runPageChange("create", () => { setCreateTab("prompts"); });
                           }}
-                          onGoAbilities={() => setPage("abilities")}
+                          onGoAbilities={() => runPageChange("abilities")}
                           onOpenSession={(sid) => {
                             if (!sid) return;
-                            setOpenSessionId(sid);
-                            setPage("chat");
+                            runPageChange("chat", () => { setOpenSessionId(sid); });
                           }}
                           quietMode={quietMode}
                           onToggleQuiet={toggleQuiet}

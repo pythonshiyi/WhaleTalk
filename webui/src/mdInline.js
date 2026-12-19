@@ -71,15 +71,30 @@ const TOKEN_RE = new RegExp(
 
 const MAX_DEPTH = 5;
 
-// 注意：parseInline 递归时每层必须持有独立 RegExp 实例——
-// 共享同一全局正则会让内层 exec 破坏外层 lastIndex，导致死循环。
+// 每层递归持有独立 RegExp 实例并复用（内层递归不会破坏外层 lastIndex）；
+// 首次使用时才分配，不再每次 parseInline 都 new RegExp。
 const TOKEN_RE_SRC = TOKEN_RE.source;
+const RE_BY_DEPTH = [];
+const INLINE_CACHE = [];
+const INLINE_CACHE_MAX = 128;
+const INLINE_CACHE_MAX_CHARS = 4000;
 
 function parseInline(text, depth = 0) {
   const tokens = [];
   if (text == null) return tokens;
   text = String(text);
-  const re = new RegExp(TOKEN_RE_SRC, "g");
+  const cacheable = text.length <= INLINE_CACHE_MAX_CHARS;
+  const cache = INLINE_CACHE[depth] || (INLINE_CACHE[depth] = new Map());
+  if (cacheable) {
+    const hit = cache.get(text);
+    if (hit !== undefined) {
+      cache.delete(text);
+      cache.set(text, hit);
+      return hit;
+    }
+  }
+  const re = RE_BY_DEPTH[depth] || (RE_BY_DEPTH[depth] = new RegExp(TOKEN_RE_SRC, "g"));
+  re.lastIndex = 0;
   let pos = 0;
   let m;
   while ((m = re.exec(text))) {
@@ -131,6 +146,10 @@ function parseInline(text, depth = 0) {
     pos = m.index + full.length;
   }
   if (pos < text.length) tokens.push({ t: "txt", v: text.slice(pos) });
+  if (cacheable) {
+    cache.set(text, tokens);
+    if (cache.size > INLINE_CACHE_MAX) cache.delete(cache.keys().next().value);
+  }
   return tokens;
 }
 

@@ -118,7 +118,7 @@ function Tokens({ tokens }) {
 const Inline = React.memo(({ text }) => <Tokens tokens={parseInline(text)} />);
 
 // ── 代码块（高亮 + 复制）────────────────────────
-function CodeBlock({ lang, code }) {
+function CodeBlockImpl({ lang, code }) {
   const [copied, setCopied] = React.useState(false);
   const html = useMemo(() => highlight(code, lang), [code, lang]);
   return (
@@ -144,6 +144,8 @@ function CodeBlock({ lang, code }) {
 }
 
 // ── 表格（对齐感知）────────────────────────
+const CodeBlock = React.memo(CodeBlockImpl);
+
 function Table({ b }) {
   const alignStyle = (a) =>
     a ? { textAlign: a === "c" ? "center" : a === "r" ? "right" : "left" } : undefined;
@@ -349,7 +351,7 @@ function useGatedText(text, streaming, costRef) {
 }
 
 // ── 主组件 ─────────────────────────
-export default function Markdown({ text, deferCode = false, streaming = false }) {
+function Markdown({ text, deferCode = false, streaming = false }) {
   const costRef = React.useRef(0);
   const shown = useGatedText(text, streaming, costRef);
   const blocks = useMemo(() => {
@@ -358,12 +360,14 @@ export default function Markdown({ text, deferCode = false, streaming = false })
     costRef.current = nowMs() - t0;      // 供下一次节流决策（自适应）
     return b;
   }, [shown]);
-  return (
-    <div className="md">
-      {blocks.map((b, i) => {
-        if (b.t === "code-open" && deferCode) return null;
-        return <Block key={i} b={b} />;
-      })}
-    </div>
-  );
+  // 流式文本被节流（shown 未变）时 blocks 引用不变：复用已生成的元素树，
+  // 避免每帧重新 map 并 diff 整篇长文；代码块等子组件各自 React.memo。
+  const rendered = useMemo(() => blocks.map((b, i) => {
+    if (b.t === "code-open" && deferCode) return null;
+    return <Block key={i} b={b} />;
+  }), [blocks, deferCode]);
+  return <div className="md">{rendered}</div>;
 }
+export default React.memo(Markdown, (a, b) =>
+  a.text === b.text && a.deferCode === b.deferCode && a.streaming === b.streaming
+);

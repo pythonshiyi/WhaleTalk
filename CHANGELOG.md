@@ -4,6 +4,15 @@
 
 ## 未发版（2026-12-17）—— 🔑 首启 Key 向导 + 🧯 错误分级与一键处置
 
+### 🧭 页面统一视觉 + View Transitions + 前端渲染性能（v3.31）
+
+- **设置 / 工作台 / 创作 / 能力页统一视觉**：页面标题渐变 + 底部分隔光条；统一分段胶囊标签（`.ab-tabs/.ab-tab`）；卡片统一 16px 圆角、渐变表面、内高光与悬浮光晕过渡；区块标题统一发光竖条；设置导航玻璃卡 + 选中流光条；工作台总览条/快捷行动图标胶囊；角色卡头像悬浮弹性缩放与渐入；搜索/筛选控件统一圆角与聚焦反馈。
+- **页面切换过渡（View Transitions API）**：`App.jsx` 新增 `runPageChange()`（`document.startViewTransition` + `flushSync`），切页时页面区域 `view-transition-name: app-page` 做旧页淡出上移 + 新页上浮，侧栏/状态栏保持静止；不支持或 `prefers-reduced-motion` 时自动直接切换；空闲预取 `Pages` / `CreatePage` 懒加载 chunk；所有页面切换入口统一收敛到 `runPageChange`。
+- **Markdown 解析性能**：`parseMarkdown` / `parseInline` / `highlight` / `parseMath` 增加有界 LRU 缓存；行内解析按递归深度独立复用 RegExp（不再每次 `new RegExp`）；`Markdown` 组件 `React.memo` + `useMemo` 复用已渲染元素树，`CodeBlock` 独立 memo。
+- **长会话滚动与流式渲染**：滚动监听改为原生 passive + rAF 合并（移除 React `onScroll`）；`renderStart` 仅在跨窗口边界时更新 state；`Composer` / `SessionList` 包装 `React.memo` 并用稳定回调壳隔离闭包，流式增量刷新时跳过侧栏与输入区重渲染。
+- 回归：`webui/tests/renderPerf.test.mjs`；无头 Chromium E2E 验证 View Transition 4 次触发、会话打开/切换/发送正常、140 条长会话窗口加载与回到底部正常。
+
+
 ### 🎨 UI 视觉与动效升级（v3.30 第一批：光感层次 · 微交互 · 沉浸空态）
 
 - **整体氛围**：对话区层叠极光背景（主题 token 自适应 6 套主题）；全局细圆滚动条与选区高亮；页面统一背景层次。

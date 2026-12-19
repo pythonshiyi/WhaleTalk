@@ -34,7 +34,7 @@ function fmtSize(n) {
 const MAX_UPLOAD_BYTES = 48 * 1024 * 1024;
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|ico|avif|svg)$/i;
 
-export default React.forwardRef(function Composer({ busy, onSend, onStop, isTask = true }, ref) {
+const ComposerInner = React.forwardRef(function Composer({ busy, onSend, onStop, isTask = true }, ref) {
   const [text, setText] = React.useState("");
   const [cmdOpen, setCmdOpen] = React.useState(false);   // 统一命令菜单（指令/命令/插件）
   const [slashQuery, setSlashQuery] = React.useState("");  // 输入 /xxx 时的命令过滤词
@@ -658,3 +658,5 @@ export default React.forwardRef(function Composer({ busy, onSend, onStop, isTask
     </div>
   );
 });
+
+export default React.memo(ComposerInner);

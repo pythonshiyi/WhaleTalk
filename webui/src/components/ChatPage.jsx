@@ -1236,26 +1236,31 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   // （已完整落盘，重开会话可查看）。防止 msgs 数组随会话长度无限增长。
   const MAX_LIVE_TURNS = 40;
   const [renderStart, setRenderStart] = React.useState(0);
+  const renderStartRef = React.useRef(0);
+  renderStartRef.current = renderStart;
   const atBottomRef = React.useRef(true);
-  // 滚动处理节流：scroll 事件每秒可触发上百次，而「要不要显示回到底部按钮」的结果
-  // 只在跨过阈值时变化。原实现每个事件都 setState（React 需比对一次 + 可能重渲染
-  // 整个 60 条消息列表）。现在：atBottomRef 立刻更新（发送时依赖它，不能延迟），
-  // 而 setShowJump 合并到每帧一次、且值不变时完全不动状态。
-  const scrollRafRef = React.useRef(0);
-  const onScrollThrottled = React.useCallback((e) => {
-    const el = e.currentTarget;
-    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 120;
-    atBottomRef.current = atBottom;
-    if (scrollRafRef.current) return;
-    scrollRafRef.current = requestAnimationFrame(() => {
-      scrollRafRef.current = 0;
-      if (!el || !el.isConnected) return;      // 已卸载/切页：不再改状态
-      const need = !atBottomRef.current && el.scrollHeight > el.clientHeight + 240;
-      setShowJump((prev) => (prev === need ? prev : need));
-    });
-  }, []);
-  React.useEffect(() => () => {
-    if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+  // 长会话滚动优化：原生 passive 监听 + rAF 合并，不经过 React 合成事件层；
+  // atBottomRef 立即更新（发送依赖它），setShowJump 仅跨阈值时更新一次。
+  React.useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return undefined;
+    let raf = 0;
+    const onScroll = () => {
+      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 120;
+      atBottomRef.current = atBottom;
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (!el.isConnected) return;
+        const need = !atBottomRef.current && el.scrollHeight > el.clientHeight + 240;
+        setShowJump((prev) => (prev === need ? prev : need));
+      });
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, []);
   const topSentinelRef = React.useRef(null);
   const pendingScrollRef = React.useRef(null);
@@ -2281,13 +2286,20 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   // 贴底用 layout effect：在浏览器绘制前完成滚动，流式增量不会先蹦到屏外再跳回来
   React.useLayoutEffect(() => {
     if (msgs.length === 0) return;
-    // 会话切换/消息删除后窗口越界：回退窗口覆盖末尾（防全部消息不渲染）
-    setRenderStart((s) => (msgs.length <= s ? Math.max(0, msgs.length - VIRT_WINDOW) : s));
-    // 新消息到来：用户在底部则贴底 + 窗口覆盖末尾；不在底部则保持阅读位置
     const sc = scrollRef.current;
+    const tail = Math.max(0, msgs.length - VIRT_WINDOW);
+    let s = renderStartRef.current;
+    let changed = false;
+    // 会话切换/消息删除后窗口越界：回退窗口覆盖末尾（防全部消息不渲染）
+    if (msgs.length <= s) { s = tail; changed = true; }
+    // 新消息到来：用户在底部则贴底 + 窗口覆盖末尾；不在底部则保持阅读位置
     if (sc && atBottomRef.current) {
+      if (tail > s) { s = tail; changed = true; }
       sc.scrollTop = sc.scrollHeight;
-      setRenderStart((s) => (s + VIRT_WINDOW < msgs.length ? Math.max(0, msgs.length - VIRT_WINDOW) : s));
+    }
+    if (changed) {
+      renderStartRef.current = s;
+      setRenderStart(s);
     }
   }, [msgs]);
   // 顶部哨兵：滚动到窗口顶部时加载更早消息
@@ -2321,6 +2333,39 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   const isTask = mode === "task";
   const activePersona = personas.find((p) => p.id === personaId);
 
+  // 稳定回调壳：把随状态变化的闭包放进 ref，让 SessionList / Composer 在流式
+  // 增量刷新 ChatPage 时由 React.memo 跳过重渲染（长会话滚动不必每帧重画侧栏/输入区）。
+  const composerCbRef = React.useRef({});
+  composerCbRef.current = { onSend, onStop };
+  const composerOnSend = React.useCallback((...args) => composerCbRef.current.onSend?.(...args), []);
+  const composerOnStop = React.useCallback((...args) => composerCbRef.current.onStop?.(...args), []);
+
+  const slCbRef = React.useRef({});
+  slCbRef.current = {
+    onPick: onPickSession,
+    onClose: () => setListOpen(false),
+    onDelete: onDeleteSession,
+    onPin: onPinSession,
+    onRename: onRenameSession,
+    onEditTags,
+    onExport: onExportSession,
+    onImport: onImportSession,
+    onBatchDelete: onBatchDeleteSessions,
+    onBatchPin: onBatchPinSessions,
+    onBatchTag: onBatchTagSessions,
+    onLoadMore: loadMoreSessions,
+  };
+  const slStable = React.useMemo(() => {
+    const mk = (k) => (...args) => slCbRef.current[k]?.(...args);
+    return {
+      onPick: mk("onPick"), onClose: mk("onClose"), onDelete: mk("onDelete"),
+      onPin: mk("onPin"), onRename: mk("onRename"), onEditTags: mk("onEditTags"),
+      onExport: mk("onExport"), onImport: mk("onImport"),
+      onBatchDelete: mk("onBatchDelete"), onBatchPin: mk("onBatchPin"),
+      onBatchTag: mk("onBatchTag"), onLoadMore: mk("onLoadMore"),
+    };
+  }, []);
+
   return (
     <div className="chat-page">
       <SpeakingPill />
@@ -2330,20 +2375,20 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
           <SessionList
             sessions={sessions}
             activeId={activeId}
-            onPick={onPickSession}
-            onClose={() => setListOpen(false)}
-            onDelete={onDeleteSession}
-            onPin={onPinSession}
-            onRename={onRenameSession}
-            onEditTags={onEditTags}
-            onExport={onExportSession}
-            onImport={onImportSession}
-            onBatchDelete={onBatchDeleteSessions}
-            onBatchPin={onBatchPinSessions}
-            onBatchTag={onBatchTagSessions}
+            onPick={slStable.onPick}
+            onClose={slStable.onClose}
+            onDelete={slStable.onDelete}
+            onPin={slStable.onPin}
+            onRename={slStable.onRename}
+            onEditTags={slStable.onEditTags}
+            onExport={slStable.onExport}
+            onImport={slStable.onImport}
+            onBatchDelete={slStable.onBatchDelete}
+            onBatchPin={slStable.onBatchPin}
+            onBatchTag={slStable.onBatchTag}
             hasMore={sessionsHasMore}
             total={sessionsTotal}
-            onLoadMore={loadMoreSessions}
+            onLoadMore={slStable.onLoadMore}
           />
         )}
         <div className="chat-main" onPaste={onPasteFiles}>
@@ -2541,7 +2586,6 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
             aria-relevant="additions text"
             data-density={density}
             style={{ fontSize: `${fontSize}px` }}
-            onScroll={onScrollThrottled}
           >
             {multiSel && multiSel.size > 0 && (
               <div className="multi-bar">
@@ -2670,7 +2714,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
           )}
 
           <div className="composer-dock" ref={composerDockRef}>
-            <Composer ref={composerRef} busy={busy} onSend={onSend} onStop={onStop} isTask={isTask} />
+            <Composer ref={composerRef} busy={busy} onSend={composerOnSend} onStop={composerOnStop} isTask={isTask} />
           </div>
         </div>
 

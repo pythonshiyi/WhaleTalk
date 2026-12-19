@@ -260,10 +260,28 @@ function collectText(nodes, depth) {
 }
 
 // ── 公共入口：字符串 → 节点树 ─────────────
+const MATH_CACHE = new Map();
+const MATH_CACHE_MAX = 128;
+const MATH_CACHE_MAX_CHARS = 2000;
+
 export function parseMath(src) {
   if (src == null) return [];
-  const toks = tokenize(String(src));
+  const key = String(src);
+  const cacheable = key.length <= MATH_CACHE_MAX_CHARS;
+  if (cacheable) {
+    const hit = MATH_CACHE.get(key);
+    if (hit !== undefined) {
+      MATH_CACHE.delete(key);
+      MATH_CACHE.set(key, hit);
+      return hit;
+    }
+  }
+  const toks = tokenize(key);
   const [nodes] = parseExpr(toks, 0, false, undefined, 0);
+  if (cacheable) {
+    MATH_CACHE.set(key, nodes);
+    if (MATH_CACHE.size > MATH_CACHE_MAX) MATH_CACHE.delete(MATH_CACHE.keys().next().value);
+  }
   return nodes;
 }
 
