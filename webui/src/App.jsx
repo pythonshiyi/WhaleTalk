@@ -261,6 +261,12 @@ export default function App() {
       if (dest.sessionId != null) setOpenSessionId(dest.sessionId);
       if (dest.personaId != null) setOpenPersonaId(dest.personaId);
       if (dest.prompt != null) setApplyPrompt(dest.prompt);
+      if (dest.newChat) setOpenSessionId("__new__");
+      if (dest.theme === "__toggle__") {
+        setTheme((t) => (t === "starfield" ? "arctic" : "starfield"));
+      } else if (dest.theme) {
+        setTheme(String(dest.theme));
+      }
     };
     if (dest.page) runPageChange(dest.page, apply);
     else apply();

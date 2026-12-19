@@ -85,6 +85,25 @@ function Toggle({ on, onClick, label, desc }) {
     </Row>
   );
 }
+function SecretInput({ className = "set-select set-combo", ...props }) {
+  const [show, setShow] = React.useState(false);
+  return (
+    <span className="secret-wrap">
+      <input {...props} className={className} type={show ? "text" : "password"} />
+      <button
+        type="button"
+        className="secret-eye"
+        title={show ? "隐藏内容" : "显示内容"}
+        aria-label={show ? "隐藏内容" : "显示内容"}
+        aria-pressed={show}
+        tabIndex={-1}
+        onClick={() => setShow((v) => !v)}
+      >
+        <Icon name={show ? "eye-off" : "eye"} size={15} />
+      </button>
+    </span>
+  );
+}
 function NumInput({ value, onChange, min, max, step, field }) {
   return (
     <input
@@ -1341,7 +1360,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
               <input className="set-select set-combo" value={baseUrlText} placeholder="https://api.deepseek.com" onChange={(e) => setBaseUrlDraft(e.target.value)} onBlur={(e) => commitBaseUrl(e.target.value)} />
             </Row>
             <Row label="API Key" desc={cfg.has_key ? `✅ 已配置 ${cfg.key_hint || ""}（加密存储）· 输入新 Key 可覆盖` : "⚠️ 未配置，粘贴后回车或失焦保存"}>
-              <input className="set-select set-combo" type="password" placeholder="sk-…" data-settings-field="api_key" value={apiKeyDraft ?? ""} onChange={(e) => setApiKeyDraft(e.target.value)} onBlur={(e) => commitApiKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.target.blur()} />
+              <SecretInput className="set-select set-combo" placeholder="sk-…" data-settings-field="api_key" value={apiKeyDraft ?? ""} onChange={(e) => setApiKeyDraft(e.target.value)} onBlur={(e) => commitApiKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.target.blur()} />
             </Row>
             <Row label="输出上限" desc={`模型最大 ${activeModelMeta?.max_output_tokens || 393216}`}>
               <NumInput min={1024} max={393216} step={1024} value={cfg.max_tokens} onChange={(v) => saveField({ max_tokens: v })} />
@@ -1387,7 +1406,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
               <>
                 <ProfilesBlock onTip={setTip} />
                 <Row label="API Key" desc={cfg.has_key ? `✅ 已配置 ${cfg.key_hint || ""}（加密存储于 config.json）· 输入新 Key 可覆盖` : "⚠️ 未配置，粘贴后回车或失焦保存"}>
-                  <input className="set-select set-combo" type="password" placeholder="sk-…" data-settings-field="api_key" value={apiKeyDraft ?? ""} onChange={(e) => setApiKeyDraft(e.target.value)} onBlur={(e) => commitApiKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.target.blur()} />
+                  <SecretInput className="set-select set-combo" placeholder="sk-…" data-settings-field="api_key" value={apiKeyDraft ?? ""} onChange={(e) => setApiKeyDraft(e.target.value)} onBlur={(e) => commitApiKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.target.blur()} />
                 </Row>
                 <Row label="🌐 API 网关地址" desc="支持任意 OpenAI 兼容网关（OpenCode Go / OpenAI / Kimi / 中转站…）">
                   <input className="set-select set-combo" value={baseUrlText} placeholder="https://api.deepseek.com" onChange={(e) => setBaseUrlDraft(e.target.value)} onBlur={(e) => commitBaseUrl(e.target.value)} />

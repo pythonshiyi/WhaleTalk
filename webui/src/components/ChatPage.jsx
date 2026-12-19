@@ -2174,7 +2174,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   // 工作台「最近会话」直达：onPickSession 已定义，这里引用最新闭包
   React.useEffect(() => {
     if (!openSessionId) return;
-    onPickSession(openSessionId);
+    onPickSession(openSessionId === "__new__" ? null : openSessionId);
     onOpenSessionDone?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openSessionId, onOpenSessionDone]);

@@ -158,6 +158,14 @@ function PlanCard({ plan, onControl, onResume, onSync, onRollback }) {
 
 export default function TaskCenter({ open, onClose, plans = [], loading, queue = [], recoverable = 0, onRefresh, onControl, onResume, onSync, onRollback }) {
   const [filter, setFilter] = React.useState("all");
+  // 任务中心打开且存在运行中/排队计划时，5s 自动刷新进度（无需手动点刷新）
+  React.useEffect(() => {
+    if (!open) return undefined;
+    const active = (plans || []).some((p) => ["queued", "running", "paused", "blocked"].includes(p.status));
+    if (!active || typeof onRefresh !== "function") return undefined;
+    const iv = setInterval(() => { onRefresh(); }, 5000);
+    return () => clearInterval(iv);
+  }, [open, plans, onRefresh]);
   if (!open) return null;
   const shown = plans.filter((p) => {
     if (filter === "active") return ["queued", "running", "paused", "blocked"].includes(p.status);
@@ -168,7 +176,7 @@ export default function TaskCenter({ open, onClose, plans = [], loading, queue =
   return (
     <>
       <div className="task-center-scrim" onClick={onClose} />
-      <aside className="task-center-drawer" aria-label="任务中心">
+      <aside className="task-center-drawer" role="dialog" aria-modal="true" aria-label="任务计划与进度">
         <div className="tc-head">
           <span className="tc-title"><Icon name="list" size={14} /> 任务中心</span>
           {recoverable > 0 && <span className="tc-recover-count">{recoverable} 个可恢复</span>}
@@ -181,7 +189,7 @@ export default function TaskCenter({ open, onClose, plans = [], loading, queue =
             <button key={key} className={filter === key ? "tc-filter-on" : ""} onClick={() => setFilter(key)}>{label}</button>
           ))}
         </div>
-        <div className="tc-list">
+        <div className="tc-list" aria-live="polite" aria-busy={loading ? "true" : "false"}>
           {loading && <div className="tc-empty">正在加载任务计划…</div>}
           {!loading && shown.length === 0 && <div className="tc-empty">这里还没有任务计划。任务模式下多步任务会自动生成计划。</div>}
           {shown.map((p) => <PlanCard key={p.plan_id} plan={p} onControl={onControl}

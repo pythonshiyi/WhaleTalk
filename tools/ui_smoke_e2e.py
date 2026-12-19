@@ -166,6 +166,50 @@ def main():
                 browser.close()
                 return 1
             print("PASS: 会话自动落盘")
+            # 命令面板 3.0：拼音匹配动作 -> 切换主题 -> 新建对话
+            page.keyboard.press("Control+k")
+            page.wait_for_selector(".cmdk-input", timeout=5000)
+            page.fill(".cmdk-input", "zhuti")
+            page.wait_for_timeout(350)
+            items_txt = page.inner_text(".cmdk-body")
+            if "切换主题" not in items_txt:
+                print("FAIL: 命令面板拼音匹配未命中「切换主题」")
+                browser.close()
+                return 1
+            active_txt = page.inner_text(".cmdk-item.is-active")
+            if "切换主题" not in active_txt:
+                print("FAIL: 命令面板首选项不是动作「切换主题」")
+                browser.close()
+                return 1
+            theme0 = page.evaluate("document.documentElement.getAttribute('data-theme') || ''")
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(450)
+            theme1 = page.evaluate("document.documentElement.getAttribute('data-theme') || ''")
+            if theme0 == theme1:
+                print("FAIL: 命令面板切换主题未生效")
+                browser.close()
+                return 1
+            print(f"PASS: 命令面板拼音匹配 + 动作执行（主题 {theme0} → {theme1}）")
+            page.keyboard.press("Control+k")
+            page.wait_for_selector(".cmdk-input", timeout=5000)
+            page.fill(".cmdk-input", "xinjian")
+            page.wait_for_timeout(300)
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(500)
+            if page.locator(".cmdk-panel").count() != 0:
+                print("FAIL: 命令面板回车后未关闭")
+                browser.close()
+                return 1
+            page.keyboard.press("Control+k")
+            page.wait_for_selector(".cmdk-input", timeout=5000)
+            recent_txt = page.inner_text(".cmdk-body")
+            if "最近使用" not in recent_txt or "新建对话" not in recent_txt:
+                print("FAIL: 命令面板未记录/展示最近使用")
+                browser.close()
+                return 1
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(250)
+            print("PASS: 命令面板最近使用记录正常")
             # 切页 + View Transitions
             page.locator(".sb-item").nth(4).click()
             page.wait_for_timeout(700)

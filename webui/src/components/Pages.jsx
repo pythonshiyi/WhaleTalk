@@ -500,7 +500,7 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
   }, []);
 
   // 工作台 30s 轮询：不可见时暂停（4 个接口一起拉，后台空转代价更高）
-  usePoll(refresh, 30000);
+  usePoll(refresh, 15000); // 工作台半实时：15s 刷新一次（页面不可见时自动暂停）
 
   const u = (status && status.usage_total) || {};
   const running = Object.values(procs || {}).filter((p) => !p.exited);

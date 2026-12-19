@@ -4,6 +4,16 @@
 
 ## 未发版（2026-12-17）—— 🔑 首启 Key 向导 + 🧯 错误分级与一键处置
 
+### 🧭 体验闭环二期：命令面板 3.0 / 执行瀑布 / 可访问性与控件精修（v3.33）
+
+- **命令面板 3.0**：新增 `commandSearch.js`（直接子串 / 子序列模糊评分 / 命中片段拆分）；条目支持拼音别名（`py` 字段）；空查询展示「最近使用」（localStorage 记忆）、「快捷动作」（新建对话、切换主题、配置 API Key、调整预算、任务记录、指令库、资产）、页面与设置直达；命中片段 `<mark>` 高亮；完整键盘导航（↑↓/Home/End/Enter/Esc、IME 合成保护、活动项滚动可见）、`useFocusTrap` + combobox/listbox/option ARIA；`App.navigate` 支持 `newChat`（ChatPage `__new__` 复位新会话）与主题切换动作。
+- **执行瀑布（TracePanel）**：`traceModel.buildWaterfall(steps)` 纯函数按耗时比例生成阶段时间条（最小可见宽度/运行中呼吸/失败闪烁/悬浮提示/`role="img"` 说明），每轮工具执行直观展示耗时占比。
+- **半实时刷新与进度反馈**：工作台轮询 30s → 15s；任务中心打开且存在运行中/排队/阻塞计划时每 5s 自动刷新进度；运行中计划进度条流光；任务抽屉补 `role="dialog"` 与 `aria-live`。
+- **设置页**：API Key 输入框升级 `SecretInput`，支持 👁 显示/隐藏切换（新增 `eye-off` 图标），无障碍 `aria-pressed`。
+- **可访问性与统一覆盖层动效**：`DialogHost` 危险操作使用 `alertdialog` + `aria-describedby`；`Overlay` 使用 `aria-labelledby`；对话框/覆盖层/确认卡/Toast/命令面板/任务抽屉统一入场动效，并在 `prefers-reduced-motion` 下全部关闭。
+- **回归**：新增 `webui/tests/commandSearch.test.mjs`、`webui/tests/round3Ux.test.mjs`；`tools/ui_smoke_e2e.py` 扩展验证 Ctrl+K 拼音匹配「zhuti」→ 切换主题 → 新建对话 → 最近使用记录。前端 42/42 套件、typecheck、build、E2E 冒烟全部通过。
+
+
 ### ⚡ 优先级 1：流式状态下沉 + 增量 Markdown + 有界虚拟列表（v3.32）
 
 - **流式状态外部化**：新增 `webui/src/chatStore.js`（`createChatStore` + `useSyncExternalStore` 细粒度 hooks），`msgs / busy / genState / genTps` 从 `ChatPage` 根组件抽离；新增 `ChatMessages`、`LiveStatusBar`、`LiveAuxPanel`、`LiveContextPanel`、`LiveTimelinePanel`、`LiveStarPanel` 订阅子树，流式 token 刷新时根组件、顶栏、侧栏与各类弹层不再逐帧重渲染；`msgsRef` 与 store 同源（同步语义，保存/续写/兜底零延迟）。

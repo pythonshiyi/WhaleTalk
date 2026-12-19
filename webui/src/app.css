@@ -6129,3 +6129,135 @@ html, body { background: var(--bg-0); }
   .set-nav { position: static; flex-direction: row; flex-wrap: nowrap; overflow-x: auto; border-radius: 14px; }
   .set-nav-item { white-space: nowrap; }
 }
+
+
+/* =══════════════════════════════════════════════════════════════════════════
+   v3.33 体验闭环二期：命令面板 3.0 / 执行瀑布 / 可访问性动效 / 控件增强
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* ── 命令面板 3.0 ── */
+.cmdk-mask { animation: optFadeIn .16s var(--ease) both; }
+.cmdk-panel {
+  border-radius: 16px;
+  background:
+    linear-gradient(180deg, rgba(var(--brand-rgb), .05), transparent 120px),
+    var(--bg-1);
+  box-shadow: var(--shadow-3), 0 0 0 1px rgba(var(--brand-rgb), .10);
+  animation: cmdkIn .22s var(--ease-out) both;
+}
+@keyframes cmdkIn {
+  from { opacity: 0; transform: translateY(-10px) scale(.985); }
+}
+.cmdk-head { padding: 12px 15px; gap: 10px; }
+.cmdk-head svg { color: var(--brand-strong); }
+.cmdk-input { font-size: var(--fs-md); letter-spacing: .1px; }
+.cmdk-kbd {
+  border-radius: var(--r-sm); padding: 2px 6px;
+  background: var(--bg-2); font-family: var(--font-mono);
+}
+.cmdk-busy-dot {
+  width: 12px; height: 12px; flex-shrink: 0; border-radius: 50%;
+  border: 2px solid rgba(var(--brand-rgb), .22); border-top-color: var(--brand-strong);
+  animation: spin .7s linear infinite;
+}
+.cmdk-body { padding: 6px; }
+.cmdk-group {
+  padding: 9px 10px 4px; font-size: var(--fs-3xs);
+  letter-spacing: .8px; color: var(--text-3); text-transform: uppercase;
+}
+.cmdk-item {
+  padding: 9px 10px; border-radius: 11px; gap: 10px;
+  transition: background .14s var(--ease), color .14s var(--ease), transform .14s var(--ease);
+}
+.cmdk-item:hover { background: var(--bg-hover); }
+.cmdk-item.is-active {
+  background: linear-gradient(135deg, rgba(var(--brand-rgb), .18), rgba(var(--ai-rgb), .10));
+  color: var(--text-1);
+  box-shadow: inset 0 0 0 1px rgba(var(--brand-rgb), .22);
+}
+.cmdk-item.is-active .cmdk-ic { color: var(--brand-strong); }
+.cmdk-item:focus-visible { outline: 2px solid rgba(var(--brand-rgb), .65); outline-offset: -2px; }
+.cmdk-ic {
+  width: 26px; height: 26px; border-radius: 8px;
+  background: var(--bg-2); border: 1px solid var(--border);
+  transition: color .14s var(--ease), border-color .14s var(--ease);
+}
+.cmdk-item.is-active .cmdk-ic { border-color: rgba(var(--brand-rgb), .35); }
+.cmdk-main b { font-size: var(--fs-sm); }
+.cmdk-main span { font-size: var(--fs-xs); }
+.cmdk-hl {
+  background: rgba(var(--brand-rgb), .26); color: inherit;
+  border-radius: 3px; padding: 0 1px;
+}
+.cmdk-enter { opacity: .5; }
+.cmdk-item.is-active .cmdk-enter { opacity: 1; color: var(--brand-strong); }
+.cmdk-empty { padding: 30px 12px; line-height: 1.7; }
+.cmdk-foot { padding: 8px 14px; gap: 12px; }
+
+/* ── 设置页密钥输入：显示 / 隐藏切换 ── */
+.secret-wrap { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; max-width: 460px; }
+.secret-wrap .set-combo { flex: 1; width: 100%; padding-right: 38px; }
+.secret-eye {
+  position: absolute; right: 4px; width: 28px; height: 28px;
+  display: grid; place-items: center; border: none; border-radius: 8px;
+  background: none; color: var(--text-3); cursor: pointer;
+  transition: color .15s var(--ease), background .15s var(--ease);
+}
+.secret-eye:hover { color: var(--brand-strong); background: var(--bg-hover); }
+.secret-eye:active { transform: scale(.92); }
+
+/* ── 执行瀑布（TracePanel）：每轮工具耗时的比例时间条 ── */
+.tl-wf { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; }
+.tl-wf-track {
+  position: relative; flex: 1; height: 10px; border-radius: var(--r-full);
+  background: var(--bg-3); overflow: hidden;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .25);
+}
+.tl-wf-bar {
+  position: absolute; top: 0; bottom: 0; min-width: 3px;
+  border-radius: 3px; opacity: .9;
+  transition: opacity .15s var(--ease), filter .15s var(--ease);
+  cursor: default;
+}
+.tl-wf-bar:hover { opacity: 1; filter: brightness(1.18); }
+.tl-wf-bar.tl-wf-running, .tl-wf-bar.tl-wf-active { animation: wfPulse 1.1s ease-in-out infinite; }
+.tl-wf-failed { animation: wfBlink 1.2s ease-in-out infinite; }
+@keyframes wfPulse { 50% { opacity: .42; } }
+@keyframes wfBlink { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+.tl-wf-meta {
+  flex-shrink: 0; font-family: var(--font-mono);
+  font-size: var(--fs-4xs); color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 任务中心：运行中计划进度条流光 + 抽屉入场 ── */
+.tc-progress-bar i {
+  background: linear-gradient(90deg, var(--brand), var(--ai), var(--brand));
+  background-size: 200% 100%;
+  transition: width .35s var(--ease);
+}
+.tc-running .tc-progress-bar i, .tc-queued .tc-progress-bar i {
+  animation: tcShimmer 1.9s linear infinite;
+}
+@keyframes tcShimmer { to { background-position: -200% 0; } }
+
+/* ── 可访问性与统一覆盖层动效 ── */
+.dialog-mask, .overlay-mask, .confirm-mask, .task-center-scrim { animation: optFadeIn .16s var(--ease) both; }
+.dialog-card, .overlay-panel, .confirm-card { animation: optRise .22s var(--ease-out) both; }
+.task-center-drawer { animation: optDrawerIn .24s var(--ease-out) both; }
+.toast-item { animation: toastIn .22s var(--ease-out) both; }
+@keyframes optFadeIn { from { opacity: 0; } }
+@keyframes optRise { from { opacity: 0; transform: translateY(10px) scale(.98); } }
+@keyframes optDrawerIn { from { opacity: 0; transform: translateX(22px); } }
+@keyframes toastIn { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+.dialog-input:focus-visible, .overlay-panel button:focus-visible, .confirm-card button:focus-visible {
+  outline: 2px solid rgba(var(--brand-rgb), .65); outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cmdk-mask, .cmdk-panel, .cmdk-busy-dot,
+  .dialog-mask, .overlay-mask, .confirm-mask, .task-center-scrim,
+  .dialog-card, .overlay-panel, .confirm-card, .task-center-drawer, .toast-item,
+  .tl-wf-bar.tl-wf-running, .tl-wf-bar.tl-wf-active, .tl-wf-failed,
+  .tc-running .tc-progress-bar i, .tc-queued .tc-progress-bar i { animation: none !important; }
+}

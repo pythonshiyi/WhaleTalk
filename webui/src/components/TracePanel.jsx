@@ -1,6 +1,6 @@
 import React from "react";
 import { Icon } from "./icons.jsx";
-import { filterTurns, fmtSeconds, stepsSummary, traceSummary } from "../traceModel.js";
+import { buildWaterfall, filterTurns, fmtSeconds, stepsSummary, traceSummary } from "../traceModel.js";
 
 // ── 执行时间轴（「过程」页签）──
 // 为什么存在：执行过程过去长在正文里，一轮 5–15 步会把回答挤出屏幕；把它折叠
@@ -137,6 +137,8 @@ export default function TracePanel({ activity, focusTurn = -1, active = true }) 
         )}
         {shown.map((turn) => {
           const s = stepsSummary(turn.steps);
+          const wf = buildWaterfall(turn.steps);
+          const palette = ["var(--brand)", "var(--ai)", "var(--ok)", "var(--warn)"];
           const isFocus = flash === turn.taskId;
           return (
             <section
@@ -152,6 +154,28 @@ export default function TracePanel({ activity, focusTurn = -1, active = true }) 
                   {s.seconds > 0 ? ` · ${fmtSeconds(s.seconds)}` : ""}
                 </span>
               </header>
+              {wf.bars.length > 0 && (
+                <div className="tl-wf" role="img"
+                  aria-label={`执行瀑布：${wf.bars.length} 步${wf.total > 0 ? `，累计 ${fmtSeconds(wf.total)}` : ""}`}>
+                  <div className="tl-wf-track">
+                    {wf.bars.map((b, bi) => (
+                      <span
+                        key={b.id}
+                        className={`tl-wf-bar tl-wf-${b.status}`}
+                        style={{
+                          left: `${b.left}%`,
+                          width: `${b.width}%`,
+                          background: b.status === "failed"
+                            ? "linear-gradient(135deg, var(--danger), var(--danger-strong))"
+                            : `linear-gradient(135deg, ${palette[bi % palette.length]}, var(--ai))`,
+                        }}
+                        title={`${b.name}${b.duration ? ` · ${b.duration}s` : ""}`}
+                      />
+                    ))}
+                  </div>
+                  <span className="tl-wf-meta">{wf.total > 0 ? fmtSeconds(wf.total) : `${wf.bars.length} 步`}</span>
+                </div>
+              )}
               <div className="tl-rail">
                 {(turn.steps || []).map((step, i) => (
                   <StepRow key={step.id || `${turn.taskId}-${i}`} step={step} index={i + 1} />

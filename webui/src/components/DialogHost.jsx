@@ -43,10 +43,10 @@ export default function DialogHost() {
 
   return (
     <div className="dialog-mask" onClick={cancel}>
-      <div ref={cardRef} className="dialog-card" role="dialog" aria-modal="true"
+      <div ref={cardRef} className="dialog-card" role={req.danger ? "alertdialog" : "dialog"} aria-modal="true" aria-describedby="wt-dialog-msg"
         aria-label={req.title || (isPrompt ? "请输入" : "请确认")} onClick={(e) => e.stopPropagation()}>
         <div className="dialog-title">{req.title || (isPrompt ? "请输入" : "请确认")}</div>
-        <div className="dialog-msg">{req.message}</div>
+        <div className="dialog-msg" id="wt-dialog-msg">{req.message}</div>
         {isPrompt && (
           <input
             className="dialog-input"

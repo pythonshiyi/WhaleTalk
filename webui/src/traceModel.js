@@ -59,3 +59,32 @@ export function fmtSeconds(sec) {
   const s = Math.round(v - m * 60);
   return `${m}m${String(s).padStart(2, "0")}s`;
 }
+
+
+/**
+ * 执行瀑布：把一组步骤按耗时累计排成进度条模型（纯函数）。
+ * 返回 { total: 实际累计秒数, bars: [{ id,name,status,duration,left,width }] }；
+ * left/width 为 0-100 的百分比；运行中/无耗时步骤给最小可见权重；总宽度限制在 100% 内。
+ */
+export function buildWaterfall(steps) {
+  const list = (steps || []).filter((s) => s && s.tool);
+  if (!list.length) return { total: 0, bars: [] };
+  const actual = list.map((s) => stepSeconds(s));
+  const weights = list.map((s, i) => (actual[i] > 0 ? actual[i] : (s.status === "running" ? 0.6 : 0.05)));
+  const totalW = weights.reduce((a, b) => a + b, 0) || 1;
+  let cursor = 0;
+  const bars = list.map((s, i) => {
+    const left = Math.min(98, (cursor / totalW) * 100);
+    cursor += weights[i];
+    const width = Math.max(2, Math.min(100 - left, (weights[i] / totalW) * 100));
+    return {
+      id: s.id || `wf-${i}`,
+      name: s.tool,
+      status: s.status || "done",
+      duration: actual[i],
+      left: Math.round(left * 100) / 100,
+      width: Math.round(width * 100) / 100,
+    };
+  });
+  return { total: actual.reduce((a, b) => a + b, 0), bars };
+}
