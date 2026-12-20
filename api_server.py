@@ -6710,6 +6710,92 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, {"result": res, "status": _capability_status()})
 
 
+    # ── 插件系统（独立插件：安装/分享/启停/调用/Webhook）────────────────
+    @_get_route("/v1/plugins")
+    def _g_v1_plugins(self):
+        """列出已安装插件（manifest/状态/触发/贡献工具/配置/最近日志）。"""
+        try:
+            import plugin_system as _ps
+            _ps.configure(data_dir=DATA_DIR)
+            self._json(200, _ps.api_list())
+        except Exception as e:  # noqa: BLE001
+            self._fail(500, e)
+
+    @_get_route(("qpath", "/v1/plugins/export"))
+    def _g_v1_plugins_export(self):
+        """导出 .wtp 分享包（base64 + sha256），供备份/分享/迁移。"""
+        from urllib.parse import parse_qs, urlparse
+        try:
+            pid = (parse_qs(urlparse(self.path).query).get("plugin_id") or [""])[0]
+            if not pid:
+                self._json(400, {"ok": False, "error": "缺少 plugin_id"})
+                return
+            import plugin_system as _ps
+            _ps.configure(data_dir=DATA_DIR)
+            res = _ps.export_plugin(pid)
+            self._json(200 if res.get("ok") else 400, res)
+        except Exception as e:  # noqa: BLE001
+            self._fail(500, e)
+
+    @_post_route("/v1/plugins/install")
+    def _p_v1_plugins_install(self):
+        """安装/升级插件：body 支持 path / package_base64 / manifest+files。"""
+        body = self._read_body(UPLOAD_BODY_MAX)
+        if body is None:
+            self._json(400, {"ok": False, "error": "invalid json or body too large"})
+            return
+        try:
+            import plugin_system as _ps
+            _ps.configure(data_dir=DATA_DIR)
+            res = _ps.install_from_payload(body)
+            self._json(200 if res.get("ok") else 400, res)
+        except Exception as e:  # noqa: BLE001
+            self._fail(500, e)
+
+    @_post_route("/v1/plugins/action")
+    def _p_v1_plugins_action(self):
+        """插件管理/调用：enable/disable/start/stop/reload/uninstall/config/invoke/export/info。"""
+        body = self._read_body()
+        if body is None:
+            self._json(400, {"ok": False, "error": "invalid json or body too large"})
+            return
+        try:
+            import plugin_system as _ps
+            _ps.configure(data_dir=DATA_DIR)
+            res = _ps.api_action(body)
+            status = 200 if res.get("ok") else 400
+            if not res.get("ok") and "不存在" in str(res.get("error") or ""):
+                status = 404
+            self._json(status, res)
+        except Exception as e:  # noqa: BLE001
+            self._fail(500, e)
+
+    @_post_route(("pre", "/v1/plugins/webhook/", ""))
+    def _p_v1_plugins_webhook(self):
+        """插件 Webhook 触发：POST /v1/plugins/webhook/<plugin_id>/<trigger_id|path>。"""
+        from urllib.parse import unquote
+        prefix = "/v1/plugins/webhook/"
+        rest = self.path[len(prefix):].split("?", 1)[0] if self.path.startswith(prefix) else ""
+        parts = rest.split("/", 1)
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            self._json(400, {"ok": False, "error": "webhook 路径应为 /v1/plugins/webhook/<plugin_id>/<trigger>"})
+            return
+        try:
+            clen = int(self.headers.get("Content-Length", 0) or 0)
+            payload = {}
+            if clen > 0:
+                payload = self._read_body(UPLOAD_BODY_MAX)
+                if payload is None:
+                    self._json(400, {"ok": False, "error": "invalid json or body too large"})
+                    return
+            import plugin_system as _ps
+            _ps.configure(data_dir=DATA_DIR)
+            res = _ps.handle_webhook(unquote(parts[0]), unquote(parts[1]), payload)
+            self._json(200 if res.get("ok") else 400, res)
+        except Exception as e:  # noqa: BLE001
+            self._fail(500, e)
+
+
     @_get_route(("qpath", "/v1/trust"))
     def _g_v1_trust(self):
         """信任内核状态。?deep=1 现场重新核对（重算 sha256 并生成事件）。
@@ -9593,6 +9679,19 @@ def start_server(port=8745, token=""):
             logger.warning("能力包未装载：%s", _err)
     except Exception:
         logger.warning("能力主干初始化失败（可降级）：本次会话无运行时能力", exc_info=True)
+    # ── 可降级：插件系统（独立插件进程 + 可选工具贡献；内置于能力主干之上）──
+    try:
+        import plugin_system as _plugin_sys
+        _plugin_sys.configure(data_dir=DATA_DIR)
+        _plug_summary = _plugin_sys.load_all()
+        if _plug_summary.get("loaded"):
+            logger.info("已装载 %d 个插件", _plug_summary["loaded"])
+        for _perr in _plug_summary.get("errors") or []:
+            logger.warning("插件未装载：%s", _perr)
+        threading.Thread(target=_plugin_sys.start_workers, daemon=True, name="plugin-workers").start()
+        _plugin_sys.start_scheduler()
+    except Exception:
+        logger.warning("插件系统初始化失败（可降级）：独立插件不可用", exc_info=True)
     # ── 可降级：外部 MCP server 工具（mcp_client → 运行时能力包）──
     # 后台线程装载：外部进程握手可能很慢，不能拖住启动；未配置时不产生任何行为。
     threading.Thread(target=_load_mcp_tools, daemon=True, name="mcp-tools").start()
@@ -9710,6 +9809,11 @@ def stop_server():
         except Exception:
             pass
     _SCHEDULER_THREAD = None
+    try:
+        import plugin_system as _plugin_sys
+        _plugin_sys.stop_all()
+    except Exception:
+        logger.debug("插件系统关闭失败", exc_info=True)
     try:
         import qq_onebot as _qq_onebot
         _qq_onebot.stop()

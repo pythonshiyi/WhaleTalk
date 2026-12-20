@@ -35,6 +35,12 @@ import time
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
 
+# 冻结（PyInstaller）模式下宿主用 `WhaleTalk.exe --plugin-worker <entry>` 启动插件子进程；
+# 该分支必须在任何窗口/托盘/服务初始化之前执行并退出。
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--plugin-worker":
+    import plugin_worker
+    raise SystemExit(plugin_worker.main(sys.argv[2:]))
+
 APP_NAME = "鲸语 WhaleTalk"
 API_PORT = 8745
 WEBUI_DIR = os.path.join(BASE_DIR, "webui")

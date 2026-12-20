@@ -26,6 +26,21 @@ describe("功能入口接通", () => {
     }
   });
 
+  it("插件：安装 / 启停 / 调用 / 配置 / 导出 / 卸载", () => {
+    const t = read("PluginsPage.jsx");
+    for (const kw of ["getPlugins", "installPlugin", "pluginAction", "exportPlugin",
+      '"enable"', '"disable"', '"reload"', '"uninstall"', '"invoke"', "call_action"]) {
+      assert.ok(t.includes(kw), `PluginsPage 应接入 ${kw}`);
+    }
+    assert.ok(/var\(--color-/.test(t) === false, "PluginsPage 不应引用未定义的 --color-* 变量");
+    const apiJs = fs.readFileSync(path.join(SRC, "api.js"), "utf8");
+    for (const p of ["/v1/plugins", "/v1/plugins/install", "/v1/plugins/action", "/v1/plugins/export"]) {
+      assert.ok(apiJs.includes(p), `api.js 应封装 ${p}`);
+    }
+    const pages = read("Pages.jsx");
+    assert.ok(pages.includes("PluginsPage") && pages.includes('tab === "plugins"'), "能力页应接入插件页签");
+  });
+
   it("备份：恢复入口与范围选择", () => {
     const t = read("SettingsPage.jsx");
     assert.ok(t.includes("restoreBackup"), "备份应调用 restoreBackup");

@@ -26,7 +26,7 @@ npm run build    # 产物输出 webui/dist（由 api_server 同源服务）
 - 产品形态：**纯 Web + 本地 API 常驻**。浏览器是唯一界面；`web_app.py` 是唯一入口；旧 Tkinter 桌面已移除
 - 模块职责（完整清单见 [MODULES.md](MODULES.md)，接手先读 [docs/AI_PROJECT_GUIDE.md](docs/AI_PROJECT_GUIDE.md)）：
   - `web_app.py`：启动入口（本地 API + 浏览器 + 托盘/快捷方式/开机自启）
-  - `api_server.py`：本地 HTTP API（REST + SSE 流式，109 个 `/v1` 路由），同源服务前端构建产物
+  - `api_server.py`：本地 HTTP API（REST + SSE 流式，114 个 `/v1` 路由），同源服务前端构建产物
   - `deepseek_client.py`：统一模型客户端 + 六层工具注册表 + smart_tools（工具实现已迁至 `agent_tools/`）
   - `agent_tools/tool_*.py`：164 个工具的实现；用 `@tool()` 声明（单一事实源）
   - `permissions.py`：权限模型（默认自由：黑名单主导 + `blocklist_enabled` 一键开关；审计只记不拦）
@@ -51,7 +51,7 @@ python tools/check_docs.py             # 文档数字 vs 源码实测
 - 工具声明是**单一事实源**：新增/修改工具只在函数定义处写一次 `@tool()`（`schema` / `groups` / `phrases` / `preactivate` / `hooks`），六层数据由注册表自动生成。随后把工具名加入 `deepseek_client.py` 的 `_TOOL_ORDER`（涉及分组/预激活时再加 `_GROUP_ORDER` / `_HINT_ORDER`），并在域模块 `__all__` 与 `agent_tools/__init__.py.__all__` re-export
 - 新增工具默认**零审批**（blacklist 主导，`approval_actions` 默认空）。仅当设计上确需让用户可选加严时，才把工具名登记入 `permissions` 的 `approval_actions`（blacklist 模式）或 `ACTION_TOOLS`（旧 whitelist 模式），并在变更说明中写明理由；否则不要登记
 - 工具描述要完整说清「做什么 + 关键约束」，**没有长度上限**——smart 模式不截断描述（描述是工具能力的一部分，不得为省 token 删减）；参数描述必须 100% 覆盖；数组参数必须带 `items`（缺则 API 400）
-- 当前 CI（`.github/workflows/ci.yml`）执行 `ruff check .` 全量静态检查 + 入口编译检查 + 依赖/发布门禁 + WebUI 构建 + `pytest tests/`（137 文件 / 1353 用例）+ 工具系统门禁；前端另有 `npm test`（45 个 node 套件）与 `npm run typecheck`。本地改完先跑相关门禁，再 `python -m pytest -q` 与 `cd webui && npm test`。
+- 当前 CI（`.github/workflows/ci.yml`）执行 `ruff check .` 全量静态检查 + 入口编译检查 + 依赖/发布门禁 + WebUI 构建 + `pytest tests/`（138 文件 / 1367 用例）+ 工具系统门禁；前端另有 `npm test`（45 个 node 套件）与 `npm run typecheck`。本地改完先跑相关门禁，再 `python -m pytest -q` 与 `cd webui && npm test`。
 
 ### 按改动范围分级验证（不要每次都跑全量）
 

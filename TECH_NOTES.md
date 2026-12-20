@@ -42,7 +42,7 @@ Windows 本地 AI 桌面智能体，深度适配 DeepSeek V4 API。核心能力�
 ```
 WhaleTalk/
 ├── web_app.py              # 唯一入口：API + 浏览器 + 托盘 + 快捷方式 + 依赖自检
-├── api_server.py           # 本地 HTTP API（REST + SSE，109+ /v1 端点）
+├── api_server.py           # 本地 HTTP API（REST + SSE，114+ /v1 端点）
 ├── deepseek_client.py      # 能力引擎：DeepSeekClient + 164 工具 + smart_tools（P0-1 巨石拆分收官——共享基建 + 六层注册表 + 薄 facade，工具定义已全部迁出）
 ├── agent_tools/            # 工具域模块包（P0-1 拆分完成）：tool_basic/data/media/docs/web/code/files/task/msg/system/desktop/rpa/mv/codegen 共 14 模块 161 工具，@tool() 注册 + __all__ re-export；运行时注入配置经 `import deepseek_client as _dc` 动态访问
 ├── permissions.py          # 权限模型 v2（blacklist 默认放行 / whitelist 回退 / FULL_AUTO）
@@ -223,13 +223,24 @@ chunked 编码，帧格式 `data: {json}\n\n`。事件类型：
 
 ## 14. 能力包体系（whaletalk.tool/1）
 
-> v3.18.0 起旧 `.wtplugin` v2 插件体系（`plugins.py` / `plugin_app.py` / `user_tools.py` / `sample_plugins/` 与插件市场/工坊端点）已物理删除；当前唯一扩展机制是能力包，标准见 [docs/能力协议.md](docs/能力协议.md)。
+> v3.18.0 起旧 `.wtplugin` v2 插件体系（`plugins.py` / `plugin_app.py` / `user_tools.py` / `sample_plugins/` 与插件市场/工坊端点）已物理删除；当前扩展机制是「能力包（对话工具声明）」+「插件系统（独立能力，见 §14.1 与 [docs/插件系统.md](docs/插件系统.md)）」。
 
 - 位置：内置 `capabilities/*.json`（随包分发、不可卸载）+ 用户 `data/capabilities/*.json`（可卸载、可热替换）
-- 五种执行体：`builtin_ref`（复用内置工具，最常用）/ `http` / `cli` / `python`（需显式授权，无沙箱）/ `mcp`
+- 六种执行体：`builtin_ref`（复用内置工具，最常用）/ `http` / `cli` / `python`（需显式授权，无沙箱）/ `mcp` / `plugin`（转发独立插件动作）
 - 与内置工具同表：注册进 `toolkit` 注册表（`source=capability`），享受分组、预激活、钩子（快照/出网账本）、权限强制、超时/熔断/健康度
 - 管理：`GET/POST /v1/capabilities`（load/reload/unload/install/reset_health）；AI 自建入口为后端工具 `create_capability`（任务纪律第 8 条 + 紧凑能力地图 + 上下文 Provider 均显式引导）
 - 旧 `.wtplugin` 仅保留 `capability.adapt_legacy()` 一次性格式转换函数，不再有安装入口或运行期旁路
+
+## 14.1 独立插件系统（whaletalk.plugin/1）
+
+- 定位：能力包解决「模型调用的工具」；插件解决「独立能力」——自带进程/触发/配置/数据/日志，并可选择贡献对话工具
+- 文件：`plugin_system.py`（核心 + CLI）、`whale_plugin.py`（SDK）、`plugin_worker.py`（冻结模式入口）、`docs/插件系统.md`
+- 目录：`data/plugins/<id>/`（安装目录）+ `data/plugin_data/<id>/`（私有配置/数据）+ `data/plugins_state.json`
+- 触发：命令 / 5 字段 cron 定时（15s 巡检、同分钟去重）/ Webhook（`POST /v1/plugins/webhook/<id>/<trigger>`）/ 手动 API/CLI / `contributes.capabilities` 对话工具
+- 运行时：子进程 stdio JSON-RPC；`worker` 常驻 / `oneshot` 每次启动 / `none` 仅声明；动作异常不杀进程，超时杀进程树；隔离保证稳定性而非安全沙箱
+- 分享：`.wtp` zip（根目录 plugin.json）；安装校验路径穿越/加密项/文件数与解压体积；同 id `overwrite` 升级失败回滚
+- API：`GET /v1/plugins`、`GET /v1/plugins/export`、`POST /v1/plugins/install`、`POST /v1/plugins/action`、`POST /v1/plugins/webhook/<id>/<trigger>`；WebUI「能力 → 插件」页签
+- 开发：`python plugin_system.py scaffold/validate/pack/install/list/call/reload/export/config/uninstall`
 
 ## 15. 公众号写作（wechat_writer/）
 

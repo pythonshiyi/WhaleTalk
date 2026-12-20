@@ -22,7 +22,7 @@ smart_tools 的能力地图里看不到它）、没有预激活、没有钩子�
     name         带 p_ 前缀的唯一名（禁止遮蔽内置工具）
     description  给模型看的触发场景（不是给人看的宣传语）
     parameters   OpenAI function parameters
-    exec         http / python / builtin_ref / cli / mcp 五种执行体之一
+    exec         http / python / builtin_ref / cli / mcp / plugin 六种执行体之一
     io           返回契约：最大字符数（失败一律返回「错误：…」字符串）
     budget       超时、是否写操作（决定是否自动快照）
     perms        最小权限声明；调用时**强制**校验，不是装饰
@@ -71,7 +71,7 @@ MAX_TIMEOUT = 3600.0        # 上限放宽到 1 小时：MV 成片这类长任�
 DEFAULT_MAX_CHARS = 20000
 BREAKER_FAILS = 3           # 连续失败多少次进入熔断
 BREAKER_COOLDOWN = 60.0     # 熔断冷却秒数
-EXEC_TYPES = ("http", "python", "builtin_ref", "cli", "mcp")
+EXEC_TYPES = ("http", "python", "builtin_ref", "cli", "mcp", "plugin")
 LEGACY_GROUP = "🧩 扩展能力"   # 旧插件迁移时的默认分组（能力地图里要有位置）
 _BUILTIN_DIR = ""   # 仓库内 capabilities/（随包分发，不可卸载）
 _USER_DIR = ""      # data/capabilities（用户自建）
@@ -232,6 +232,11 @@ def validate_manifest(manifest) -> tuple:
                 errs.append(f"{tag}.exec.server 必须是含 command 的对象（外部 MCP server 启动命令）")
             if not str(ex.get("tool") or "").strip():
                 errs.append(f"{tag}.exec.tool 必填（外部 MCP server 的工具名）")
+        elif etype == "plugin":
+            if not str(ex.get("plugin") or "").strip():
+                errs.append(f"{tag}.exec.plugin 必填（提供该能力的插件 id）")
+            if not str(ex.get("action") or "").strip():
+                errs.append(f"{tag}.exec.action 必填（插件动作名）")
         perms = _norm_perms(cap.get("perms"))
         if etype == "http" and not perms["net"]:
             errs.append(f"{tag}.perms.net 必须为 true（http 执行体要出网）")
@@ -363,6 +368,28 @@ def _exec_mcp(ex: dict, args: dict, timeout: float) -> str:
     if not tool:
         return _fail("exec.tool 为空")
     return mcp_client.call_tool(server, tool, args, timeout=max(5.0, float(timeout)))
+
+
+def _exec_plugin(ex: dict, args: dict, timeout: float) -> str:
+    """插件执行体：把对话工具调用转发给独立插件进程（进程隔离/生命周期由插件系统管）。"""
+    try:
+        import plugin_system
+    except Exception as e:  # noqa: BLE001
+        return _fail(f"插件系统不可用：{e}")
+    pid = str(ex.get("plugin") or "").strip()
+    action = str(ex.get("action") or "").strip()
+    res = plugin_system.invoke(pid, action, dict(args or {}), trigger="capability", timeout=timeout)
+    if not isinstance(res, dict) or not res.get("ok"):
+        return _fail(str((res or {}).get("error") or "插件执行失败"))
+    out = res.get("result")
+    if out is None:
+        return ""
+    if isinstance(out, str):
+        return out
+    try:
+        return json.dumps(out, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(out)
 
 
 def _load_py_module(base_dir: str, module: str):
@@ -510,6 +537,12 @@ def _guard(name: str, spec: dict, epoch: int):
                 out = _exec_cli(spec["exec"], kwargs, timeout)
             elif etype == "mcp":
                 fut = _POOL.submit(_exec_mcp, spec["exec"], kwargs, timeout)
+                try:
+                    out = fut.result(timeout=timeout)
+                except FutureTimeout as e:
+                    raise CapabilityTimeout(f"执行超时（>{timeout:.0f}s）") from e
+            elif etype == "plugin":
+                fut = _POOL.submit(_exec_plugin, spec["exec"], kwargs, timeout)
                 try:
                     out = fut.result(timeout=timeout)
                 except FutureTimeout as e:

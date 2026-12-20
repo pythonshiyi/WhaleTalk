@@ -124,7 +124,7 @@
 - **入口**：`web_app.py`（唯一入口）——启动本地 API + 自动打开浏览器 + 系统托盘常驻；`--server` 无头 API，`--no-tray` / `--no-browser` 可选。
 - **数据目录**：默认 `<程序目录>\data\`（可用 `WHALETALK_DATA_DIR` 覆盖；只读盘时回退 `~/Documents/WhaleTalk`），配置 / 会话 / 统计 / 快照都在此，API Key 经 DPAPI 加密。
 - **安全**：仅 `127.0.0.1` 监听 + Bearer token；默认自由权限（黑名单为唯一限制来源 + 一键全放行）。
-- **规模**：164 工具（11 组）· 109 个 `/v1` 路由 · 后端 137 个 pytest 文件 / 1353 用例 · 前端 45 个 node 套件（自动发现，`npm test` 全跑）。
+- **规模**：164 工具（11 组）· 114 个 `/v1` 路由 · 后端 138 个 pytest 文件 / 1367 用例 · 前端 45 个 node 套件（自动发现，`npm test` 全跑）。
 
 ---
 
@@ -206,7 +206,8 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 | [TECH_NOTES.md](TECH_NOTES.md) | 架构笔记与踩坑记录 |
 | [MODULES.md](MODULES.md) | 模块拆分清单与职责边界 |
 | [docs/配置与上限.md](docs/配置与上限.md) | **全部 `WHALETALK_*` 开关速查**（上限可配、0=不限；含 config 开关） |
-| [docs/能力协议.md](docs/能力协议.md) | **新工具接入的唯一标准**：能力 manifest、五种执行体（含外部 MCP）、权限与预算、热插拔 |
+| [docs/能力协议.md](docs/能力协议.md) | **新工具接入的唯一标准**：能力 manifest、六种执行体（含外部 MCP / 插件）、权限与预算、热插拔 |
+| [docs/插件系统.md](docs/插件系统.md) | **独立插件系统**：manifest、SDK、触发/进程隔离、安装/升级/分享、CLI/API 与安全边界 |
 | [docs/信任内核.md](docs/信任内核.md) | 自我完整性：内核改动可声明 · 可见 · 可回滚 |
 | [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) | UI 令牌与一致性规范（前端改界面必读） |
 | [docs/直播角色.md](docs/直播角色.md) | 直播角色 v2（本地 P0）：注意力/导演/演员/舞台，以及接 B 站的路径 |

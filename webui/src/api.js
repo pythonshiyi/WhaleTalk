@@ -968,6 +968,30 @@ export async function capabilityAction(body) {
   return api("/v1/capabilities", { method: "POST", body: JSON.stringify(body) });
 }
 
+// ── 插件（独立扩展：安装 / 分享 / 启停 / 调用 / 配置）──────────────
+/** @returns {Promise<{ok:boolean, plugins:Array<Object>, count:number}>} 已安装插件 */
+export async function getPlugins() {
+  return api("/v1/plugins");
+}
+
+/** 安装/升级插件：package_base64 为 .wtp 分享包；path 为服务端本地路径
+ * @param {{package_base64?:string, path?:string, overwrite?:boolean, enable?:boolean}} body */
+export async function installPlugin(body) {
+  return api("/v1/plugins/install", { method: "POST", body: JSON.stringify(body) });
+}
+
+/** 插件管理/调用统一动作：enable/disable/start/stop/reload/uninstall/config/invoke/info
+ * @param {Object} body */
+export async function pluginAction(body) {
+  return api("/v1/plugins/action", { method: "POST", body: JSON.stringify(body) });
+}
+
+/** 导出 .wtp 分享包（base64）
+ * @param {string} pluginId @returns {Promise<{ok:boolean, filename?:string, package_base64?:string, sha256?:string}>} */
+export async function exportPlugin(pluginId) {
+  return api(`/v1/plugins/export?plugin_id=${encodeURIComponent(String(pluginId || ""))}`);
+}
+
 // ── 诊断包 ───────────────────────────────────────────
 
 /** 诊断摘要（degrade 计数 / 工具与路由规模 / 错误日志行数），高频轮询用。

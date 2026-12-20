@@ -19,7 +19,7 @@
 
 - **版本单一源**：`config_defaults.py` 的 `VERSION`（当前 `3.33.0`）。
 - **能力规模（`tools/check_docs.py` 实测口径）**：**164 个 Agent 工具**（11 组）、
-  **109 个 `/v1` 路由**、**137 个 pytest 文件 / 1353 用例 + 45 个前端 node 套件**、
+  **114 个 `/v1` 路由**、**138 个 pytest 文件 / 1367 用例 + 45 个前端 node 套件**、
   源码约 **8 万余行**（根目录 + `agent_tools/` + `webui/src`）。
   > 数字口径是**实测值**：`python tools/check_docs.py` 会打印当前实测并核对文档；
   > 本文档不再手工维护模块行数，**以该命令输出为准**。
@@ -47,7 +47,7 @@ python web_app.py --no-tray / --no-browser / --no-webui-build / --port X
 python mcp_server.py                     # 作 MCP stdio server（供 Claude/Cline 等外部 host 调工具）
 
 # ── 测试 ──
-python -m pytest -q                      # 后端全量（137 个文件 / 1353 用例，约 73s；CI 同款，见下方「分级验证」）
+python -m pytest -q                      # 后端全量（138 个文件 / 1367 用例，约 73s；CI 同款，见下方「分级验证」）
 python -m pytest tests/test_registry.py -q    # 只跑相关文件：日常改动的正确姿势（1–3s）
 cd webui && npm test                     # 前端 44 个 node 套件（runner 自动发现 tests/*.test.mjs）
 cd webui && npm run test:fast            # 同上，跳过重型渲染套件（日常改前端用）
@@ -112,7 +112,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 | 层 | 模块 | 一句话职责 |
 |---|---|---|
 | **入口** | `web_app.py` | 唯一启动入口：参数解析 → 依赖自检/自动安装 → 桌面+开始菜单快捷方式 → WebUI 自动构建 → 单实例探测 → 起 API → 开浏览器 → 托盘常驻 |
-| **API 层** | `api_server.py` | 本地 HTTP API（标准库 `ThreadingHTTPServer`，**无 Flask**）：REST + SSE 流式，**109 个 `/v1` 路由**；路由表 `_GET_ROUTES`/`_POST_ROUTES`（`@_get_route`/`@_post_route` 装饰器注册）；统一错误出口 `_fail`/`_fail_soft`；审批/询问双向通道；后台调度器 + 进程看门狗 + Webhook 接收 + IM 轮询 |
+| **API 层** | `api_server.py` | 本地 HTTP API（标准库 `ThreadingHTTPServer`，**无 Flask**）：REST + SSE 流式，**114 个 `/v1` 路由**；路由表 `_GET_ROUTES`/`_POST_ROUTES`（`@_get_route`/`@_post_route` 装饰器注册）；统一错误出口 `_fail`/`_fail_soft`；审批/询问双向通道；后台调度器 + 进程看门狗 + Webhook 接收 + IM 轮询 |
 | **能力引擎** | `deepseek_client.py` | 统一模型客户端（`DeepSeekClient.chat`：thinking/多模态/流式/重试/工具循环）+ 六层工具注册表（`TOOLS`/`TOOL_CALL_MAP`）+ smart_tools 智能调取 + 上下文压缩辅助 + 自我进化验证链。**工具实现已迁出至 `agent_tools/`** |
 | **工具声明** | `toolkit.py` | **`@tool()` 装饰器 + 注册表 + 六层构建函数**——工具系统单一事实源（见 §6.1） |
 | **钩子管线** | `tool_hooks.py` | 横切关注点收口：pre/post 钩子表 + `wrap()` 包装器；在 `@tool()` **注册处**统一包装执行体，任何调用路径都逃不掉钩子（P0-1） |
@@ -166,7 +166,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 | `persona_memory.py` | **角色级记忆**：`DATA_DIR/persona_memory/<persona_id>.json` 原子读写、去重/检索/清空；角色数据与通用数据物理隔离 |
 | `qq_onebot.py` | **本地 QQ 陪伴（OneBot v11 / NapCat HTTP）**：私聊事件监听（127.0.0.1）+ HTTP API 出站；联系人独立会话/角色、允许 QQ 号、限流、静默时段；文字/图片（原生视觉）/语音转写（可选 faster-whisper）；回复走 dialog 无工具；配置/状态 `DATA_DIR/qq_onebot.json` / `qq_state.json` |
 | `qq_official.py` | **QQ 官方 Bot（API v2）**：AppID/AppSecret → Access Token → WebSocket Gateway；`C2C_MESSAGE_CREATE`、`msg_id + msg_seq` 被动回复；按 `user_openid` 独立会话/角色；配置/状态 `DATA_DIR/qq_official.json` / `qq_official_state.json`；依赖 `aiohttp` |
-| `capability.py` | **能力主干**：manifest 校验、五种执行体（含 `mcp`）、声明式最小权限、超时/熔断、温和失效卸载；内置包在仓库 `capabilities/`（不可卸载），用户包在 `data/capabilities/` |
+| `capability.py` | **能力主干**：manifest 校验、六种执行体（含 `mcp` / `plugin`）、声明式最小权限、超时/熔断、温和失效卸载；内置包在仓库 `capabilities/`（不可卸载），用户包在 `data/capabilities/` |
 | `snapshot.py` | 写操作自动快照（写前备份到 `DATA_DIR/undo/`，上限 200 条，可恢复） |
 | `stats.py` | 用量统计 + 峰谷定价费用估算（按「用量发生日」选价，不被追溯改价） |
 | `tokens.py` | token 估算（tiktoken o200k_base，缺省回退 1.5 字符/token） |
@@ -204,8 +204,9 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 |---|---|
 | `wechat_writer/` | 公众号自动写作：采集 → 选题 → 三阶段写作 → 质检 → 草稿；任何关键步骤失败不写草稿不记历史；`dry_run` 默认安全 |
 | `tools/` | 开发门禁：`audit_tools.py`（六层一致性）、`validate_tools.py`（smart_tools 全链路）、`island_check.py`（十层孤岛）、`check_docs.py`（文档数字校验）、路由生成/校验脚本（`_gen_routes.py` / `_verify_routes.py` / `_verify_route_bodies.py`，P2-8 路由表化的一次性迁移工具，已完成使命）、`_restore_proposals.py`（从会话救回被误删提案）、`check_silent_except.py`（静默吞异常基线差分门禁 + `silent_except_baseline.txt`） |
+| `plugin_system.py` / `whale_plugin.py` | 独立插件系统（`whaletalk.plugin/1`）：manifest 校验、`.wtp` 打包安装升级、子进程运行时、命令/定时/Webhook 触发、配置/权限/日志、CLI；SDK 为 `Plugin`/`PluginContext`；机制见 [docs/插件系统.md](插件系统.md) |
 | `capabilities/` | 内置能力包（`*.json` manifest，可带同目录 Python 执行体；随包分发、不可卸载） |
-| `tests/` | 后端回归 137 个 pytest 文件 / 1353 用例 |
+| `tests/` | 后端回归 138 个 pytest 文件 / 1367 用例 |
 | `webui/tests/` | 前端 node 测试 22 个 `*.test.mjs` + `ssrRender.mjs`/`ssrEntry.mjs`（vite 8 SSR 渲染回归基建，非测试文件） |
 | `webui/runTests.mjs` | 前端套件跑测器：**自动发现** `tests/*.test.mjs`（`npm test`）。新增套件无需改任何配置 |
 | `trust/` / `evolutions/` | 信任内核数据 / 进化提案（均 `.gitignore`，不入库；**全新检出不存在的目录属预期**） |
@@ -246,7 +247,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
   `("qpath",path)`（去查询串精确）。**表顺序即匹配优先级（= 源码顺序）**。
 - 兼容 `/api/v1/...` 与 `/v1/...`（Vite 代理）。
 
-### 4.3 端点分组（共 109 个 `/v1` 路由）
+### 4.3 端点分组（共 114 个 `/v1` 路由）
 
 **会话与消息**：`GET /v1/sessions` · `/v1/sessions/<id>/messages` · `POST /v1/sessions`
 (+`delete_batch`/`delete`/`pin`/`rename`/`tags`) · `POST /v1/search`
@@ -681,7 +682,7 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 理由很直接——缺工具时那两层会以"跳过"形态返回，判定逻辑很容易把它们当成通过，
 那就成了「分支 + 四层假装」。宁可拒绝，也不在证明不了的环境里假装验证过。
 
-## 14. 测试资产速查（tests/，137 个 pytest 文件 / 1353 用例）
+## 14. 测试资产速查（tests/，138 个 pytest 文件 / 1367 用例）
 
 按领域分组（文件名即内容）：
 
@@ -723,6 +724,7 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 | 加前端测试 | `webui/tests/<名字>.test.mjs`（`npm test` 自动发现，**无需改任何配置**） |
 | 改公众号写作 | `wechat_writer/`（main.run_once 全流程） |
 | 改能力体系 | `capability.py`（装载/校验/权限/熔断/卸载）+ `capabilities/*.json`（内置能力包）+ [能力协议](能力协议.md) |
+| 改独立插件体系 | `plugin_system.py`（宿主/CLI/安装/触发/运行时）+ `whale_plugin.py`（SDK）+ [插件系统](插件系统.md) |
 | 改界面样式/主题 | [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) + `webui/src/theme.css` |
 | 改配置结构 | `config_defaults.py`（默认值）+ `config_utils.py`（规范化/钳制） |
 | 改 CI / 门禁 | `.github/workflows/ci.yml` + `tools/*.py` |
@@ -758,5 +760,5 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 
 ---
 
-*本文档由 AI 读取源码后整理，符号名与代码一致；规模数字（164 工具 / 11 组 / 109 路由 / 1353 用例 / 版本 3.33.0）
+*本文档由 AI 读取源码后整理，符号名与代码一致；规模数字（164 工具 / 11 组 / 109 路由 / 1367 用例 / 版本 3.33.0）
 由 `tools/check_docs.py` 实测口径。行号会随迭代漂移，不承诺行号准确性。*
