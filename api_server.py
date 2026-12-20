@@ -8074,6 +8074,7 @@ class _Handler(BaseHTTPRequestHandler):
                    ("completion_sound", bool), ("silent_start", bool),
                    ("max_context_tokens", int), ("max_context_chars", int),
                    ("min_kept_turns", int), ("timeout", float), ("max_tool_rounds", int),
+                   ("max_tool_rounds_explicit", bool),
                    ("browser_headless", bool),
                    ("peak_warning", bool), ("suggestions_enabled", bool),
                    ("monthly_budget", float), ("block_on_budget", bool),
@@ -8098,6 +8099,9 @@ class _Handler(BaseHTTPRequestHandler):
             # 用户显式保存过思考档 → 不再把 none 当旧默认迁移（设置页想关思考是合法选择）
             if "thinking" in body and body.get("thinking") is not None:
                 cfg["thinking_explicit"] = True
+            # 显式提交过工具轮数（包括显式设 0=不限）→ 记为用户主动选择，不再被旧默认迁移覆盖
+            if "max_tool_rounds" in body and body.get("max_tool_rounds") is not None:
+                cfg["max_tool_rounds_explicit"] = True
             # 记忆自动提炼落地方式：仅接受枚举值（pending/auto/off）
             if body.get("memory_harvest_mode") is not None:
                 _hvm = str(body["memory_harvest_mode"]).strip().lower()

@@ -32,6 +32,7 @@ import permissions
 import crypto
 from chat.loop import (
     LoopGuard,
+    ProgressGuard,
     build_round_messages,
     maybe_retry_json,
     precheck_response,
@@ -4447,7 +4448,7 @@ def _env_int(name, default):
         return default
 
 
-MAX_TOOL_ROUNDS = _env_int("MAX_TOOL_ROUNDS", 100)          # 0 = 不限轮数
+MAX_TOOL_ROUNDS = _env_int("MAX_TOOL_ROUNDS", 24)          # 0 = 不限轮数；默认 24 轮防无限碎片循环
 MAX_EMPTY_RETRIES = _env_int("MAX_EMPTY_RETRIES", 1)
 # 循环「提醒」阈值：相同参数连续调用达到该轮数时，在工具结果尾部附一句轻量提示
 # （请模型自查是否空转）。**不再拦截、不再终止**——判断权交给模型。0 = 关闭提醒。
@@ -5759,8 +5760,9 @@ class DeepSeekClient:
                 _mr = 0
             rounds = _mr if _mr > 0 else 10 ** 9
         loop_guard = LoopGuard()
+        progress_guard = ProgressGuard()
         try:
-            for _ in range(rounds):
+            for _round_idx in range(rounds):
                 if stop_event and stop_event.is_set():
                     _emit_metrics(interrupted=True)
                     return False
@@ -5771,6 +5773,19 @@ class DeepSeekClient:
                     req_work, has_tools=bool(req.kwargs.get("tools"))
                 )
                 req_msgs = inject_trailing(req_msgs, trailing)
+                # 轮次预算接近耗尽时提前注入收尾提示（不写入 work 历史，只影响本轮请求）：
+                # 避免模型在最后一轮还继续发工具调用，最终没有总结就被截断。
+                if isinstance(rounds, int) and 8 <= rounds < 10 ** 6:
+                    _remain = rounds - _round_idx
+                    if _remain <= 2:
+                        req_msgs = list(req_msgs) + [{
+                            "role": "system",
+                            "content": (
+                                f"[轮次预算] 本轮是第 {_round_idx + 1}/{rounds} 轮，还剩 {_remain} 轮。"
+                                "请立即停止无谓探索：直接给出最终回答/总结已完成产物与验证结果；"
+                                "若确有必须执行的关键一步，只执行最关键的一步，之后必须收尾。"
+                            ),
+                        }]
                 kw = dict(req.kwargs)
                 kw["messages"] = req_msgs
                 reasoning, content, tool_calls, finish_reason = "", "", {}, None
@@ -5891,8 +5906,10 @@ class DeepSeekClient:
                     work[-1].pop("tool_calls", None)
                     return False
 
-                # 循环「提醒」（不拦截）：同 (name,args) 整轮签名连续重复达阈值时附加一句提示
+                # 循环「提醒」（不拦截）：同 (name,args) 整轮签名连续重复 + 连续探索无产物提醒
                 loop_notice = loop_guard.check(tool_calls, on_loop_guard)
+                progress_notice = progress_guard.check(tool_calls)
+                tool_notice = (loop_notice or "") + (progress_notice or "")
 
                 # 执行本轮工具（chat/tools.py：交互串行 / 其余并行 / 总超时 / 停止宽限）
                 exec_results = run_tool_batch(
@@ -5904,7 +5921,7 @@ class DeepSeekClient:
                 # 按原始顺序回灌工具结果（截断落盘 / 外部内容包装 / 视觉客观核验 / 循环提醒）
                 append_tool_results(
                     work, tool_calls, exec_results, model=self.model,
-                    loop_notice=loop_notice, on_tool=on_tool,
+                    loop_notice=tool_notice, on_tool=on_tool,
                 )
             # for 循环自然结束 = 工具轮数耗尽（任务可能未完成）：告知 UI
             if on_truncated:

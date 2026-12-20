@@ -175,7 +175,7 @@ chunked 编码，帧格式 `data: {json}\n\n`。事件类型：
 - `_sanitize_messages`：过滤空 content assistant、**悬空 tool_calls**、**孤立 tool 消息**（DeepSeek API 以 400 拒绝，最高频踩坑点）；历史保存/压缩/中断都可能产生
 - 图片内联：统一模型 V4.1 Flash **原生多模态**，默认即可看图；仅自定义端点且模型名明确不支持图片时，本次请求自动切 `VISION_MODEL` 兜底（`VISION_MODEL` 已与默认模型同为 `deepseek-flash`）；注入「图片须知」避免模型找路径
 - thinking 档位：none/low/medium/high/max/auto；`none` 走 temperature/top_p，其余走 `reasoning_effort`；auto 按消息复杂度估算（简单任务自动关思考）
-- 工具轮上限 `MAX_TOOL_ROUNDS`=100；空响应重试 1 次；同参数连续调用 3 次触发循环防护；计划连续拒绝 3 次终止；工具总超时 300s；停止后 1.5s 宽限期收已提交工具真实结果（防副作用重复执行）
+- 工具轮上限 `MAX_TOOL_ROUNDS`=24（`config.max_tool_rounds` 默认 24；0=不限；剩 2 轮注入收尾提示）；空响应重试 1 次；同参数连续调用 3 次触发循环防护；**ProgressGuard** 连续 5 轮只有读取/试探/运行脚本而无产物落地时在工具结果尾部附效率提醒（不拦截）；计划连续拒绝 3 次终止；工具总超时 300s；停止后 1.5s 宽限期收已提交工具真实结果（防副作用重复执行）
 - 工具并行：普通池 4 worker + 长任务池 2 worker（`_LONG_TOOL_NAMES` 36 个长工具走独立池）；交互工具（ask_user/request_permission）串行
 - 工具结果 >4 万字符自动落盘（`_persist_long_result`），上下文只留路径 + 摘要
 - `strict_tools`：工具 schema 严格模式（`_strictify_tools`）

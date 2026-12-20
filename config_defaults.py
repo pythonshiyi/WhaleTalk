@@ -143,7 +143,7 @@ TASK_QUALITY_CORE = (
     "6 交付：产物落工作区并给路径；一次性脚本用完即弃。\n"
     "7 引用：给来源与时间；查不到就说查不到。\n"
     "8 扩能力与改主程序：给鲸语新增可复用工具/接口/命令能力（不改主程序）→ 优先 create_capability 做成能力包并立即生效；用户想要带界面的独立程序/网站/App/小游戏/动画/视频/音乐/浏览器/编辑器/爬虫/自动化工具等 → 用 create_plugin 做成插件（可含 ui 界面、main.py 后端、定时/Webhook/对话工具，并可在插件里调用鲸语对话与 AI；安装后到左侧「插件中心」打开），管理/更新插件用 plugin_manage；确需改主程序时按「能否被自动证明」选路——能被编译/测试证明的 → self_evolve（tier=auto 自动合入并给回滚点）；跑不起来的取舍才用 create_evolution。\n"
-    "9 自检预算：一轮即够。只在客观失败（文件不存在、报错、越界、空白页、尺寸不符）时修，改后复验一次就交付；观感/风格属主观，不反复重做。"
+    "9 自检预算与效率：一轮即够。只在客观失败（文件不存在、报错、越界、空白页、尺寸不符）时修，改后复验一次就交付；观感/风格属主观，不反复重做。读源码用 read_file（带行范围），改文件用 edit_file，不要用 run_python 打印整段源码或写 _patch_*.py 一次性补丁脚本；独立操作同一轮并行发起；连续 5 轮没有实际产物落地就停止碎片尝试、直接完成或总结；插件开发/更新优先 create_plugin / plugin_manage。"
 )
 
 # 按需追加：编码类（要写/改代码或文件时）
@@ -423,7 +423,8 @@ DEFAULT_CONFIG = {
     "privacy_mode": False,
     "check_update": True,  # 初始自动检测 GitHub Releases 更新
     "welcomed": False,
-    "max_tool_rounds": 0,  # 单条消息工具轮数上限：0 = 不限（默认不限）
+    "max_tool_rounds": 24,  # 单条消息工具轮数上限：默认 24 轮；0 = 不限（需 max_tool_rounds_explicit=true）
+    "max_tool_rounds_explicit": False,  # 用户是否显式改过轮数上限（区分历史默认 0 与主动不限）
     "monthly_budget": 0.0,
     "block_on_budget": False,
     "confirm_over_cost": 0.0,  # 任务预检 HITL：单次请求预估费用 ≥ 此值(元) 需确认后执行（0=关闭）

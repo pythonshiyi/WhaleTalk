@@ -235,6 +235,52 @@ def run_plan_gate(on_plan, tool_calls, work, plan_rejections: int) -> Tuple[str,
     return "approved", plan_rejections
 
 
+# 探索/试探类工具：这些工具连续多轮出现但没有写入/编辑/插件管理等产物动作时，
+# 说明模型陷入「读一点→改一点→跑一下」的碎片循环，需要提醒收敛。
+_EXPLORATION_TOOLS = frozenset({
+    "activate_tools", "list_my_capabilities",
+    "read_file", "list_dir", "search_local", "code_lookup", "project_map",
+    "find_symbol", "get_status", "environment_info", "project_info",
+    "read_project_file", "list_snapshots", "read_csv", "read_excel",
+    "doc_read", "pdf_extract", "pdf_visual_check", "docx_read", "pptx_read",
+    "epub_read", "mobi_read", "msg_read", "archive_list",
+    "run_python", "run_command", "run_tests", "run_lint", "verify_project",
+    "verify_files", "git", "list_schedules", "get_date", "get_weather",
+})
+
+
+class ProgressGuard:
+    """碎片循环护栏（只提醒不拦截）：连续 N 轮只有探索/试探类工具时附效率提醒。
+
+    与 LoopGuard 的区别：LoopGuard 抓「完全相同的调用重复」，本类抓「参数不同、
+    但一直没有产物落地」的渐进式碎片循环（如 80 轮 run_python 读文件/打补丁）。
+    """
+
+    def __init__(self, threshold=5):
+        self.threshold = max(2, int(threshold or 5))
+        self.streak = 0
+        self.nudges = 0
+
+    def check(self, tool_calls):
+        names = [str(tc.get("name") or "") for tc in (tool_calls or []) if isinstance(tc, dict)]
+        if not names:
+            return ""
+        # 任一「产物/修改/分发」类工具出现即视为有实际进展，清零连续计数
+        if any(name not in _EXPLORATION_TOOLS for name in names):
+            self.streak = 0
+            return ""
+        self.streak += 1
+        if self.streak >= self.threshold and (self.streak - self.threshold) % 2 == 0:
+            self.nudges += 1
+            return (
+                f"\n\n[效率提醒] 已连续 {self.streak} 轮只有读取/试探/运行脚本，没有实际产物落地。"
+                "请停止碎片尝试：改用 read_file（带行范围）读文件、edit_file 或 write_file 直接改文件"
+                "（独立的读写操作在同一轮并行发起）；插件开发/更新用 create_plugin / plugin_manage；"
+                "若已掌握足够信息，请直接完成并给出结论，或明确剩余步骤后再批量执行。"
+            )
+        return ""
+
+
 class LoopGuard:
     """工具循环「提醒」（不拦截）：连续相同 (name,args) 整轮签名达到阈值时给一句提示。"""
 
