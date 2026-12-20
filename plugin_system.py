@@ -227,6 +227,39 @@ def manifest_permissions(manifest):
         "secrets": [str(x) for x in (p.get("secrets") or []) if str(x).strip()],
         "net": bool(p.get("net")),
         "files": [str(x) for x in (p.get("files") or []) if str(x).strip()],
+        # 插件 UI / 后端调用鲸语对话与 AI：默认允许，显式 false 才拒绝
+        "ai": bool(p.get("ai", True)),
+    }
+
+
+def ui_spec(manifest):
+    """解析插件界面声明。返回 {title,icon,entry,url,kind,keep_alive,status_bar} 或 None。
+
+    - ``ui.entry``：插件包内静态页面（如 ``ui/index.html``），由宿主 /plugin-ui/<id>/... 提供；
+    - ``ui.url``：任意外部/本地网页程序地址（http/https），iframe 直接打开。
+    """
+    ui = manifest.get("ui") if isinstance(manifest, dict) else None
+    if not isinstance(ui, dict):
+        return None
+    pid = str(manifest.get("id") or "")
+    entry = _safe_rel_path(ui.get("entry") or "")
+    url = str(ui.get("url") or "").strip()
+    if entry:
+        kind = "static"
+        resolved = f"/plugin-ui/{pid}/{entry}"
+    elif url:
+        kind = "url"
+        resolved = url
+    else:
+        return None
+    return {
+        "title": str(ui.get("title") or manifest.get("name") or pid),
+        "icon": str(ui.get("icon") or "puzzle"),
+        "entry": entry,
+        "url": resolved,
+        "kind": kind,
+        "keep_alive": bool(ui.get("keep_alive", True)),
+        "status_bar": bool(ui.get("status_bar", True)),
     }
 
 
@@ -316,6 +349,25 @@ def validate_manifest(manifest):
     if triggers and spec["mode"] == "none":
         errs.append("声明了 triggers 时 runtime.mode 不能是 none（需要可执行入口）")
 
+    # 可选界面声明
+    ui = manifest.get("ui")
+    if ui is not None:
+        if not isinstance(ui, dict):
+            errs.append("ui 必须是对象")
+        else:
+            entry_u = str(ui.get("entry") or "").strip()
+            url_u = str(ui.get("url") or "").strip()
+            if not entry_u and not url_u:
+                errs.append("ui 必须至少提供 entry（包内静态页面）或 url（网页地址）之一")
+            if entry_u and (not _safe_rel_path(entry_u) or _safe_rel_path(entry_u) != entry_u.replace("\\", "/")):
+                errs.append(f"ui.entry 必须是插件目录内的相对路径：{entry_u}")
+            if url_u and not re.match(r"^https?://", url_u):
+                errs.append("ui.url 必须为 http(s) 地址")
+            if "title" in ui and not isinstance(ui.get("title"), str):
+                errs.append("ui.title 必须是字符串")
+            if "icon" in ui and not isinstance(ui.get("icon"), str):
+                errs.append("ui.icon 必须是字符串")
+
     # 配置 schema
     cs = manifest.get("config_schema")
     if cs is not None:
@@ -336,6 +388,8 @@ def validate_manifest(manifest):
                 errs.append(f"permissions.{key} 必须是数组")
         if "net" in perms and not isinstance(perms["net"], bool):
             errs.append("permissions.net 必须是布尔值")
+        if "ai" in perms and not isinstance(perms["ai"], bool):
+            errs.append("permissions.ai 必须是布尔值")
 
     # 可选工具贡献：归一后交给 capability 同一套规则校验
     contrib = manifest.get("contributes")
@@ -504,6 +558,11 @@ def validate_plugin_dir(path):
             if not os.path.isfile(entry):
                 errs.append(f"入口文件不存在：{spec['entry']}")
                 ok = False
+        ui = manifest.get("ui") if isinstance(manifest.get("ui"), dict) else {}
+        ui_entry = _safe_rel_path(ui.get("entry") or "")
+        if ui_entry and not os.path.isfile(os.path.join(p, *ui_entry.split("/"))):
+            errs.append(f"UI 入口文件不存在：{ui_entry}")
+            ok = False
     return ok, errs, manifest
 
 
@@ -1586,6 +1645,7 @@ def plugin_info(plugin_id, *, include_logs=True):
         "capabilities": [str(c.get("name") or "") for c in _capabilities_of(manifest)],
         "contributed_tools": list(_CONTRIB.get(pid) or []),
         "permissions": manifest_permissions(manifest),
+        "ui": ui_spec(manifest),
         "config_schema": manifest.get("config_schema") if isinstance(manifest.get("config_schema"), dict) else None,
         "config": get_config(pid),
         "last_error": getattr(proc, "last_error", "") if proc is not None else "",
@@ -1644,6 +1704,137 @@ def api_action(body):
         return {"ok": False, "error": str(e)}
 
 
+# ── 插件界面托管与鲸语桥 ──────────────────────────────────────────────────
+
+_UI_MIME = {
+    ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8", ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon",
+    ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf",
+    ".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8",
+    ".wasm": "application/wasm", ".map": "application/json",
+}
+
+_BRIDGE_SCRIPT_TAG = '<script src="/plugin-ui/_whale_bridge.js"></script>'
+
+BRIDGE_JS = r"""/* 鲸语插件 UI 桥（由宿主在 /plugin-ui/_whale_bridge.js 提供；不依赖任何构建工具） */
+(function () {
+  if (window.whale && window.whale.__ob) return;
+  var pending = {};
+  var seq = 0;
+  var initResolve;
+  var initPromise = new Promise(function (r) { initResolve = r; });
+
+  window.addEventListener("message", function (ev) {
+    var msg = ev && ev.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "whale:init") {
+      if (initResolve) { initResolve(msg); initResolve = null; }
+      return;
+    }
+    if (msg.type === "whale:response" && msg.id != null && pending[msg.id]) {
+      var p = pending[msg.id];
+      delete pending[msg.id];
+      if (msg.ok) p.resolve(msg.result); else p.reject(new Error(msg.error || "鲸语桥调用失败"));
+    }
+  });
+
+  function call(method, params) {
+    return initPromise.then(function (init) {
+      return new Promise(function (resolve, reject) {
+        var id = ++seq;
+        pending[id] = { resolve: resolve, reject: reject };
+        window.parent.postMessage({
+          type: "whale:request", id: id, pluginId: init.pluginId || "", method: method, params: params || {}
+        }, "*");
+      });
+    });
+  }
+
+  var api = {
+    __ob: true,
+    ready: initPromise.then(function (i) { return { pluginId: i.pluginId, theme: i.theme || "" }; }),
+    call: call,
+    chat: {
+      ask: function (prompt, options) { return call("chat.ask", { prompt: String(prompt || ""), options: options || {} }); }
+    },
+    ai: {
+      complete: function (messages, options) { return call("ai.complete", { messages: messages, options: options || {} }); }
+    },
+    tools: {
+      call: function (name, args) { return call("tool.call", { name: String(name || ""), args: args || {} }); }
+    },
+    config: {
+      get: function () { return call("config.get", {}); },
+      set: function (config) { return call("config.set", { config: config || {} }); }
+    },
+    plugin: {
+      invoke: function (action, args) { return call("plugin.invoke", { action: String(action || ""), args: args || {} }); }
+    },
+    notify: function (text) { return call("notify", { text: String(text || "") }); }
+  };
+  window.whale = api;
+  try { window.parent.postMessage({ type: "whale:ready" }, "*"); } catch (e) {}
+})();
+"""
+
+
+def bridge_script():
+    return BRIDGE_JS
+
+
+def read_ui_file(plugin_id, rel=""):
+    """读取插件静态 UI 文件。返回 (http_status, bytes, content_type)。
+
+    - 仅当插件 manifest 声明 ``ui.entry`` 时可用；
+    - 只允许读取插件安装目录内文件（realpath 校验，拒绝穿越/隐藏文件）；
+    - HTML 文件自动注入鲸语桥脚本（已包含则不重复注入）。
+    """
+    try:
+        pid = _safe_id(plugin_id)
+        p = plugin_dir(pid)
+        if not os.path.isdir(p):
+            return 404, b'{"error":"plugin not found"}', "application/json"
+        manifest = _read_manifest(p)
+        ui = ui_spec(manifest)
+        if not ui or ui.get("kind") != "static":
+            return 404, b'{"error":"plugin has no static ui"}', "application/json"
+        raw = str(rel or "").replace("\\", "/").strip("/")
+        if not raw or raw.endswith("/"):
+            raw = (raw + ui["entry"]).strip("/")
+        safe = _safe_rel_path(raw)
+        if not safe or any(part.startswith(".") for part in safe.split("/")):
+            return 403, b'{"error":"forbidden"}', "application/json"
+        root_real = os.path.realpath(p)
+        full = os.path.realpath(os.path.join(p, *safe.split("/")))
+        if not (full == root_real or full.startswith(root_real + os.sep)):
+            return 403, b'{"error":"forbidden"}', "application/json"
+        if os.path.isdir(full):
+            full = os.path.join(full, "index.html")
+        if not os.path.isfile(full):
+            return 404, b'{"error":"not found"}', "application/json"
+        ext = os.path.splitext(full)[1].lower()
+        ctype = _UI_MIME.get(ext, "application/octet-stream")
+        try:
+            with open(full, "rb") as f:
+                data = f.read()
+        except OSError:
+            return 500, b'{"error":"read failed"}', "application/json"
+        if ext in (".html", ".htm") and _BRIDGE_SCRIPT_TAG.encode("utf-8") not in data:
+            tag = (_BRIDGE_SCRIPT_TAG + "\n").encode("utf-8")
+            low = data.lower()
+            idx = low.rfind(b"</body>")
+            data = data[:idx] + tag + data[idx:] if idx >= 0 else data + tag
+        return 200, data, ctype
+    except ValueError:
+        return 404, b'{"error":"not found"}', "application/json"
+    except Exception:  # noqa: BLE001 - 静态 UI 读取失败只返回 500，不拖垮服务
+        logger.exception("读取插件 UI 文件失败 %s %s", plugin_id, rel)
+        return 500, b'{"error":"internal error"}', "application/json"
+
+
 # ── 开发脚手架 ────────────────────────────────────────────────────────────
 
 def _slug_plugin_id(text):
@@ -1673,14 +1864,15 @@ def scaffold_plugin(target_dir, *, plugin_id=None, name=None):
         "id": pid,
         "name": pname,
         "version": "0.1.0",
-        "description": "鲸语示例插件：命令 / Webhook / 对话工具",
+        "description": "鲸语示例插件：独立界面 / 命令 / Webhook / 对话工具",
         "author": "",
+        "ui": {"title": pname, "icon": "sparkles", "entry": "ui/index.html", "keep_alive": True},
         "runtime": {"mode": "worker", "entry": "main.py", "timeout": 30},
         "triggers": [
             {"type": "command", "command": "hello", "action": "hello", "description": "向鲸语问好"},
             {"type": "webhook", "id": "hook", "path": "hook", "action": "on_hook"},
         ],
-        "permissions": {"tools": [], "secrets": [], "net": False, "files": []},
+        "permissions": {"tools": [], "secrets": [], "net": False, "files": [], "ai": True},
         "config_schema": {
             "type": "object",
             "properties": {
@@ -1754,6 +1946,51 @@ def stop(ctx):
 if __name__ == "__main__":
     plugin.run()
 '''
+    ui_html = '''<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>__NAME__</title>
+  <script src="/plugin-ui/_whale_bridge.js"></script>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+    body { margin: 0; padding: 24px; background: var(--bg-0, #f6f8fb); color: var(--text-1, #1f2937); }
+    .card { max-width: 720px; margin: 0 auto; background: var(--bg-1, #fff); border: 1px solid var(--border, #dbe2ea); border-radius: 14px; padding: 20px; }
+    h1 { font-size: 20px; margin: 0 0 6px; }
+    p { color: var(--text-3, #64748b); font-size: 14px; line-height: 1.6; }
+    textarea, input { width: 100%; box-sizing: border-box; border: 1px solid var(--border, #dbe2ea); border-radius: 8px; padding: 9px 10px; background: var(--bg-0, #fff); color: inherit; font: inherit; }
+    button { margin: 8px 8px 0 0; border: 1px solid var(--border, #dbe2ea); border-radius: 8px; padding: 7px 14px; background: var(--brand-soft, #eef2ff); color: inherit; cursor: pointer; }
+    pre { white-space: pre-wrap; word-break: break-word; background: var(--bg-2, #f3f5f9); border-radius: 8px; padding: 12px; min-height: 42px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>__NAME__</h1>
+    <p>这是插件 <code>__ID__</code> 的独立界面。它通过鲸语桥调用插件动作、鲸语对话与 AI。</p>
+    <input id="text" placeholder="给 hello 动作的参数，例如：鲸语" />
+    <button id="hello">调用插件动作 hello</button>
+    <button id="ask">调用鲸语 AI</button>
+    <pre id="out">等待操作…</pre>
+  </div>
+  <script>
+    const out = document.getElementById("out");
+    function show(v) { out.textContent = typeof v === "string" ? v : JSON.stringify(v, null, 2); }
+    window.addEventListener("message", (ev) => {
+      if (ev.data && ev.data.type === "whale:init" && window.whale) show("界面已连接鲸语（插件 __ID__）");
+    });
+    document.getElementById("hello").onclick = async () => {
+      try { show(await window.whale.plugin.invoke("hello", { text: document.getElementById("text").value })); }
+      catch (e) { show("错误：" + e.message); }
+    };
+    document.getElementById("ask").onclick = async () => {
+      try { show("思考中…"); show(await window.whale.chat.ask("请用一句话介绍鲸语 WhaleTalk")); }
+      catch (e) { show("错误：" + e.message); }
+    };
+  </script>
+</body>
+</html>
+'''.replace("__NAME__", pname).replace("__ID__", pid)
     readme = f'''# {pname}
 
 鲸语插件 `{pid}`（协议 `{API_VERSION}`）。
@@ -1790,6 +2027,10 @@ Web API：`POST /v1/plugins/action` `{{"plugin_id":"{pid}","action":"invoke","ca
             f.write("\n")
         with open(os.path.join(target, "main.py"), "w", encoding="utf-8", newline="\n") as f:
             f.write(main_py)
+        ui_dir = os.path.join(target, "ui")
+        os.makedirs(ui_dir, exist_ok=True)
+        with open(os.path.join(ui_dir, "index.html"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(ui_html)
         with open(os.path.join(target, "README.md"), "w", encoding="utf-8", newline="\n") as f:
             f.write(readme)
     except OSError as e:

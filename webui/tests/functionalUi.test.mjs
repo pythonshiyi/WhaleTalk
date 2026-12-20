@@ -38,7 +38,22 @@ describe("功能入口接通", () => {
       assert.ok(apiJs.includes(p), `api.js 应封装 ${p}`);
     }
     const pages = read("Pages.jsx");
-    assert.ok(pages.includes("PluginsPage") && pages.includes('tab === "plugins"'), "能力页应接入插件页签");
+    assert.ok(pages.includes("CapabilitiesPage") && !pages.includes("PluginsPage"), "插件管理已迁出一级插件中心，不再挤在能力页");
+    const app = fs.readFileSync(path.join(SRC, "App.jsx"), "utf8");
+    for (const kw of ["PluginAppFrame", "pluginTabs", "activePluginTab", "plugin-tabs-bar", "openPluginApp"]) {
+      assert.ok(app.includes(kw), `App.jsx 应接入多标签工作区：${kw}`);
+    }
+  });
+
+  it("插件应用容器：iframe 常驻挂载 + 鲸语桥（chat/ai/tools/config）", () => {
+    const frame = read("PluginAppFrame.jsx");
+    for (const kw of ["whale:ready", "whale:request", "tool.call", "chat.ask", "ai.complete", "config.get", "plugin.invoke", "iframe"]) {
+      assert.ok(frame.includes(kw), `PluginAppFrame 应实现鲸语桥 ${kw}`);
+    }
+    const apiJs = fs.readFileSync(path.join(SRC, "api.js"), "utf8");
+    for (const kw of ["pluginChat", "/v1/chat", "pluginAiComplete", "/v1/chat/completions"]) {
+      assert.ok(apiJs.includes(kw), `api.js 应封装鲸语桥网络调用 ${kw}`);
+    }
   });
 
   it("备份：恢复入口与范围选择", () => {

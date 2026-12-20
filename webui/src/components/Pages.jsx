@@ -6,7 +6,6 @@ import ToolTest from "./ToolTest.jsx";
 import EmptyState from "./EmptyState.jsx";
 import { Icon } from "./icons.jsx";
 import CapabilitiesPage from "./CapabilitiesPage.jsx";
-import PluginsPage from "./PluginsPage.jsx";
 import TasksPage from "./TasksPage.jsx";
 import { confirmDialog } from "../dialog.js";
 
@@ -103,9 +102,6 @@ export function AbilitiesPage({ initialQuery = "", onAskTool, onGoSecurity = nul
         </button>
         <button role="tab" aria-selected={tab === "packs"} className={`ab-tab ${tab === "packs" ? "ab-tab-on" : ""}`} onClick={() => setTab("packs")}>
           <Icon name="package" size={15} /> 能力包
-        </button>
-        <button role="tab" aria-selected={tab === "plugins"} className={`ab-tab ${tab === "plugins" ? "ab-tab-on" : ""}`} onClick={() => setTab("plugins")}>
-          <Icon name="puzzle" size={15} /> 插件
         </button>
         <button role="tab" aria-selected={tab === "perms"} className={`ab-tab ${tab === "perms" ? "ab-tab-on" : ""}`} onClick={() => setTab("perms")}>
           <Icon name="shield" size={15} /> 权限与安全
@@ -242,7 +238,6 @@ export function AbilitiesPage({ initialQuery = "", onAskTool, onGoSecurity = nul
         </>
       )}
       {tab === "packs" && <CapabilitiesPage embedded />}
-      {tab === "plugins" && <PluginsPage embedded />}
       {tab === "perms" && (
         <div className="set-card perm-summary-card">
           <div className="svc-title" style={{ marginTop: 0 }}>🛡 权限与安全已统一收口到「设置」</div>

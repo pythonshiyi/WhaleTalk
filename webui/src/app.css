@@ -6459,3 +6459,35 @@ html, body { background: var(--bg-0); }
   .sb-sec-pop { width: min(280px, calc(100vw - 62px)); }
   .sb-collapse { display: none; }
 }
+
+/* 插件工作标签与插件应用容器（App 插件：常驻挂载、切换只切显隐） */
+.base-page-keepalive { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.base-page-keepalive[hidden] { display: none; }
+.plugin-tabs-bar {
+  display: flex; align-items: center; gap: 6px; padding: 6px 10px; flex-shrink: 0;
+  border-bottom: 1px solid var(--border); background: var(--bg-1); overflow-x: auto;
+}
+.plugin-tab {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; cursor: pointer;
+  border: 1px solid transparent; border-radius: 8px 8px 0 0; background: transparent;
+  color: var(--text-2); font-size: var(--fs-sm); white-space: nowrap;
+}
+.plugin-tab:hover { color: var(--text-1); background: var(--bg-hover); }
+.plugin-tab-on, .plugin-tab-on:hover {
+  color: var(--text-1); background: var(--bg-0); border-color: var(--border);
+  border-bottom-color: var(--bg-0); font-weight: 600;
+}
+.plugin-tab-app { padding: 0; gap: 0; }
+.plugin-tab-main {
+  display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent;
+  color: inherit; padding: 6px 8px 6px 10px; cursor: pointer; font: inherit;
+}
+.plugin-tab-close {
+  border: 0; background: transparent; color: var(--text-3); cursor: pointer;
+  padding: 4px 8px 4px 4px; font-size: 15px; line-height: 1; border-radius: 6px;
+}
+.plugin-tab-close:hover { color: var(--danger-text); background: var(--bg-hover); }
+.plugin-tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--brand, #38bdf8); display: inline-block; }
+.plugin-frame-wrap { display: flex; flex: 1; min-height: 0; min-width: 0; background: var(--bg-0); }
+.plugin-frame { width: 100%; height: 100%; flex: 1; border: 0; background: var(--bg-0); }
+.plugin-frame-empty { margin: auto; padding: 24px; color: var(--text-3); font-size: var(--fs-sm); }

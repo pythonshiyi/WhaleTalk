@@ -8,6 +8,8 @@ import { applyAccent, getAccentId } from "./accent.js";
 import DepsBanner from "./components/DepsBanner.jsx";
 import InstallBanner from "./components/InstallBanner.jsx";
 import CommandPalette from "./components/CommandPalette.jsx";
+import PluginAppFrame from "./components/PluginAppFrame.jsx";
+import { Icon } from "./components/icons.jsx";
 import { useOverlayExclusive } from "./overlayBus.js";
 import { usePoll } from "./usePoll.js";
 import { FlashProvider, ToastProvider } from "./components/FlashToast.jsx";
@@ -22,6 +24,7 @@ const LazyPages = {
   workbench: lazy(() => import("./components/Pages.jsx").then((m) => ({ default: m.WorkbenchPage }))),
   abilities: lazy(() => import("./components/Pages.jsx").then((m) => ({ default: m.AbilitiesPage }))),
   create: lazy(() => import("./components/CreatePage.jsx")),
+  plugins: lazy(() => import("./components/PluginsPage.jsx")),
   settings: lazy(() => import("./components/Pages.jsx").then((m) => ({ default: m.SettingsPage }))),
 };
 const PageFallback = () => (
@@ -130,6 +133,12 @@ export default function App() {
   const [workbenchTab, setWorkbenchTab] = React.useState("overview");
   const [abilitiesQuery, setAbilitiesQuery] = React.useState("");
   const [assetPath, setAssetPath] = React.useState("");
+  // 插件工作标签：所有打开过的插件界面都常驻挂载；activePluginTab=null 时展示基础页面
+  // （如会话），切换标签只切显隐，不卸载 ChatPage 也不卸载任何插件 iframe。
+  const [pluginTabs, setPluginTabs] = React.useState([]);
+  const [activePluginTab, setActivePluginTab] = React.useState(null);
+  const pluginTabsRef = React.useRef(pluginTabs);
+  pluginTabsRef.current = pluginTabs;
   const [cmdOpen, setCmdOpen] = React.useState(false);
   // 体验：全局命令面板与会话页的浮层互斥，避免遮罩叠加后点击无响应
   useOverlayExclusive("global-cmd", cmdOpen, () => setCmdOpen(false));
@@ -275,7 +284,35 @@ export default function App() {
       apply();
     }
   }, []);
-  const goPage = React.useCallback((next) => runPageChange(next), [runPageChange]);
+  const openPluginApp = React.useCallback((plugin) => {
+    if (!plugin || !plugin.id || !plugin.ui || !plugin.ui.url) return;
+    setPluginTabs((prev) => {
+      const exists = prev.some((t) => t.id === plugin.id);
+      return exists
+        ? prev.map((t) => (t.id === plugin.id ? { ...t, ...plugin } : t))
+        : [...prev, plugin];
+    });
+    setActivePluginTab(plugin.id);
+  }, []);
+  const openChatTab = React.useCallback(() => {
+    setActivePluginTab(null);
+    runPageChange("chat");
+  }, [runPageChange]);
+  const closePluginTab = React.useCallback((id) => {
+    const prev = pluginTabsRef.current;
+    const idx = prev.findIndex((t) => t.id === id);
+    const next = prev.filter((t) => t.id !== id);
+    setPluginTabs(next);
+    setActivePluginTab((cur) => {
+      if (cur !== id) return cur;
+      if (!next.length) return null;
+      return next[Math.min(Math.max(idx, 0), next.length - 1)].id;
+    });
+  }, []);
+  const goPage = React.useCallback((next) => {
+    setActivePluginTab(null);
+    runPageChange(next);
+  }, [runPageChange]);
 
   React.useEffect(() => {
     const warm = () => {
@@ -313,12 +350,15 @@ export default function App() {
         setTheme(String(dest.theme));
       }
     };
-    if (dest.page) runPageChange(dest.page, apply);
-    else apply();
+    if (dest.page) {
+      setActivePluginTab(null);
+      runPageChange(dest.page, apply);
+    } else apply();
   }, [runPageChange]);
 
   // 会话页「去设置」：可带目标标签/字段（如 {tab:"model", focusField:"api_key"}）
   const goSettings = React.useCallback((opts) => {
+    setActivePluginTab(null);
     runPageChange("settings", () => {
       if (opts && typeof opts === "object") {
         if (opts.tab) setSettingsTab(opts.tab);
@@ -418,13 +458,56 @@ export default function App() {
                             runPageChange("settings");
                     }}
                   />
+                  {/* 工作标签条：只有打开过插件界面后出现；会话 + 所有已打开插件标签并排展示，
+                      切换只切换显隐，不卸载任何页面/iframe，对话流式与插件操作都不被打断。 */}
+                  {pluginTabs.length > 0 && (
+                    <div className="plugin-tabs-bar" role="tablist" aria-label="工作标签">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={!activePluginTab && page === "chat"}
+                        className={`plugin-tab ${!activePluginTab && page === "chat" ? "plugin-tab-on" : ""}`}
+                        onClick={openChatTab}
+                      >
+                        <Icon name="message" size={14} />
+                        <span>会话</span>
+                        {runningJobs.length > 0 && <span className="plugin-tab-dot" title="对话仍在后台生成" />}
+                      </button>
+                      {pluginTabs.map((p) => {
+                        const on = activePluginTab === p.id;
+                        const label = (p.ui && p.ui.title) || p.name || p.id;
+                        return (
+                          <div key={p.id} className={`plugin-tab plugin-tab-app ${on ? "plugin-tab-on" : ""}`}>
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={on}
+                              className="plugin-tab-main"
+                              onClick={() => setActivePluginTab(p.id)}
+                              title={label}
+                            >
+                              <Icon name="puzzle" size={14} />
+                              <span>{label}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="plugin-tab-close"
+                              onClick={() => closePluginTab(p.id)}
+                              aria-label={`关闭标签 ${label}`}
+                              title="关闭标签（不卸载插件，只关闭界面）"
+                            >×</button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                   <ErrorBoundary>
                     <Suspense fallback={<PageFallback />}>
                     {/* ChatPage 常驻挂载（仅隐藏，不卸载）：切换设置/其它页面不会销毁
                         组件 → 流式输出继续、消息与滚动状态留存（否则卸载会 abort 流并
                         让 finish 被 alive=false 短路 → 会话保存失败）。后端亦把生成放在
                         独立作业线程，切页/关标签/多标签页都不会打断。 */}
-                    <div className="chat-keepalive" hidden={page !== "chat"}>
+                    <div className="chat-keepalive" hidden={page !== "chat" || !!activePluginTab}>
                       <ChatPage
                         onGoWorkbench={() => runPageChange("workbench")}
                         onGoSettings={goSettings}
@@ -437,9 +520,10 @@ export default function App() {
                         onOpenPersonaDone={() => setOpenPersonaId(null)}
                         quietMode={quietMode}
                         onToggleQuiet={toggleQuiet}
-                        active={page === "chat"}
+                        active={page === "chat" && !activePluginTab}
                       />
                     </div>
+                    <div className="base-page-keepalive" hidden={!!activePluginTab}>
                     {page === "workbench" && (() => {
                       const P = LazyPages.workbench;
                       return (
@@ -488,6 +572,10 @@ export default function App() {
                         />
                       );
                     })()}
+                    {page === "plugins" && (() => {
+                      const P = LazyPages.plugins;
+                      return <P onOpenApp={openPluginApp} />;
+                    })()}
                     {page === "settings" && (() => {
                       const P = LazyPages.settings;
                       return (
@@ -512,8 +600,17 @@ export default function App() {
                         />
                       );
                     })()}
+                    </div>
                     </Suspense>
                   </ErrorBoundary>
+                  {pluginTabs.map((p) => (
+                    <PluginAppFrame
+                      key={p.id}
+                      plugin={p}
+                      active={activePluginTab === p.id}
+                      onClose={() => closePluginTab(p.id)}
+                    />
+                  ))}
                 </main>
               </div>
               <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} onNavigate={navigate} />

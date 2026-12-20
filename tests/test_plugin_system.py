@@ -146,6 +146,52 @@ def test_validate_rejects_missing_entry_file(tmp_path):
     assert not ok and any("入口文件不存在" in e for e in errs)
 
 
+def test_validate_ui_manifest_rules(tmp_path):
+    assert not ps.validate_manifest(_manifest(ui={"title": "x"}))[0]
+    assert not ps.validate_manifest(_manifest(ui={"url": "ftp://x"}))[0]
+    assert not ps.validate_manifest(_manifest(ui={"entry": "../evil.html"}))[0]
+    ok, errs = ps.validate_manifest(_manifest(ui={"title": "日报", "entry": "ui/index.html"}))
+    assert ok, errs
+    m = _manifest(ui={"title": "日报", "entry": "ui/missing.html"})
+    root = _write_plugin(tmp_path / "src_missing_ui", m, DEMO_MAIN)
+    ok2, errs2, _ = ps.validate_plugin_dir(str(root))
+    assert not ok2 and any("UI 入口文件不存在" in e for e in errs2)
+
+
+def test_static_ui_files_and_bridge_script(tmp_path):
+    root = tmp_path / "ui_src"
+    sc = ps.scaffold_plugin(str(root), plugin_id="ui_plugin", name="界面插件")
+    assert sc["ok"]
+    assert (root / "ui" / "index.html").is_file()
+    res = ps.install_from_payload({"path": str(root)})
+    assert res["ok"], res
+    ui = res["plugin"]["ui"]
+    assert ui["kind"] == "static" and ui["url"].endswith("/ui/index.html")
+    assert ui["title"] == "界面插件"
+
+    status, data, ctype = ps.read_ui_file("ui_plugin", "")
+    assert status == 200 and "text/html" in ctype
+    html = data.decode("utf-8")
+    assert "/plugin-ui/_whale_bridge.js" in html
+    assert "window.whale" in ps.bridge_script() and "chat.ask" in ps.bridge_script()
+    # 默认页面路径也被接受
+    status2, data2, _ = ps.read_ui_file("ui_plugin", "ui/index.html")
+    assert status2 == 200 and data2 == data
+    # 路径穿越/隐藏文件/不存在
+    assert ps.read_ui_file("ui_plugin", "../plugin.json")[0] in (403, 404)
+    assert ps.read_ui_file("ui_plugin", ".secret")[0] in (403, 404)
+    assert ps.read_ui_file("ui_plugin", "nope.html")[0] == 404
+
+    # 外部 URL 模式
+    m = _manifest(pid="url_ui_plugin", ui={"title": "外部页", "url": "http://127.0.0.1:9000/app"})
+    root2 = _write_plugin(tmp_path / "url_ui_src", m, DEMO_MAIN)
+    res2 = ps.install_from_payload({"path": str(root2)})
+    assert res2["ok"], res2
+    ui2 = ps.plugin_info("url_ui_plugin")["ui"]
+    assert ui2["kind"] == "url" and ui2["url"] == "http://127.0.0.1:9000/app"
+    assert ps.read_ui_file("url_ui_plugin", "")[0] == 404
+
+
 # ── 开发 / 打包 / 安装 / 分享 / 卸载全链路 ─────────────────────────────────
 
 def test_scaffold_pack_install_invoke_export_uninstall(tmp_path):
@@ -153,6 +199,7 @@ def test_scaffold_pack_install_invoke_export_uninstall(tmp_path):
     sc = ps.scaffold_plugin(str(root), plugin_id="demo_scaffold", name="脚手架插件")
     assert sc["ok"], sc
     assert os.path.isfile(root / "plugin.json") and os.path.isfile(root / "main.py")
+    assert os.path.isfile(root / "ui" / "index.html")
 
     raw = ps.pack_directory(str(root))
     assert raw[:2] == b"PK"

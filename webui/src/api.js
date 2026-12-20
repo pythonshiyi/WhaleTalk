@@ -992,6 +992,18 @@ export async function exportPlugin(pluginId) {
   return api(`/v1/plugins/export?plugin_id=${encodeURIComponent(String(pluginId || ""))}`);
 }
 
+/** 插件界面鲸语桥：调用鲸语对话（/v1/chat 非流式整段返回）
+ * @param {Object} body @returns {Promise<{content?:string, error?:string, code?:string}>} */
+export async function pluginChat(body) {
+  return api("/v1/chat", { method: "POST", body: JSON.stringify(body) });
+}
+
+/** 插件界面鲸语桥：纯模型补全（OpenAI 兼容端点）
+ * @param {Object} body @returns {Promise<Object>} */
+export async function pluginAiComplete(body) {
+  return api("/v1/chat/completions", { method: "POST", body: JSON.stringify(body) });
+}
+
 // ── 诊断包 ───────────────────────────────────────────
 
 /** 诊断摘要（degrade 计数 / 工具与路由规模 / 错误日志行数），高频轮询用。

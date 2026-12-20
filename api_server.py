@@ -4817,7 +4817,7 @@ _CSP = (
     "media-src 'self' data: blob: https:; "
     "font-src 'self' data:; "
     "connect-src 'self'; "
-    "frame-src 'self' blob: data:; "
+    "frame-src 'self' blob: data: http://127.0.0.1:* http://localhost:* https:; "
     "worker-src 'self' blob:; "
     "object-src 'none'; base-uri 'self'; form-action 'self'"
 )
@@ -5549,9 +5549,41 @@ class _Handler(BaseHTTPRequestHandler):
             return path[len("/api"):] or "/"
         return path
 
+    def _serve_plugin_ui(self, path):
+        """插件静态界面与鲸语桥脚本：/plugin-ui/_whale_bridge.js、/plugin-ui/<id>/<rel>。"""
+        raw = str(path or "").split("?", 1)[0].lstrip("/")
+        try:
+            import plugin_system as _ps
+            _ps.configure(data_dir=DATA_DIR)
+            if raw == "plugin-ui/_whale_bridge.js":
+                data = _ps.bridge_script().encode("utf-8")
+                status, ctype = 200, "application/javascript; charset=utf-8"
+            else:
+                rest = raw[len("plugin-ui/"):]
+                parts = rest.split("/", 1)
+                pid = parts[0] if parts else ""
+                rel = parts[1] if len(parts) > 1 else ""
+                status, data, ctype = _ps.read_ui_file(pid, rel)
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(data)
+        except Exception as e:  # noqa: BLE001
+            logger.exception("插件 UI 静态服务失败: %s", raw)
+            self._fail(500, e)
+
     def _serve_static(self, path):
         """静态 WebUI 资源（dist/），SPA fallback 到 index.html。"""
         path = str(path or "").split("?", 1)[0].split("#", 1)[0]  # 剥离查询串/片段（缓存戳 ?v= 等）
+        # 插件静态界面（/plugin-ui/<id>/... 与 /plugin-ui/_whale_bridge.js）：独立于 WebUI dist，
+        # 免 token（iframe 无法带 Authorization 头，仅本机回环监听）；路径安全由 plugin_system 校验。
+        if path.lstrip("/").startswith("plugin-ui/"):
+            self._serve_plugin_ui(path)
+            return
         # 直播 HUD 是独立目录（非 WebUI dist），必须在 SPA 兜底之前分流，
         # 否则 /live/* 会被 index.html 吃掉。它不属于 /v1 路由表，故在此处前置。
         if path.lstrip("/").startswith("live/"):

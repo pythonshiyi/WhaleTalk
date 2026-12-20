@@ -239,7 +239,7 @@ chunked 编码，帧格式 `data: {json}\n\n`。事件类型：
 - 触发：命令 / 5 字段 cron 定时（15s 巡检、同分钟去重）/ Webhook（`POST /v1/plugins/webhook/<id>/<trigger>`）/ 手动 API/CLI / `contributes.capabilities` 对话工具
 - 运行时：子进程 stdio JSON-RPC；`worker` 常驻 / `oneshot` 每次启动 / `none` 仅声明；动作异常不杀进程，超时杀进程树；隔离保证稳定性而非安全沙箱
 - 分享：`.wtp` zip（根目录 plugin.json）；安装校验路径穿越/加密项/文件数与解压体积；同 id `overwrite` 升级失败回滚
-- API：`GET /v1/plugins`、`GET /v1/plugins/export`、`POST /v1/plugins/install`、`POST /v1/plugins/action`、`POST /v1/plugins/webhook/<id>/<trigger>`；WebUI「能力 → 插件」页签
+- API：`GET /v1/plugins`、`GET /v1/plugins/export`、`POST /v1/plugins/install`、`POST /v1/plugins/action`、`POST /v1/plugins/webhook/<id>/<trigger>`；`GET /plugin-ui/<id>/...`（静态 UI，免 token 仅本机）、`GET /plugin-ui/_whale_bridge.js`（鲸语桥）；WebUI 一级导航「插件中心」+ 工作标签条（会话 + 常驻插件 iframe 标签，切换不卸载，调用鲸语 chat/ai/tools/config 桥）
 - 开发：`python plugin_system.py scaffold/validate/pack/install/list/call/reload/export/config/uninstall`
 
 ## 15. 公众号写作（wechat_writer/）

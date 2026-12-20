@@ -1,0 +1,165 @@
+import React from "react";
+import * as api from "../api.js";
+
+/**
+ * 插件应用容器：iframe + 鲸语桥（postMessage）。
+ *
+ * - 每个打开的插件标签始终挂载；active=false 时仅隐藏，不卸载 iframe，保证
+ *   切到对话或其它插件时，插件的界面状态/输入/滚动/后台请求完全不中断。
+ * - 桥接协议：iframe 内 `/plugin-ui/_whale_bridge.js` 暴露 window.whale，
+ *   通过 postMessage 请求宿主执行 chat / ai / tools / config / plugin.invoke。
+ *   宿主使用当前登录态调用本机 API，插件不接触全局 token。
+ */
+export default function PluginAppFrame({ plugin, active, onClose }) {
+  const frameRef = React.useRef(null);
+  const pluginRef = React.useRef(plugin);
+  pluginRef.current = plugin;
+  const ui = (plugin && plugin.ui) || {};
+  const url = String(ui.url || "");
+  const title = String(ui.title || (plugin && plugin.name) || (plugin && plugin.id) || "插件");
+
+  const postInit = React.useCallback(() => {
+    const w = frameRef.current && frameRef.current.contentWindow;
+    if (!w) return;
+    try {
+      w.postMessage({
+        type: "whale:init",
+        pluginId: (pluginRef.current && pluginRef.current.id) || "",
+        theme: (typeof document !== "undefined" && document.documentElement.getAttribute("data-theme")) || "",
+      }, "*");
+    } catch { /* target iframe 可能尚未就绪，等待其 whale:ready 重试 */ }
+  }, []);
+
+  React.useEffect(() => {
+    const onMessage = async (ev) => {
+      const win = frameRef.current && frameRef.current.contentWindow;
+      if (!win || ev.source !== win) return;
+      const msg = ev.data;
+      if (!msg || typeof msg !== "object") return;
+      const cur = pluginRef.current || {};
+      if (msg.type === "whale:ready") {
+        postInit();
+        return;
+      }
+      if (msg.type !== "whale:request") return;
+      const id = msg.id;
+      const method = String(msg.method || "");
+      const params = (msg.params && typeof msg.params === "object") ? msg.params : {};
+      const reply = (ok, result, error) => {
+        try {
+          win.postMessage({ type: "whale:response", id, ok: !!ok, result, error: error ? String(error) : "" }, "*");
+        } catch { /* iframe 已关闭 */ }
+      };
+      try {
+        if (params.pluginId && params.pluginId !== cur.id) throw new Error("pluginId 不匹配");
+        if (method === "tool.call") {
+          const name = String(params.name || "").trim();
+          const allowed = (cur.permissions && Array.isArray(cur.permissions.tools)) ? cur.permissions.tools : [];
+          if (!name) throw new Error("缺少工具名");
+          if (!allowed.includes(name)) throw new Error(`插件未声明工具权限：${name}`);
+          const r = await api.invokeTool(name, params.args && typeof params.args === "object" ? params.args : {});
+          reply(true, r && typeof r === "object" && "result" in r ? r.result : r);
+          return;
+        }
+        if (method === "chat.ask") {
+          if (cur.permissions && cur.permissions.ai === false) throw new Error("插件未开启 AI/对话权限");
+          const prompt = String(params.prompt || "").trim();
+          if (!prompt) throw new Error("prompt 不能为空");
+          const opts = (params.options && typeof params.options === "object") ? params.options : {};
+          const messages = [];
+          if (opts.system) messages.push({ role: "system", content: String(opts.system) });
+          messages.push({ role: "user", content: prompt });
+          const body = { messages, mode: opts.mode || "task" };
+          for (const k of ["thinking", "web_search", "quiet_mode", "scenario", "tools_enabled"]) {
+            if (opts[k] !== undefined) body[k] = opts[k];
+          }
+          const r = await api.pluginChat(body);
+          if (r && r.error) throw new Error(String(r.error));
+          reply(true, String((r && r.content) || ""));
+          return;
+        }
+        if (method === "ai.complete") {
+          if (cur.permissions && cur.permissions.ai === false) throw new Error("插件未开启 AI/对话权限");
+          const opts = (params.options && typeof params.options === "object") ? params.options : {};
+          let messages = Array.isArray(params.messages) ? params.messages : null;
+          if (!messages) {
+            const p = String(params.prompt || params.text || "").trim();
+            if (!p) throw new Error("messages 或 prompt 必填");
+            messages = [{ role: "user", content: p }];
+          }
+          const body = { messages };
+          for (const k of ["model", "temperature", "max_tokens", "max_completion_tokens", "reasoning_effort"]) {
+            if (opts[k] !== undefined) body[k] = opts[k];
+          }
+          const r = await api.pluginAiComplete(body);
+          if (r && r.error) throw new Error(String(r.error.message || r.error));
+          const content = r && r.choices && r.choices[0] && r.choices[0].message ? r.choices[0].message.content : "";
+          reply(true, String(content || ""));
+          return;
+        }
+        if (method === "config.get") {
+          const r = await api.pluginAction({ plugin_id: cur.id, action: "info" });
+          reply(true, (r && r.plugin && r.plugin.config) || cur.config || {});
+          return;
+        }
+        if (method === "config.set") {
+          const r = await api.pluginAction({ plugin_id: cur.id, action: "config", config: params.config || {} });
+          if (r && r.ok === false) throw new Error(String(r.error || "保存配置失败"));
+          reply(true, (r && r.config) || {});
+          return;
+        }
+        if (method === "plugin.invoke") {
+          const r = await api.pluginAction({
+            plugin_id: cur.id, action: "invoke",
+            call_action: params.action || "", args: params.args && typeof params.args === "object" ? params.args : {},
+          });
+          if (r && r.ok === false) throw new Error(String(r.error || "插件调用失败"));
+          reply(true, r ? (r.result === undefined ? "" : r.result) : "");
+          return;
+        }
+        if (method === "notify") {
+          try {
+            window.dispatchEvent(new CustomEvent("whaletalk:plugin-notify", {
+              detail: { pluginId: cur.id, text: String(params.text || "") },
+            }));
+          } catch { /* 通知事件失败不影响桥接响应 */ }
+          reply(true, true);
+          return;
+        }
+        throw new Error(`未知桥接方法：${method}`);
+      } catch (e) {
+        reply(false, null, (e && e.message) || String(e));
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [postInit]);
+
+  if (!url) {
+    return (
+      <div className="plugin-frame-wrap" style={{ display: active ? "flex" : "none" }} role="tabpanel" aria-label={title}>
+        <div className="plugin-frame-empty">该插件未声明可打开的界面（缺少 ui.entry / ui.url）。</div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="plugin-frame-wrap"
+      style={{ display: active ? "flex" : "none" }}
+      role="tabpanel"
+      aria-label={title}
+      data-plugin-id={plugin && plugin.id}
+    >
+      <iframe
+        ref={frameRef}
+        className="plugin-frame"
+        title={title}
+        src={url}
+        onLoad={postInit}
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
+        allow="clipboard-read; clipboard-write"
+      />
+    </div>
+  );
+}

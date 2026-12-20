@@ -45,7 +45,7 @@ function statusColor(p) {
   return "var(--text-2)";
 }
 
-export default function PluginsPage({ embedded = false }) {
+export default function PluginsPage({ embedded = false, onOpenApp = null }) {
   const [data, setData] = React.useState(null);
   const [err, setErr] = React.useState("");
   const [tip, setTip] = React.useState("");
@@ -229,8 +229,8 @@ export default function PluginsPage({ embedded = false }) {
     <div className={embedded ? "page-embedded" : "page"}>
       {!embedded && (
         <div className="page-head">
-          <h2 style={{ fontSize: "var(--fs-lg)", fontWeight: 500, margin: "0 0 4px" }}>插件</h2>
-          <p style={{ ...muted, margin: "0 0 16px" }}>独立扩展：可带自己的进程、定时 / Webhook / 命令触发、配置、日志与对话工具贡献。</p>
+          <h2 style={{ fontSize: "var(--fs-lg)", fontWeight: 500, margin: "0 0 4px" }}>插件中心</h2>
+          <p style={{ ...muted, margin: "0 0 16px" }}>以鲸语为底座的独立应用：可带自己的界面、后台进程、数据库，并随时在标签中调用鲸语对话、AI 与工具。</p>
         </div>
       )}
 
@@ -272,8 +272,12 @@ export default function PluginsPage({ embedded = false }) {
                 </button>
                 <span style={{ ...muted }}>{p.id} · v{p.version || "?"}{(p.author ? ` · ${p.author}` : "")}</span>
                 <span style={{ ...muted, color: statusColor(p), fontWeight: 600 }}>{statusText(p)}</span>
+                {p.ui && p.ui.url && <span style={muted}>有界面</span>}
                 {p.capabilities && p.capabilities.length > 0 && <span style={muted}>贡献 {p.capabilities.length} 工具</span>}
                 <span style={{ flex: 1 }} />
+                {p.ui && p.ui.url && onOpenApp && p.enabled && p.valid && (
+                  <button type="button" className="confirm-btn confirm-primary" disabled={!!busy} onClick={() => onOpenApp(p)} style={opBtn(!!busy)}>打开界面</button>
+                )}
                 {p.enabled ? (
                   <button type="button" className="pm-op" disabled={!!busy} onClick={() => act({ plugin_id: p.id, action: "disable" }, "已停用插件")} style={opBtn(!!busy)}>停用</button>
                 ) : (
@@ -298,6 +302,11 @@ export default function PluginsPage({ embedded = false }) {
                   <div style={{ ...muted, marginBottom: 8 }}>
                     触发：{(p.triggers || []).length ? (p.triggers || []).map((t) => `${t.type}:${t.command || t.id || t.action}${t.cron ? `(${t.cron})` : ""}`).join(" · ") : "无（仅手动调用/工具贡献）"}
                   </div>
+                  {p.ui && p.ui.url && (
+                    <div style={{ ...muted, marginBottom: 8 }}>
+                      界面：{p.ui.title || p.name}（{p.ui.kind === "static" ? "包内静态页面" : "外部网页"}）
+                    </div>
+                  )}
                   {(p.contributed_tools || []).length > 0 && (
                     <div style={{ ...muted, marginBottom: 8 }}>已注册对话工具：{(p.contributed_tools || []).join(" / ")}</div>
                   )}
@@ -367,8 +376,8 @@ export default function PluginsPage({ embedded = false }) {
       </div>
 
       <p style={{ ...muted, margin: "4px 0 0", lineHeight: 1.7 }}>
-        插件协议 <code>whaletalk.plugin/1</code>：manifest（plugin.json）+ 独立子进程入口；支持命令 / 定时 / Webhook 触发、配置 schema、私有数据与
-        <code>contributes.capabilities</code> 对话工具贡献。开发见 <code>docs/插件系统.md</code>；命令行 <code>python plugin_system.py --help</code>。
+        插件协议 <code>whaletalk.plugin/1</code>：manifest（plugin.json）+ 独立子进程入口 + 可选独立界面（<code>ui.entry</code> 静态页或 <code>ui.url</code> 网页应用）；
+        在「插件中心」点击「打开界面」后，插件会作为独立标签常驻，切换不打断对话与其它插件。开发见 <code>docs/插件系统.md</code>。
       </p>
       {tip && <div className="set-saved-tip">{tip}</div>}
     </div>

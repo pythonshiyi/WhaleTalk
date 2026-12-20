@@ -19,12 +19,13 @@ describe("一级导航信息架构", () => {
   const css = read("app.css");
   const app = read("App.jsx");
 
-  it("只保留五个一级入口，且每个入口标签唯一", () => {
+  it("一级导航固定为会话/工作台/创作/能力/插件中心/设置，且每个入口标签唯一", () => {
     const ids = [...sidebar.matchAll(/\{ id: "([a-z]+)", label: "([^"]+)", icon: "([^"]+)" \}/g)];
-    assert.deepEqual(ids.map((m) => m[1]), ["chat", "workbench", "create", "abilities", "settings"]);
+    assert.deepEqual(ids.map((m) => m[1]), ["chat", "workbench", "create", "abilities", "plugins", "settings"]);
     const labels = ids.map((m) => m[2]);
-    assert.deepEqual(labels, ["会话", "工作台", "创作", "能力", "设置"]);
-    assert.equal(new Set(ids.map((m) => m[3])).size, ids.length, "五个入口必须使用不同图标");
+    assert.deepEqual(labels, ["会话", "工作台", "创作", "能力", "插件中心", "设置"]);
+    assert.equal(new Set(ids.map((m) => m[3])).size, ids.length, "六个入口必须使用不同图标");
+    assert.ok(app.includes('page === "plugins"') && app.includes("LazyPages.plugins"), "插件中心应作为一级页面接入");
   });
 
   it("不再把能力包 / 任务 / 通道 / 生命 / 自主作为一级入口", () => {
