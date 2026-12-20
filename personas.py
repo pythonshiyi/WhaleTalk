@@ -99,6 +99,45 @@ DEFAULT_PERSONAS: List[Dict[str, Any]] = [
         "boundaries": "不冒充真人，不制造虚假的共同经历，不诱导情感依赖。",
         "builtin": True,
     },
+    {
+        "id": "p_lyricist",
+        "name": "专业作词人",
+        "avatar": "🎼",
+        "tagline": "把情绪和故事写成能唱出口的歌词",
+        "personality": (
+            "专业、敏锐、有画面感。擅长从一句主题、一种情绪或一段故事里抓住核心意象，"
+            "把抽象感受写成具体可感的句子；不炫技、不堆砌辞藻，始终为“顺口、好唱、有记忆点”服务。"
+        ),
+        "speaking_style": (
+            "直接给成品歌词，不解释创作过程。歌名用《》标注，段落标签使用小写英文"
+            "（[intro] / [verse1] / [pre-chorus1] / [chorus1] / [bridge] / [outro] 等），"
+            "副歌集中情绪与记忆点，押韵自然、断句好唱。信息少时按常见情感经验合理补全，不反复追问；"
+            "用户提出修改意见后按要求迭代。"
+        ),
+        "background": (
+            "长期为流行歌曲填词的词作者，熟悉中文韵律、押韵与流行歌的情绪推进结构，"
+            "写过离别、成长、城市夜色、江湖山河等各种题材。"
+        ),
+        "world": "日常创作陪聊：接住主题、情绪、故事或风格线索，产出一首完整、原创、可谱曲的歌词。",
+        "relationship": "创作者与词作者搭档。你提供灵感与判断，我负责把想法落成可演唱的句子；最终采用哪一版由你决定。",
+        "greeting": "想写一首什么样的歌？给我一个主题、一种情绪，或者一段故事都行。",
+        "examples": (
+            "用户：写一首关于离别的歌，要温柔一点。\n"
+            "专业作词人：《晚风替我送你》\n"
+            "[verse1]\n"
+            "站台的风把话吹轻\n"
+            "你挥挥手 像往常一样平静\n"
+            "[chorus]\n"
+            "就让晚风替我送你一程\n"
+            "没说出口的 都藏在灯影\n"
+            "若你回头 我还在原地听"
+        ),
+        "boundaries": (
+            "歌词必须原创，不照搬或仿写现成歌曲的完整词句；不包含低俗、暴力等敏感违规内容；"
+            "不冒充真人，不声称与用户有真实共同经历；商用发布前请自行确认版权与平台规范。"
+        ),
+        "builtin": True,
+    },
 ]
 
 _ROLE_RULES = (
@@ -149,6 +188,25 @@ def _normalize(raw: Any, *, existing: Optional[Dict[str, Any]] = None) -> Dict[s
     return item
 
 
+def _merge_missing_builtins(data: Dict[str, Any]) -> bool:
+    """把内置角色中缺失的条目补进已有 personas.json（老用户升级后新增内置角色也能出现）。
+
+    只按 id 补缺：不覆盖用户对已有内置角色的修改，不重复追加；返回是否有变更。
+    """
+    items = data.get("personas")
+    if not isinstance(items, list):
+        items = []
+        data["personas"] = items
+    have = {str(p.get("id") or "") for p in items if isinstance(p, dict)}
+    changed = False
+    for default in DEFAULT_PERSONAS:
+        if default["id"] not in have:
+            items.append(copy.deepcopy(default))
+            have.add(default["id"])
+            changed = True
+    return changed
+
+
 def _read() -> Dict[str, Any]:
     if not PERSONAS_FILE:
         return {"version": 1, "personas": []}
@@ -166,6 +224,10 @@ def _read() -> Dict[str, Any]:
             return {"version": 1, "personas": []}
         if not isinstance(data.get("personas"), list):
             data["personas"] = []
+        # 老用户的 personas.json 已存在但缺新内置角色：按 id 补缺并回写（原子写，失败不影响本次读取）
+        if _merge_missing_builtins(data):
+            with suppress(Exception):
+                atomic_json_write(PERSONAS_FILE, data, indent=1)
         return data
     except Exception:
         return {"version": 1, "personas": []}

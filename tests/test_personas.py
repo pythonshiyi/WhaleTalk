@@ -18,9 +18,39 @@ def _init(tmp_path):
 def test_seed_builtin_personas(tmp_path):
     _init(tmp_path)
     items = personas.list_personas()
-    assert len(items) >= 3
+    assert len(items) >= 4
     assert any(p["id"] == "p_xiaojing" and p["builtin"] for p in items)
+    assert any(p["id"] == "p_lyricist" and p["builtin"] and p["name"] == "专业作词人" for p in items)
     assert all(p["name"] for p in items)
+
+
+def test_existing_file_gets_new_builtin_merged_without_touching_user_edits(tmp_path):
+    """老用户的 personas.json 只有旧内置角色：升级后新增内置角色按 id 补缺并回写，不覆盖已有内容。"""
+    import json
+
+    p = tmp_path / "personas.json"
+    old = {
+        "version": 1,
+        "personas": [
+            {"id": "p_xiaojing", "name": "小鲸（我的改名）", "builtin": True, "tagline": "改过的设定"},
+            {"id": "p_custom", "name": "自定义角色", "builtin": False},
+        ],
+    }
+    p.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    personas.init(str(p), reset=True)
+
+    items = personas.list_personas()
+    ids = {x["id"] for x in items}
+    assert "p_lyricist" in ids and "p_alan" in ids and "p_custom" in ids
+    assert next(x for x in items if x["id"] == "p_xiaojing")["name"] == "小鲸（我的改名）"
+    assert next(x for x in items if x["id"] == "p_lyricist")["name"] == "专业作词人"
+    # 回写后文件里也包含新内置角色，且不会重复追加
+    saved = json.loads(p.read_text(encoding="utf-8"))
+    assert sum(1 for x in saved["personas"] if x.get("id") == "p_lyricist") == 1
+    assert len(saved["personas"]) == len(items)
+
+    prompt = personas.build_prompt(personas.get_persona("p_lyricist"))
+    assert "专业作词人" in prompt and "不冒充真人" in prompt and "原创" in prompt
 
 
 def test_create_update_duplicate_delete(tmp_path):
