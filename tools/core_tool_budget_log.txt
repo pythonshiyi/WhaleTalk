@@ -12,3 +12,5 @@
   added: rpa_control, rpa_controls, rpa_flow, rpa_uia, rpa_verify, rpa_windows
 2026-12-14 22:47:57 | pythonshiyi | +1 -0 | ds_agent（DeepSeek-V4.1-Flash-1214 多轮并行工具调用内核）作为固定内置工具，便于主模型按需开子智能体跑深度闭环；能力包无法承载独立多轮 tool 循环与内置注册表集成
   added: ds_agent
+2026-12-20 20:36:15 | WhaleTalk | +2 -0 | 插件是程序第二核心：AI 需在对话内许愿式创建/管理独立应用插件（UI/后端/自动化），属于核心扩展入口而非能力包
+  added: create_plugin, plugin_manage

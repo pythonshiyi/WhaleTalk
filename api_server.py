@@ -682,6 +682,7 @@ def _make_permission_cb(send, stop_event):
 _TOOL_DOMAIN = {
     "get_date": "系统与基础", "get_weather": "系统与基础",
     "list_my_capabilities": "系统与基础", "create_capability": "系统与基础",
+    "create_plugin": "系统与基础", "plugin_manage": "系统与基础",
     "environment_info": "系统与基础", "call_api": "系统与基础", "usage_report": "系统与基础",
     "hardware_accel": "系统与基础",
     "secret_store": "系统与基础", "kv_store": "系统与基础",

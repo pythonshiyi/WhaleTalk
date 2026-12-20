@@ -31,7 +31,7 @@ DeepSeek 已把全部模型升级为**单一原生多模态模型**，本产品�
 
 ## 1. 项目概览
 
-Windows 本地 AI 桌面智能体，深度适配 DeepSeek V4 API。核心能力：thinking 思考模式、164 项 Agent 工具（smart_tools 按需调取）、多模态视觉、百万 token 长上下文自动压缩、自我进化（提案分支 + git 分支实施）、能力包体系（取代已移除的 .wtplugin v2 插件体系）、公众号自动写作。
+Windows 本地 AI 桌面智能体，深度适配 DeepSeek V4 API。核心能力：thinking 思考模式、166 项 Agent 工具（smart_tools 按需调取）、多模态视觉、百万 token 长上下文自动压缩、自我进化（提案分支 + git 分支实施）、能力包体系（取代已移除的 .wtplugin v2 插件体系）、公众号自动写作。
 
 - 运行时：Python 3.11+（开发 3.12/3.15）。**硬核心依赖仅 `openai` / `httpx`**（`requirements-core.txt`，顶层 import，缺则无法启动）；其余 31 项能力依赖按能力域分层列在 `requirements.txt`（`deps.AUTO_INSTALL_DEPS`，bootstrap 默认安装；缺失时对应工具显式报错/引导安装）；重型可选见 `deps.HEAVY_DEPS` 与设置页「可选能力」
 - API 层：标准库 `http.server.ThreadingHTTPServer`（**无 Flask/无框架**）
@@ -43,7 +43,7 @@ Windows 本地 AI 桌面智能体，深度适配 DeepSeek V4 API。核心能力�
 WhaleTalk/
 ├── web_app.py              # 唯一入口：API + 浏览器 + 托盘 + 快捷方式 + 依赖自检
 ├── api_server.py           # 本地 HTTP API（REST + SSE，114+ /v1 端点）
-├── deepseek_client.py      # 能力引擎：DeepSeekClient + 164 工具 + smart_tools（P0-1 巨石拆分收官——共享基建 + 六层注册表 + 薄 facade，工具定义已全部迁出）
+├── deepseek_client.py      # 能力引擎：DeepSeekClient + 166 工具 + smart_tools（P0-1 巨石拆分收官——共享基建 + 六层注册表 + 薄 facade，工具定义已全部迁出）
 ├── agent_tools/            # 工具域模块包（P0-1 拆分完成）：tool_basic/data/media/docs/web/code/files/task/msg/system/desktop/rpa/mv/codegen 共 14 模块 161 工具，@tool() 注册 + __all__ re-export；运行时注入配置经 `import deepseek_client as _dc` 动态访问
 ├── permissions.py          # 权限模型 v2（blacklist 默认放行 / whitelist 回退 / FULL_AUTO）
 ├── security.py             # SSRF 防护（云元数据永远拦截）

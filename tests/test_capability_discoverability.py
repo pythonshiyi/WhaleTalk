@@ -38,6 +38,7 @@ def test_task_guide_routes_new_tool_capability_to_capability_pack():
     assert "create_capability" in core
     assert "能力包" in core
     assert "新增可复用工具/接口/命令能力" in core
+    assert "create_plugin" in core and "插件中心" in core
     # 原有「改主程序」选路口径不得被改坏（仍保留自动证明优先）
     assert "能被编译/测试证明的 → self_evolve" in core
     assert "tier=auto" in core
@@ -47,6 +48,7 @@ def test_task_guide_routes_new_tool_capability_to_capability_pack():
 def test_compact_tool_map_shows_create_capability_within_budget():
     text = dc.build_tool_index(dc.TOOLS)
     assert "create_capability" in text
+    assert "create_plugin" in text
     assert "能力包" in text
     assert len(text) <= dc._tool_map_budget()
 
@@ -54,6 +56,7 @@ def test_compact_tool_map_shows_create_capability_within_budget():
 def test_smart_hint_keeps_capability_pack_guidance_after_map_drops():
     hint = dc.build_smart_hint({"read_file"}, dc.TOOLS)
     assert "create_capability" in hint
+    assert "create_plugin" in hint
     assert "能力包" in hint
     assert len(hint) <= 1200
 
@@ -63,17 +66,25 @@ def test_natural_language_discovery_finds_create_capability():
     for q in (
         "实现功能", "实现一个功能", "新增功能", "扩展功能", "开发功能",
         "加个功能", "加个能力", "做个工具", "做一个工具", "能力包",
-        "自定义工具", "写个插件", "创建一个插件", "加个插件", "写个技能",
-        "做一个插件",
+        "自定义工具",
     ):
         hits = dc._discover_tools(q, names)
         assert "create_capability" in hits, f"自然语言 {q!r} 应能找到 create_capability，实际：{hits}"
+    for q in (
+        "创建插件", "写个插件", "创建一个插件", "加个插件", "写个技能", "做一个插件",
+        "做个小游戏", "做一个网站", "许愿", "自动化工具", "爬虫工具",
+    ):
+        hits = dc._discover_tools(q, names)
+        assert "create_plugin" in hits, f"自然语言 {q!r} 应能找到 create_plugin，实际：{hits}"
 
 
 def test_preactivate_keywords_cover_new_and_legacy_wording():
-    for kw in ("实现功能", "新增功能", "扩展功能", "创建能力", "能力包",
-               "创建插件", "加个插件", "写个技能", "做一个插件"):
+    for kw in ("实现功能", "新增功能", "扩展功能", "创建能力", "能力包"):
         assert "create_capability" in _tools_for(kw), f"预激活关键词 {kw!r} 未覆盖 create_capability"
+    for kw in ("创建插件", "加个插件", "写个技能", "做一个插件", "许愿", "做个小游戏", "做一个网站"):
+        assert "create_plugin" in _tools_for(kw), f"预激活关键词 {kw!r} 未覆盖 create_plugin"
+    for kw in ("管理插件", "重载插件", "卸载插件", "更新插件"):
+        assert "plugin_manage" in _tools_for(kw), f"预激活关键词 {kw!r} 未覆盖 plugin_manage"
     # 旧插件空映射必须清理：不允许存在工具集合为空的 hint 条目
     empty = [kws for kws, tools in dc._PREACTIVATE_HINTS if not tools]
     assert not empty, f"存在空预激活映射：{empty}"
@@ -93,7 +104,7 @@ def test_create_capability_description_and_schema_are_self_explanatory():
 def test_context_provider_guides_even_without_loaded_packs(monkeypatch):
     monkeypatch.setattr(capability, "list_plugins", lambda: [])
     out = cp._provide_capabilities(cp.Context())
-    assert out and "create_capability" in out
+    assert out and "create_capability" in out and "create_plugin" in out
     assert "能力包" in out
     assert "未装载额外能力包" in out
 
@@ -102,7 +113,7 @@ def test_context_provider_lists_loaded_packs_plus_guidance(monkeypatch):
     packs = [{"plugin_id": "demo-pack", "tools": ["p_demo_a", "p_demo_b"]}]
     monkeypatch.setattr(capability, "list_plugins", lambda: packs)
     out = cp._provide_capabilities(cp.Context())
-    assert "create_capability" in out
+    assert "create_capability" in out and "create_plugin" in out
     assert "demo-pack" in out and "p_demo_a" in out
 
 

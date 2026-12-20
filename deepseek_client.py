@@ -4357,7 +4357,7 @@ _TOOL_ORDER = [
     'app_manage', 'screen_find_click', 'vision_loop', 'voice_chat_loop', 'team_run', 'net_diagnose', 'fetch_url_smart', 'knowledge_index',
     'knowledge_search', 'database_execute', 'read_email', 'email_summary', 'agent_mail', 'task_checkpoint_save', 'task_checkpoint_load', 'task_step_done', 'run_workflow',
     'image_generate', 'usage_report', 'pdf_extract', 'pdf_create', 'pdf_visual_check', 'docx_read', 'docx_edit', 'pptx_read', 'pptx_create', 'rss_fetch', 'qrcode',
-    'secret_store', 'kv_store', 'media_ffmpeg', 'mv_compose', 'mv_produce', 'webdav', 'run_wechat_writer', 'daily_brief', 'create_capability', 'html_render', 'html_to_ppt', 'html_to_pdf', 'ppt_layout_check',
+    'secret_store', 'kv_store', 'media_ffmpeg', 'mv_compose', 'mv_produce', 'webdav', 'run_wechat_writer', 'daily_brief', 'create_capability', 'create_plugin', 'plugin_manage', 'html_render', 'html_to_ppt', 'html_to_pdf', 'ppt_layout_check',
     'list_my_capabilities',
     'chart_render', 'pdf_toolkit', 'design_kit', 'image_codegen',
     'image_inpaint', 'control_map', 'sprite_sheet', 'make_gif', 'image_hybrid',
@@ -4389,7 +4389,9 @@ _HINT_ORDER = [
     ('outlook', 'msg邮件', 'msg文件', '旧版doc', 'rtf'), ('数据库写', '插入数据', '改数据库', '删除记录', 'update语句'), ('键值', 'kv存储', '缓存读写', '轻量状态'),
     ('密钥', 'api key', '令牌', '保险箱', '托管密码'), ('写csv', '导出csv', '存成csv'), ('文生图', 'ai绘图', '生成一张图', '画一张'),
     ('打包', '压缩成', '归档文件', '压缩包'), ('解压', '解包', '解压缩', '解压到'),
-    ('扩展能力', '实现功能', '新增功能', '扩展功能', '开发功能', '加个功能', '增加功能', '加个能力', '做个工具', '新增工具', '自定义工具', '创建能力', '能力包', '创建插件', '加个插件', '写个技能', '做一个插件'),
+    ('扩展能力', '实现功能', '新增功能', '扩展功能', '开发功能', '加个功能', '增加功能', '加个能力', '做个工具', '新增工具', '自定义工具', '创建能力', '能力包'),
+    ('创建插件', '做插件', '写插件', '加个插件', '做一个插件', '写个技能', '开发插件', '生成插件', '许愿', '插件生成', '做个小游戏', '做个游戏插件', '做网站插件', '做一个网站', '做一个应用插件', '做个小程序', '做一个工具应用', '做一个自动化工具', '做一个爬虫工具'),
+    ('管理插件', '插件列表', '已安装插件', '重载插件', '启用插件', '停用插件', '卸载插件', '更新插件', '安装插件'),
     ('执行命令', '终端', '命令行', '运行命令', 'cmd'), ('安装库', 'pip安装', '装个包', '缺库', '装依赖'), ('环境信息', 'python版本', '已装库', '环境检查', '看环境'),
     ('后台进程', '启动服务', '启动服务器', '停止进程', '看进程', '进程列表'), ('核验输出', '对照检查', '检查结果', '自评', '核对答案'), ('核验文件', '检查产物', '产物存在', '验证文件'),
     ('自身代码', '读源码', '项目文件', '鲸语代码', '看代码库'), ('进化提案', '改进提案', '提个方案', '改进建议'), ('子代理', '并行处理', '子智能体', '分头做'),
@@ -5141,9 +5143,10 @@ def build_tool_index(tools=None, compact=True, max_chars=None):
         )
         text = header
         limit = int(max_chars or _TOOL_MAP_MAX_CHARS)
-        ext_line = "扩展：create_capability（新增功能/工具/接口 → 做成能力包）"
-        # 仅当工具集里确实存在 create_capability 时才展示扩展行（兼容自定义工具子集）
-        head_lines = [header] + ([ext_line] if "create_capability" in by_name else [])
+        ext_line = "扩展：create_capability 能力包 / create_plugin 独立应用插件"
+        # 仅当工具集里确实存在扩展工具时才展示扩展行（兼容自定义工具子集）
+        has_ext = "create_capability" in by_name or "create_plugin" in by_name
+        head_lines = [header] + ([ext_line] if has_ext else [])
         for head_n in (_COMPACT_HEAD_PER_GROUP, 2, 1, 0):
             lines = list(head_lines)
             for cat, members in TOOL_GROUPS:
@@ -5196,7 +5199,8 @@ def build_smart_hint(loaded=None, tools=None):
         "重要：不要因为工具列表里看不到就声称自己没有某项能力或做不到某件事"
         "（例如修改/写入文件、执行命令、截图），先激活对应能力再执行。\n"
         "扩展：给鲸语新增可复用工具/接口/命令能力（实现功能/新增功能）优先用 "
-        "create_capability 做成能力包，不改主程序源码。"
+        "create_capability 做成能力包；做带界面的独立应用/网站/小游戏/动画/视频/音乐/浏览器/编辑器/爬虫/自动化等"
+        "用 create_plugin 生成插件（可调用鲸语 AI/对话/工具），管理用 plugin_manage。"
         % (len(tools), len(names), shown, _GROUP_NAMES_TEXT)
     )
 

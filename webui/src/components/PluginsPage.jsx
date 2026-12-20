@@ -257,7 +257,7 @@ export default function PluginsPage({ embedded = false, onOpenApp = null }) {
         </div>
         {plugins.length === 0 && (
           <div style={{ ...muted, lineHeight: 1.8 }}>
-            还没有安装插件。上传 `.wtp` 分享包即可安装（同 id 自动升级）；也可以从命令行创建：
+            还没有安装插件。上传 `.wtp` 分享包即可安装（同 id 自动升级）；也可以直接对鲸语说「帮我做一个 XX 插件（带界面/后端/定时）」，或用命令行：
             <code style={{ marginLeft: 6 }}>python plugin_system.py scaffold my_plugin</code>
           </div>
         )}
@@ -377,7 +377,7 @@ export default function PluginsPage({ embedded = false, onOpenApp = null }) {
 
       <p style={{ ...muted, margin: "4px 0 0", lineHeight: 1.7 }}>
         插件协议 <code>whaletalk.plugin/1</code>：manifest（plugin.json）+ 独立子进程入口 + 可选独立界面（<code>ui.entry</code> 静态页或 <code>ui.url</code> 网页应用）；
-        在「插件中心」点击「打开界面」后，插件会作为独立标签常驻，切换不打断对话与其它插件。开发见 <code>docs/插件系统.md</code>。
+        在「插件中心」点击「打开界面」后，插件会作为独立标签常驻，切换不打断对话与其它插件。也可以直接在对话里许愿：「帮我做一个 XX 插件」由 AI 生成并安装。开发见 <code>docs/插件系统.md</code>。
       </p>
       {tip && <div className="set-saved-tip">{tip}</div>}
     </div>

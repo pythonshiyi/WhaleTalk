@@ -1641,8 +1641,8 @@ def usage_report(days=7):
             },
         },
     groups=['🔧 系统与基础'],
-    phrases='创建能力包/创建插件/实现功能/新增功能/扩展功能/扩展能力/新增工具/自定义工具/做个工具/写个插件/写个技能',
-    preactivate=(('扩展能力', '实现功能', '新增功能', '扩展功能', '开发功能', '加个功能', '增加功能', '加个能力', '做个工具', '新增工具', '自定义工具', '创建能力', '能力包', '创建插件', '加个插件', '写个技能', '做一个插件'),),
+    phrases='创建能力包/实现功能/新增功能/扩展功能/扩展能力/新增工具/自定义工具/做个工具',
+    preactivate=(('扩展能力', '实现功能', '新增功能', '扩展功能', '开发功能', '加个功能', '增加功能', '加个能力', '做个工具', '新增工具', '自定义工具', '创建能力', '能力包'),),
 )
 def create_capability(name, capabilities=None, description=""):
     """写一个能力包 manifest 到 data/capabilities/ 并立即装载（v3.18 起取代 create_plugin）。
@@ -1710,6 +1710,371 @@ def create_capability(name, capabilities=None, description=""):
     return (f"✅ 能力包「{name}」已装载：{'、'.join(res.get('tools') or [])}。" + "\n"
             f"文件：{path}" + "\n"
             "现在起模型可在能力地图里看到它；不想要了可以停用（内置包不可卸载）。")
+
+
+def _safe_plugin_rel(rel):
+    raw = str(rel or "").strip().replace("\\", "/")
+    if not raw or raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+        return ""
+    parts = [p for p in raw.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        return ""
+    return "/".join(parts)
+
+
+def _plugin_slug(text):
+    s = re.sub(r"[^a-z0-9_-]+", "_", str(text or "").strip().lower()).strip("_-")
+    if not s:
+        s = "my_plugin"
+    if not re.match(r"^[a-z]", s):
+        s = "p_" + s
+    s = s[:40].strip("_-") or "my_plugin"
+    if len(s) < 2:
+        s += "_plugin"
+    return s
+
+
+def _plugin_workspace_base():
+    try:
+        import plugin_system as _ps
+        default = os.path.join(_ps.data_dir(), "workspace")
+    except Exception:  # noqa: BLE001 - 插件系统不可用时退回权限工作区
+        default = ""
+    return getattr(_dc, "WORKING_DIR", "") or permissions.WORKSPACE_DIR or default or os.getcwd()
+
+
+def _plugin_needs_runtime(manifest):
+    for t in manifest.get("triggers") or []:
+        if isinstance(t, dict):
+            return True
+    contrib = manifest.get("contributes") if isinstance(manifest.get("contributes"), dict) else {}
+    for cap in contrib.get("capabilities") or []:
+        if isinstance(cap, dict):
+            ex = cap.get("exec") if isinstance(cap.get("exec"), dict) else {}
+            if str(ex.get("type") or "") == "plugin":
+                return True
+    return False
+
+
+def _plugin_summary_text(info):
+    if not isinstance(info, dict):
+        return ""
+    lines = [f"✅ 插件「{info.get('name') or info.get('id')}」已就绪（id={info.get('id')}，v{info.get('version') or '?'}，状态={info.get('status')}）"]
+    ui = info.get("ui") if isinstance(info.get("ui"), dict) else None
+    if ui and ui.get("url"):
+        lines.append(f"界面：{ui.get('title') or info.get('name')}（{ui.get('kind')}）→ 在左侧「插件中心」点击「打开界面」即可作为独立标签使用")
+    trig = info.get("triggers") or []
+    if trig:
+        desc = []
+        for t in trig[:8]:
+            if not isinstance(t, dict):
+                continue
+            if t.get("type") == "command":
+                desc.append(f"命令/{t.get('command')}")
+            elif t.get("type") == "schedule":
+                desc.append(f"定时({t.get('cron')})")
+            elif t.get("type") == "webhook":
+                desc.append(f"Webhook/{t.get('path') or t.get('id')}")
+        if desc:
+            lines.append("触发：" + " · ".join(desc))
+    caps = info.get("capabilities") or []
+    if caps:
+        lines.append("对话工具贡献：" + "、".join(str(x) for x in caps))
+    tools = info.get("contributed_tools") or []
+    if tools:
+        lines.append("已注册工具：" + "、".join(str(x) for x in tools))
+    if info.get("last_error"):
+        lines.append(f"最近错误：{info.get('last_error')}")
+    return "\n".join(lines)
+
+
+@tool(
+        {
+            "type": "function",
+            "function": {
+                "name": "create_plugin",
+                "description": "许愿式创建/更新鲸语插件（以鲸语为底座的独立应用）。适合『做一个 XX 插件/网站/小游戏/动画/视频/音乐/浏览器/编辑器/爬虫/自动化工具/桌面应用』等需求：一次提交界面文件（ui/index.html、CSS、JS、Canvas/WebAudio 等）与后端（main.py），立即安装并可在左侧「插件中心」作为独立标签打开；插件界面与后端可调用鲸语对话/AI/工具。只做对话工具（无独立界面）用 create_capability。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "插件名称（中文可，如 AI 日报、贪吃蛇小游戏）"},
+                        "id": {"type": "string", "description": "可选插件 id（小写字母开头，仅小写字母/数字/下划线/短横）；省略按 name 自动生成"},
+                        "description": {"type": "string", "description": "可选：插件说明"},
+                        "files": {
+                            "type": "object",
+                            "description": "插件文件映射 {相对路径: 文本内容}：如 ui/index.html、ui/app.js、ui/style.css、main.py（后端 SDK 入口）；不要放 plugin.json（放 manifest 或由本工具生成）。不传 files 且不传 manifest 时生成可运行示例插件。",
+                            "additionalProperties": {"type": "string"},
+                        },
+                        "manifest": {"type": "object", "description": "可选：完整 plugin.json 对象（api/id/name/version/ui/runtime/triggers/permissions/config_schema/contributes）；省略自动生成"},
+                        "ui": {"type": "object", "description": "可选界面声明：{title,icon,entry:'ui/index.html'} 或 {title,icon,url:'http://...'}；省略时若 files 含 ui/index.html 自动启用"},
+                        "triggers": {"type": "array", "description": "可选触发器：命令/定时/Webhook 列表，格式同 plugin.json triggers", "items": {"type": "object"}},
+                        "capabilities": {"type": "array", "description": "可选对话工具贡献（能力包 capabilities 项；exec 可用 {type:'plugin',action:'hello'} 对应 main.py 的 @plugin.action）", "items": {"type": "object"}},
+                        "permissions": {"type": "object", "description": "可选权限：{tools:[...], secrets:[...], net:bool, files:[...], ai:bool}"},
+                        "config_schema": {"type": "object", "description": "可选配置 JSON Schema（自动生成插件中心配置表单，ctx.cfg 可读取）"},
+                        "overwrite": {"type": "boolean", "description": "同 id 已存在时是否覆盖升级（默认 true）"},
+                        "enable": {"type": "boolean", "description": "是否安装后立即启用（默认 true）"},
+                    },
+                    "required": ["name"],
+                },
+            },
+        },
+    groups=['🔧 系统与基础'],
+    phrases='创建插件/写个插件/做一个插件/写个技能/许愿生成应用/做小游戏/做网站/做编辑器/做爬虫/做自动化工具/开发独立应用',
+    preactivate=(('创建插件', '做插件', '写插件', '加个插件', '做一个插件', '写个技能', '开发插件', '生成插件', '许愿', '插件生成', '做个小游戏', '做个游戏插件', '做网站插件', '做一个网站', '做一个应用插件', '做个小程序', '做一个工具应用', '做一个自动化工具', '做一个爬虫工具'),),
+)
+def create_plugin(name, id="", description="", files=None, manifest=None, ui=None, triggers=None,
+                  capabilities=None, permissions=None, config_schema=None,
+                  overwrite=True, enable=True):
+    """许愿式创建/更新插件：写源码 → 安装到 data/plugins → 立即可在插件中心打开。
+
+    简化字段与完整 manifest 都支持；files 里不放 plugin.json（工具自动生成）。
+    """
+    import copy
+    import shutil
+    try:
+        import plugin_system as ps
+    except Exception as e:  # noqa: BLE001
+        return f"错误：插件系统不可用（{type(e).__name__}: {e}）"
+    name = str(name or "").strip()
+    raw_files = {}
+    if isinstance(files, dict):
+        for k, v in files.items():
+            rel = _safe_plugin_rel(k)
+            if not rel:
+                return f"错误：非法文件路径：{k}"
+            if not isinstance(v, str):
+                return f"错误：文件 {rel} 的内容必须是字符串"
+            raw_files[rel] = v
+    man = None
+    if isinstance(manifest, dict):
+        man = copy.deepcopy(manifest)
+    elif "plugin.json" in raw_files:
+        try:
+            man = json.loads(raw_files.pop("plugin.json"))
+        except ValueError as e:
+            return f"错误：files 中的 plugin.json 不是合法 JSON：{e}"
+    if man is not None and not isinstance(man, dict):
+        return "错误：manifest 必须是对象"
+    if not man and not raw_files:
+        # 空需求 → 生成标准示例插件（含 ui/index.html + main.py）
+        pid = _plugin_slug(id or name)
+        src_base = os.path.join(_plugin_workspace_base(), "plugins", pid)
+        if os.path.isdir(os.path.join(src_base, "plugin.json")):
+            shutil.rmtree(src_base, ignore_errors=True)
+        sc = ps.scaffold_plugin(src_base, plugin_id=pid, name=name or pid)
+        if not sc.get("ok"):
+            return "错误：" + str(sc.get("error") or "脚手架创建失败")
+        res = ps.install_from_payload({"path": src_base, "overwrite": bool(overwrite), "enable": bool(enable)})
+        if not res.get("ok"):
+            return "错误：插件安装失败：" + str(res.get("error") or "未知错误")
+        info = res.get("plugin") or {}
+        info["_source_dir"] = src_base
+        return _plugin_summary_text(info) + f"\n源码目录：{src_base}\n（示例已生成；要定制内容请传入 files 重新创建）"
+
+    if man is None:
+        pid = _plugin_slug(id or name)
+        man = {
+            "api": ps.API_VERSION,
+            "id": pid,
+            "name": name or pid,
+            "version": "0.1.0",
+            "description": str(description or ""),
+        }
+        if isinstance(ui, dict) and ui:
+            man["ui"] = copy.deepcopy(ui)
+        elif "ui/index.html" in raw_files:
+            man["ui"] = {"title": name or pid, "icon": "sparkles", "entry": "ui/index.html", "keep_alive": True}
+        elif "index.html" in raw_files:
+            man["ui"] = {"title": name or pid, "icon": "sparkles", "entry": "index.html", "keep_alive": True}
+        if triggers:
+            man["triggers"] = copy.deepcopy(triggers)
+        if permissions and isinstance(permissions, dict):
+            base_perm = {"tools": [], "secrets": [], "net": False, "files": [], "ai": True}
+            base_perm.update(copy.deepcopy(permissions))
+            man["permissions"] = base_perm
+            permissions = base_perm
+        else:
+            man["permissions"] = {"tools": [], "secrets": [], "net": False, "files": [], "ai": True}
+        if isinstance(config_schema, dict):
+            man["config_schema"] = copy.deepcopy(config_schema)
+        if capabilities:
+            man["contributes"] = {"capabilities": copy.deepcopy(capabilities)}
+        if "runtime" not in man:
+            if "main.py" in raw_files:
+                man["runtime"] = {"mode": "worker", "entry": "main.py", "timeout": 60}
+            else:
+                man["runtime"] = {"mode": "none"}
+    else:
+        # 补齐关键默认值，允许模型只写核心字段
+        man.setdefault("api", ps.API_VERSION)
+        if not str(man.get("id") or "").strip():
+            man["id"] = _plugin_slug(id or name or man.get("name"))
+        if name and not str(man.get("name") or "").strip():
+            man["name"] = name
+        if description and not str(man.get("description") or "").strip():
+            man["description"] = description
+        if isinstance(ui, dict) and ui and "ui" not in man:
+            man["ui"] = copy.deepcopy(ui)
+        if triggers and "triggers" not in man:
+            man["triggers"] = copy.deepcopy(triggers)
+        if permissions and isinstance(permissions, dict) and "permissions" not in man:
+            man["permissions"] = copy.deepcopy(permissions)
+        if capabilities and "contributes" not in man:
+            man["contributes"] = {"capabilities": copy.deepcopy(capabilities)}
+        if isinstance(config_schema, dict) and "config_schema" not in man:
+            man["config_schema"] = copy.deepcopy(config_schema)
+        if "runtime" not in man:
+            man["runtime"] = ({"mode": "worker", "entry": "main.py", "timeout": 60}
+                              if "main.py" in raw_files else {"mode": "none"})
+
+    pid = str(man.get("id") or "").strip()
+    if not pid or not re.match(r"^[a-z][a-z0-9_-]{1,47}$", pid):
+        return f"错误：插件 id 非法：{pid or '空'}（需小写字母开头，仅小写字母/数字/_/-，2-48 位）"
+    if _plugin_needs_runtime(man) and "main.py" not in raw_files and not str((man.get("runtime") or {}).get("entry") or ""):
+        return "错误：声明了 triggers/插件动作但没有 main.py；请在 files 里提供 main.py 后端，或去掉需要后端的触发器。"
+    if _plugin_needs_runtime(man):
+        entry_rel = str((man.get("runtime") or {}).get("entry") or "main.py")
+        if entry_rel not in raw_files and not any(rel.endswith(entry_rel) for rel in raw_files):
+            return f"错误：后端入口 {entry_rel} 不在 files 中；请添加 main.py（使用 whale_plugin SDK）"
+    if not overwrite and os.path.isdir(ps.plugin_dir(pid)):
+        return f"错误：插件 {pid} 已安装（如需升级请 overwrite=true）"
+
+    src_base = os.path.join(_plugin_workspace_base(), "plugins", pid)
+    try:
+        if os.path.isdir(src_base):
+            shutil.rmtree(src_base)
+        os.makedirs(src_base, exist_ok=True)
+        for rel, content in raw_files.items():
+            full = os.path.join(src_base, *rel.split("/"))
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8", newline="\n") as f:
+                f.write(content)
+        with open(os.path.join(src_base, "plugin.json"), "w", encoding="utf-8", newline="\n") as f:
+            json.dump(man, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+    except OSError as e:
+        return f"错误：写入插件源码失败：{e}"
+
+    res = ps.install_from_payload({"manifest": man, "files": raw_files,
+                                   "overwrite": bool(overwrite), "enable": bool(enable)})
+    if not res.get("ok"):
+        return "错误：插件安装失败：" + str(res.get("error") or "未知错误")
+    info = res.get("plugin") or {}
+    info["_source_dir"] = src_base
+    return _plugin_summary_text(info) + f"\n源码目录：{src_base}\n（修改源码后可再次 create_plugin 覆盖，或用 plugin_manage(action='install_path', path=源码目录) 重新安装）"
+
+
+@tool(
+        {
+            "type": "function",
+            "function": {
+                "name": "plugin_manage",
+                "description": "管理已安装的鲸语插件：list/info/install_path/reload/enable/disable/start/stop/uninstall/invoke/config/export。修改插件源码后可用 install_path 或 reload 热更新；可调用插件动作、查看/修改配置、启停卸载。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "description": "操作：list|info|install_path|reload|enable|disable|start|stop|uninstall|invoke|config|export", "enum": ["list", "info", "install_path", "reload", "enable", "disable", "start", "stop", "uninstall", "invoke", "config", "export"]},
+                        "plugin_id": {"type": "string", "description": "插件 id（除 list/install_path 外必填）"},
+                        "path": {"type": "string", "description": "install_path 时：插件源码目录或 .wtp 路径"},
+                        "call_action": {"type": "string", "description": "invoke 时：插件动作名（可省略取第一个触发器）"},
+                        "args": {"type": "object", "description": "invoke 时：传给动作的参数对象"},
+                        "config": {"type": "object", "description": "config 时：要保存的配置对象；省略则读取当前配置"},
+                        "overwrite": {"type": "boolean", "description": "install_path 时是否覆盖已有插件（默认 true）"},
+                        "enable": {"type": "boolean", "description": "install_path 时是否立即启用（默认 true）"},
+                        "keep_data": {"type": "boolean", "description": "uninstall 时是否保留私有数据（默认 false）"},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
+    groups=['🔧 系统与基础'],
+    phrases='管理插件/插件列表/重载插件/安装插件/调用插件/配置插件/卸载插件',
+    preactivate=(('管理插件', '插件列表', '已安装插件', '重载插件', '启用插件', '停用插件', '卸载插件', '更新插件', '安装插件'),),
+)
+def plugin_manage(action="list", plugin_id="", path="", call_action="", args=None, config=None,
+                  overwrite=True, enable=True, keep_data=False):
+    """插件管理工具：读写操作都走 plugin_system 的唯一实现。"""
+    try:
+        import plugin_system as ps
+    except Exception as e:  # noqa: BLE001
+        return f"错误：插件系统不可用（{type(e).__name__}: {e}）"
+    act = str(action or "list").strip().lower()
+    if act in ("list", "list_plugins"):
+        data = ps.api_list()
+        plugins = data.get("plugins") or []
+        if not plugins:
+            return "当前没有已安装插件。可以在对话里用 create_plugin 许愿生成一个。"
+        lines = [f"已安装插件 {len(plugins)} 个："]
+        for p in plugins:
+            ui = p.get("ui") if isinstance(p.get("ui"), dict) else {}
+            extra = []
+            if ui.get("url"):
+                extra.append("有界面")
+            if p.get("capabilities"):
+                extra.append(f"贡献 {len(p.get('capabilities') or [])} 工具")
+            if p.get("commands"):
+                extra.append("命令：" + "、".join(str(x) for x in p.get("commands")[:4]))
+            lines.append(f"- {p.get('id')}（{p.get('name')} v{p.get('version')}，{p.get('status')}"
+                         + ("，" + "，".join(extra) if extra else "") + "）")
+        return "\n".join(lines)
+    pid = str(plugin_id or "").strip()
+    if act == "install_path":
+        if not path:
+            return "错误：install_path 需要 path（源码目录或 .wtp 文件路径）"
+        res = ps.install_from_payload({"path": path, "overwrite": bool(overwrite), "enable": bool(enable)})
+        if not res.get("ok"):
+            return "错误：插件安装失败：" + str(res.get("error") or "未知错误")
+        return _plugin_summary_text(res.get("plugin") or {})
+    if not pid:
+        return "错误：plugin_id 必填"
+    if act == "info":
+        info = ps.plugin_info(pid)
+        if not info:
+            return f"错误：插件不存在：{pid}"
+        info = {k: v for k, v in info.items() if k != "logs"}
+        return json.dumps(info, ensure_ascii=False, indent=2)
+    if act == "reload":
+        res = ps.reload_plugin(pid)
+    elif act == "enable":
+        res = ps.enable_plugin(pid)
+    elif act == "disable":
+        res = ps.disable_plugin(pid)
+    elif act == "start":
+        res = ps.start_plugin(pid)
+    elif act == "stop":
+        res = ps.stop_plugin(pid)
+    elif act == "uninstall":
+        res = ps.uninstall_plugin(pid, keep_data=bool(keep_data))
+    elif act == "invoke":
+        res = ps.invoke(pid, call_action or None, args if isinstance(args, dict) else {}, trigger="api")
+    elif act == "config":
+        if isinstance(config, dict):
+            res = ps.set_config(pid, config)
+        else:
+            res = {"ok": True, "plugin_id": pid, "config": ps.get_config(pid)}
+    elif act == "export":
+        res = ps.export_plugin(pid)
+        if res.get("ok"):
+            out_dir = os.path.join(_plugin_workspace_base(), "plugins", "exports")
+            try:
+                import base64
+                os.makedirs(out_dir, exist_ok=True)
+                out_path = os.path.join(out_dir, str(res.get("filename") or f"{pid}.wtp"))
+                with open(out_path, "wb") as f:
+                    f.write(base64.b64decode(res.get("package_base64") or ""))
+                res = {k: v for k, v in res.items() if k != "package_base64"}
+                res["path"] = out_path
+            except Exception as e:  # noqa: BLE001
+                return f"错误：写出导出包失败：{e}"
+    else:
+        return f"错误：未知 action：{action}"
+    if not isinstance(res, dict):
+        return str(res)
+    if res.get("ok"):
+        if act in ("reload", "enable", "disable", "start", "stop"):
+            return _plugin_summary_text(res.get("plugin") or {})
+        return json.dumps(res, ensure_ascii=False, indent=2)
+    return "错误：" + str(res.get("error") or res.get("errors") or "操作失败")
 
 
 def _perf_snapshot(top=8):
@@ -1831,4 +2196,4 @@ def hardware_accel(action="probe", size="", top=8):
     return "错误：action 仅支持 probe / bench / selftest / perf"
 
 
-__all__ = ['create_capability', 'watch_files', 'recall_session', 'project_info', 'read_project_file', 'list_my_capabilities', 'create_evolution', 'self_evolve', 'verify_files', 'git_tool', 'notify_desktop', 'app_manage', 'usage_report', 'hardware_accel']
+__all__ = ['create_capability', 'create_plugin', 'plugin_manage', 'watch_files', 'recall_session', 'project_info', 'read_project_file', 'list_my_capabilities', 'create_evolution', 'self_evolve', 'verify_files', 'git_tool', 'notify_desktop', 'app_manage', 'usage_report', 'hardware_accel']

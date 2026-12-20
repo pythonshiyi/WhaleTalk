@@ -149,6 +149,7 @@ ALL_SPLIT_TOOLS = [
     "watch_files", "recall_session", "project_info", "read_project_file",
     "create_evolution", "self_evolve", "verify_files", "notify_desktop",
     "app_manage", "usage_report", "create_capability",
+    "create_plugin", "plugin_manage",
     "rpa_screen_size", "rpa_click", "rpa_type", "rpa_hotkey", "rpa_move",
     "rpa_scroll", "rpa_screenshot", "rpa_windows", "rpa_controls",
     "rpa_control", "rpa_uia", "rpa_verify", "rpa_flow",
