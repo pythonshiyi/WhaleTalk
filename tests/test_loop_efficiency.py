@@ -5,7 +5,8 @@ import types
 
 import deepseek_client as dc
 import config_defaults as cd
-from chat.loop import ProgressGuard
+import jobs
+from chat.loop import ProgressGuard, compact_tool_history
 
 
 def _chunk(tool_calls=None, content=None, finish=None):
@@ -91,6 +92,76 @@ def test_progress_notice_is_appended_to_tool_results(monkeypatch):
     assert "read_file" in tool_msgs[4]["content"] and "edit_file" in tool_msgs[4]["content"]
     # 预算 8 轮，前 6 轮（剩 >2）不应出现收尾提示
     assert not any("轮次预算" in str(m.get("content") or "") for m in recorded[0]["messages"])
+
+
+def test_compact_tool_history_trims_old_results_only():
+    msgs = [{"role": "system", "content": "sys"}]
+    for i in range(12):
+        msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]})
+        msgs.append({"role": "tool", "tool_call_id": f"c{i}", "content": ("行内容" * 1500) + f"#{i}"})
+    original_last = msgs[-1]["content"]
+    original_first_tool = msgs[1 + 1]["content"]
+    out = compact_tool_history(msgs, soft_chars=30000, keep_recent_tools=4, max_old_chars=800)
+    assert out is not msgs
+    # 最近 4 条工具结果保持原文
+    assert out[-1]["content"] == original_last
+    assert out[-3]["content"] == msgs[-3]["content"]
+    # 更早的长结果被压成首尾摘要并带提示
+    old = out[2]["content"]
+    assert len(old) < 1200 and "旧工具结果已压缩" in old
+    assert "#0" in old
+    # 原列表不被修改（work 历史保留原文）
+    assert msgs[2]["content"] == original_first_tool
+    # 未超过软阈值时原样返回（同一对象）
+    small = [{"role": "user", "content": "hi"}]
+    assert compact_tool_history(small, soft_chars=30000) is small
+
+
+def test_time_budget_soft_notice_injected(monkeypatch):
+    monkeypatch.setattr(dc, "TASK_TIME_BUDGET", 0.00001)
+    client = dc.DeepSeekClient(api_key="sk-test", base_url=dc.DEFAULT_BASE_URL)
+    script = [[_tool_chunk("c0")], [_chunk(content="收尾完成", finish="stop")]]
+    calls = {"n": 0}
+    recorded = []
+
+    def fake_create(kw, attempts=3, stop_event=None):
+        idx = calls["n"]
+        calls["n"] += 1
+        recorded.append(kw)
+        return iter(script[min(idx, len(script) - 1)])
+
+    monkeypatch.setattr(client, "_create_with_retry", fake_create)
+    msgs = [{"role": "user", "content": "查个日期"}]
+    ok = client.chat(
+        msgs, tools_enabled=True, enabled_tools=["get_date"], smart_tools=False,
+        max_tool_rounds=5, thinking="none", max_tokens=64,
+    )
+    assert ok is True
+    # 极小时预算在首轮模型返回后即到期；后续请求应带 [时间预算] 收尾提示
+    assert any("[时间预算]" in str(m.get("content") or "") for m in recorded[-1]["messages"])
+    assert sum(1 for m in recorded[-1]["messages"] if "[时间预算]" in str(m.get("content") or "")) == 1
+
+
+def test_job_record_has_model_wait_and_tool_time():
+    class _J:
+        id = "j-x"
+        sid = "s-x"
+        status = "done"
+        created = 1000.0
+        finished = 1012.5
+        events = [
+            (0, "tool_start", {"name": "read_file", "args": {}, "id": "c1"}),
+            (1, "tool_duration", {"name": "read_file", "duration": "1.5", "id": "c1"}),
+            (2, "tool", {"name": "read_file", "args": {}, "result": "好", "id": "c1"}),
+            (3, "usage", {"prompt": 100, "completion": 20}),
+            (4, "usage", {"prompt": 120, "completion": 30}),
+        ]
+
+    rec = jobs.build_record(_J(), user_text="测试", model="m")
+    assert rec["duration_s"] == 12.5
+    assert rec["tool_seconds"] == 1.5
+    assert rec["model_wait_seconds"] == 11.0
+    assert rec["model_rounds"] == 2
 
 
 def test_budget_wrapup_notice_injected_near_limit(monkeypatch):

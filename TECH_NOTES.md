@@ -177,7 +177,7 @@ chunked 编码，帧格式 `data: {json}\n\n`。事件类型：
 - thinking 档位：none/low/medium/high/max/auto；`none` 走 temperature/top_p，其余走 `reasoning_effort`；auto 按消息复杂度估算（简单任务自动关思考）
 - 工具轮上限 `MAX_TOOL_ROUNDS`=24（`config.max_tool_rounds` 默认 24；0=不限；剩 2 轮注入收尾提示）；空响应重试 1 次；同参数连续调用 3 次触发循环防护；**ProgressGuard** 连续 5 轮只有读取/试探/运行脚本而无产物落地时在工具结果尾部附效率提醒（不拦截）；计划连续拒绝 3 次终止；工具总超时 300s；停止后 1.5s 宽限期收已提交工具真实结果（防副作用重复执行）
 - 工具并行：普通池 4 worker + 长任务池 2 worker（`_LONG_TOOL_NAMES` 36 个长工具走独立池）；交互工具（ask_user/request_permission）串行
-- 工具结果 >4 万字符自动落盘（`_persist_long_result`），上下文只留路径 + 摘要
+- 工具结果 >1.6 万字符自动落盘（`_persist_long_result`），上下文只留路径 + 摘要；工具循环中旧工具结果在总字符超软阈值（默认 12 万）时压成首尾摘要（`compact_tool_history`，保留最近 8 条原文，不改 work 历史）；单任务墙钟软预算 600s 到点提醒收尾
 - `strict_tools`：工具 schema 严格模式（`_strictify_tools`）
 - 视觉自审：`vision_self_review` 开启时图片产出工具自动调模型审图，意见附回结果（统一模型原生多模态，能力恒可用）
 - **速率统计（TTFT / tok/s）**：`_consume_stream` 记录首个与末个增量（reasoning/content）的 `perf_counter`；`chat()` 维护 `agg` 跨工具轮累加，`on_metrics(agg)` 每轮下发（SSE `metrics`，**累计值**）。口径：`ttft_ms`=首轮首字−该轮请求发出；`gen_ms`=各轮「首字→末字」之和（**剔除**工具执行与首字等待）；`tps`=`completion / (gen_ms/1000)`（>50ms 才算）；`total_ms`=整轮墙钟（含工具）。`on_usage` 仍按**单轮增量**下发（用量落盘防重复计数）。

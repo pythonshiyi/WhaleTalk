@@ -209,6 +209,15 @@ export default function TasksPage({ onOpenSession, onRetry, embedded = false }) 
                   <span>{detail.step_count || 0} 步</span>
                   <span className="job-sep">·</span>
                   <span>{fmtDur(detail.duration_s)}</span>
+                  {typeof detail.model_wait_seconds === "number" && (
+                    <>
+                      <span className="job-sep">·</span>
+                      <span>模型等待 {fmtDur(detail.model_wait_seconds)}</span>
+                      <span className="job-sep">·</span>
+                      <span>工具 {fmtDur(detail.tool_seconds)}</span>
+                      {detail.model_rounds ? <><span className="job-sep">·</span><span>{detail.model_rounds} 轮模型</span></> : null}
+                    </>
+                  )}
                   {detail.failed_count ? <span className="job-fail"> · {detail.failed_count} 失败</span> : null}
                 </div>
               </div>

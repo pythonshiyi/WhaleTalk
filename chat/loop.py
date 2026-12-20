@@ -235,6 +235,73 @@ def run_plan_gate(on_plan, tool_calls, work, plan_rejections: int) -> Tuple[str,
     return "approved", plan_rejections
 
 
+def _message_chars(messages):
+    """估算消息列表总字符数（content 字符串/list + tool_calls 参数）。"""
+    total = 0
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            total += len(c)
+        elif isinstance(c, list):
+            try:
+                total += len(json.dumps(c, ensure_ascii=False, default=str))
+            except (TypeError, ValueError):
+                total += 200
+        for tc in (m.get("tool_calls") or []):
+            fn = tc.get("function") if isinstance(tc, dict) else None
+            if isinstance(fn, dict):
+                total += len(str(fn.get("arguments") or ""))
+    return total
+
+
+def compact_tool_history(messages, *, soft_chars=120000, keep_recent_tools=8, max_old_chars=2400):
+    """工具循环中的上下文滚动压缩（确定性、不调用模型、不修改原列表）。
+
+    背景：一个任务可以有很多轮工具调用，旧工具结果（大段源码/命令输出）每轮都随
+    请求重发，prompt 很容易从几万涨到 10 万 token，单次响应越来越慢。超过软阈值时，
+    只保留**最近 keep_recent_tools 条**工具结果原文，更早且超长的结果压成「首尾摘要
+    + 压缩提示」；需要细节时模型可用 read_file 重新读取文件或重跑最小命令。
+    """
+    try:
+        soft = int(soft_chars or 0)
+        keep = max(1, int(keep_recent_tools or 8))
+        cap = max(400, int(max_old_chars or 2400))
+    except (TypeError, ValueError):
+        soft, keep, cap = 120000, 8, 2400
+    if soft <= 0 or not messages:
+        return messages
+    if _message_chars(messages) <= soft:
+        return messages
+    out = None
+    seen_tools = 0
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if not isinstance(m, dict) or m.get("role") != "tool":
+            continue
+        seen_tools += 1
+        if seen_tools <= keep:
+            continue
+        c = m.get("content")
+        if not isinstance(c, str) or len(c) <= cap:
+            continue
+        if out is None:
+            out = list(messages)
+        head_len = cap // 2
+        tail_len = cap - head_len
+        short = (
+            c[:head_len]
+            + f"\n…[旧工具结果已压缩：原 {len(c)} 字符，仅保留首尾摘要；"
+              "需要细节请用 read_file 重新读取对应文件或重跑最小命令]\n"
+            + c[-tail_len:]
+        )
+        nm = dict(m)
+        nm["content"] = short
+        out[i] = nm
+    return out if out is not None else messages
+
+
 # 探索/试探类工具：这些工具连续多轮出现但没有写入/编辑/插件管理等产物动作时，
 # 说明模型陷入「读一点→改一点→跑一下」的碎片循环，需要提醒收敛。
 _EXPLORATION_TOOLS = frozenset({

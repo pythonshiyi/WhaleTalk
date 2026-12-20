@@ -34,6 +34,7 @@ from chat.loop import (
     LoopGuard,
     ProgressGuard,
     build_round_messages,
+    compact_tool_history,
     maybe_retry_json,
     precheck_response,
     record_assistant_turn,
@@ -4449,6 +4450,8 @@ def _env_int(name, default):
 
 
 MAX_TOOL_ROUNDS = _env_int("MAX_TOOL_ROUNDS", 24)          # 0 = 不限轮数；默认 24 轮防无限碎片循环
+TOOL_HISTORY_SOFT_CHARS = _env_int("TOOL_HISTORY_SOFT_CHARS", 120000)  # 工具循环上下文压缩软阈值（字符）
+TASK_TIME_BUDGET = _env_int("TASK_TIME_BUDGET", 600)      # 单任务墙钟软预算（秒）；0 = 关闭
 MAX_EMPTY_RETRIES = _env_int("MAX_EMPTY_RETRIES", 1)
 # 循环「提醒」阈值：相同参数连续调用达到该轮数时，在工具结果尾部附一句轻量提示
 # （请模型自查是否空转）。**不再拦截、不再终止**——判断权交给模型。0 = 关闭提醒。
@@ -4457,7 +4460,7 @@ MAX_SAME_TOOL_REPEATS = _env_int("MAX_SAME_TOOL_REPEATS", 3)
 # 现改为纯提醒、不终止，故该开关不再有任何行为；保留仅为避免旧配置报错。
 MAX_LOOP_GUARD_TRIPS = _env_int("MAX_LOOP_GUARD_TRIPS", 3)
 MAX_PLAN_REJECTIONS = _env_int("MAX_PLAN_REJECTIONS", 3)      # 0 = 不限
-_RESULT_INTO_CONTEXT_MAX = _env_int("RESULT_INTO_CONTEXT_MAX", 40000)  # 0 = 不落盘/不截断
+_RESULT_INTO_CONTEXT_MAX = _env_int("RESULT_INTO_CONTEXT_MAX", 16000)  # 0 = 不落盘/不截断；默认 1.6 万字符控上下文膨胀
 # 停止后等待已提交工具结果的宽限期：副作用已发生的工具（发信/写文件/启进程）
 # 要拿到真实结果写回历史，模型下轮才不会重试造成重复执行
 _STOP_TOOL_GRACE_S = 1.5
@@ -5761,6 +5764,8 @@ class DeepSeekClient:
             rounds = _mr if _mr > 0 else 10 ** 9
         loop_guard = LoopGuard()
         progress_guard = ProgressGuard()
+        task_started = time.monotonic()
+        time_warned = False
         try:
             for _round_idx in range(rounds):
                 if stop_event and stop_event.is_set():
@@ -5773,19 +5778,33 @@ class DeepSeekClient:
                     req_work, has_tools=bool(req.kwargs.get("tools"))
                 )
                 req_msgs = inject_trailing(req_msgs, trailing)
+                # 工具循环上下文滚动压缩：只在目录/工具结果总量超软阈值时压旧结果，
+                # 保留最近若干条原文（不修改 work 历史；需要细节时模型可重新读取）。
+                req_msgs = compact_tool_history(req_msgs, soft_chars=TOOL_HISTORY_SOFT_CHARS)
+                extra_notices = []
                 # 轮次预算接近耗尽时提前注入收尾提示（不写入 work 历史，只影响本轮请求）：
                 # 避免模型在最后一轮还继续发工具调用，最终没有总结就被截断。
                 if isinstance(rounds, int) and 8 <= rounds < 10 ** 6:
                     _remain = rounds - _round_idx
                     if _remain <= 2:
-                        req_msgs = list(req_msgs) + [{
-                            "role": "system",
-                            "content": (
-                                f"[轮次预算] 本轮是第 {_round_idx + 1}/{rounds} 轮，还剩 {_remain} 轮。"
-                                "请立即停止无谓探索：直接给出最终回答/总结已完成产物与验证结果；"
-                                "若确有必须执行的关键一步，只执行最关键的一步，之后必须收尾。"
-                            ),
-                        }]
+                        extra_notices.append(
+                            f"[轮次预算] 本轮是第 {_round_idx + 1}/{rounds} 轮，还剩 {_remain} 轮。"
+                            "请立即停止无谓探索：直接给出最终回答/总结已完成产物与验证结果；"
+                            "若确有必须执行的关键一步，只执行最关键的一步，之后必须收尾。"
+                        )
+                # 墙钟软预算：到点后只提醒一次（不强行杀生成），让模型收尾并汇报产物。
+                if TASK_TIME_BUDGET > 0 and not time_warned:
+                    _elapsed = time.monotonic() - task_started
+                    if _elapsed >= TASK_TIME_BUDGET:
+                        time_warned = True
+                        extra_notices.append(
+                            f"[时间预算] 本任务已运行约 {int(_elapsed)} 秒，超过软预算 {TASK_TIME_BUDGET} 秒。"
+                            "请立即停止无谓探索，直接给出最终回答/总结已完成产物与验证结果。"
+                        )
+                if extra_notices:
+                    req_msgs = list(req_msgs) + [
+                        {"role": "system", "content": n} for n in extra_notices
+                    ]
                 kw = dict(req.kwargs)
                 kw["messages"] = req_msgs
                 reasoning, content, tool_calls, finish_reason = "", "", {}, None

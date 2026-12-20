@@ -164,6 +164,17 @@ def build_record(job, *, user_text="", model="", usage=None, error=""):
     status = str(getattr(job, "status", "") or "done")
     if status == "running":
         status = "done"
+    try:
+        tool_seconds = round(sum(float(s.get("duration") or 0) for s in steps), 2)
+    except (TypeError, ValueError):
+        tool_seconds = 0.0
+    duration_s = round(max(0.0, ended - started), 2)
+    # 模型调用轮次：chat 作业每轮结束发送一次 usage 事件
+    model_rounds = 0
+    for item in events:
+        if isinstance(item, (list, tuple)) and len(item) >= 2 and item[1] == "usage":
+            model_rounds += 1
+    model_wait_s = round(max(0.0, duration_s - tool_seconds), 2)
     u = usage if isinstance(usage, dict) else {}
     return {
         "id": str(getattr(job, "id", "") or ""),
@@ -171,13 +182,16 @@ def build_record(job, *, user_text="", model="", usage=None, error=""):
         "status": status,
         "started_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started)),
         "ended_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ended)),
-        "duration_s": round(max(0.0, ended - started), 2),
+        "duration_s": duration_s,
         "model": str(model or ""),
         "user_text": _preview(user_text, 120),
         "steps": steps,
         "stages": fold_stages(events),
         "step_count": len(steps),
         "failed_count": failed,
+        "tool_seconds": tool_seconds,
+        "model_wait_seconds": model_wait_s,
+        "model_rounds": model_rounds,
         "usage": {k: u.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens") if u.get(k) is not None},
         "error": _preview(error, 300),
     }

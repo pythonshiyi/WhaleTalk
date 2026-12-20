@@ -180,11 +180,11 @@ def _run_capture(argv, timeout, max_output, cwd=None, shell=False, memory_mb=0):
             "type": "function",
             "function": {
                 "name": "run_python",
-                "description": "在 Python 子进程中执行代码（无隔离：可加载全部已安装第三方库、可访问网络、可调用系统能力）；需要新库时先调用 pip_install。同步执行默认超时 60s、输出默认上限 20000 字符、进程树内存默认上限 2048MB——**均可配置**（环境变量 WHALETALK_RUN_PY_TIMEOUT / WHALETALK_RUN_PY_MAX_OUTPUT / WHALETALK_RUN_PY_MEMORY_MB，设 0 = 不限）；超限即终止并如实报错。含 input() 会阻塞挂起（同步无交互）；长任务/大内存也可改用 start_process 后台。",
+                "description": "在 Python 子进程中执行代码（无隔离：可加载全部已安装第三方库、可访问网络、可调用系统能力）；需要新库时先调用 pip_install。同步执行默认超时 60s、输出默认上限 20000 字符、进程树内存默认上限 2048MB——**均可配置**（环境变量 WHALETALK_RUN_PY_TIMEOUT / WHALETALK_RUN_PY_MAX_OUTPUT / WHALETALK_RUN_PY_MEMORY_MB，设 0 = 不限）；超限即终止并如实报错。含 input() 会阻塞挂起（同步无交互）；长任务/大内存也可改用 start_process 后台。效率约定：仅用于真正需要执行代码/计算的场景；不要用它打印或读取源码（用 read_file 带行范围），不要写一次性补丁脚本（用 edit_file 直接改文件）。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "code": {"type": "string", "description": "完整可执行的 Python 代码（长度不设人为上限，一次写全）；用 print 输出结果；可 import 任何已安装库；含 input() 会阻塞挂起（同步无交互），需交互请用 start_process"},
+                        "code": {"type": "string", "description": "完整可执行的 Python 代码（长度不设人为上限，一次写全）；用 print 输出结果；只打印必要结果，不要整段打印源码文件；可 import 任何已安装库；含 input() 会阻塞挂起（同步无交互），需交互请用 start_process"},
                     },
                     "required": ["code"],
                 },
@@ -240,7 +240,7 @@ def run_python(code):
             "type": "function",
             "function": {
                 "name": "run_command",
-                "description": "执行系统命令（完整 shell 语法：支持管道 |、重定向 >、变量展开等，Windows 走 cmd、其他平台走 sh）；默认不受限，若在权限页配置了「禁命令」（shell.blocklist）则命中即拒绝。**同步执行**，超时由配置决定（默认 120 秒，超时 kill 进程树）；预计超过 1 分钟的长任务（批量渲染/编译/下载/训练/服务）请改用 start_process 后台启动，不要在此同步干等",
+                "description": "执行系统命令（完整 shell 语法：支持管道 |、重定向 >、变量展开等，Windows 走 cmd、其他平台走 sh）；默认不受限，若在权限页配置了「禁命令」（shell.blocklist）则命中即拒绝。**同步执行**，超时由配置决定（默认 120 秒，超时 kill 进程树）；预计超过 1 分钟的长任务（批量渲染/编译/下载/训练/服务）请改用 start_process 后台启动，不要在此同步干等。效率约定：查看/修改文件优先 read_file/edit_file，不要用 type/sed 拼接一次性补丁脚本。",
                 "parameters": {
                     "type": "object",
                     "properties": {"command": {"type": "string", "description": "完整命令行，如 python hello.py 或 dir | findstr .py 或 echo a > out.txt"}},
