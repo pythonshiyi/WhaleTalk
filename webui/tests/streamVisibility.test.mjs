@@ -11,7 +11,16 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(__dirname, "../src");
-const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
+const read = (rel) => {
+  const t = fs.readFileSync(path.join(SRC, rel), "utf8");
+  // P1-1c：ChatPage 的 hooks/纯工具已拆到 chatHooks.js / chatPageHelpers.js，源码断言合并读取
+  if (rel === "components/ChatPage.jsx") {
+    return t
+      + "\n" + fs.readFileSync(path.join(SRC, "components/chatHooks.js"), "utf8")
+      + "\n" + fs.readFileSync(path.join(SRC, "components/chatPageHelpers.js"), "utf8");
+  }
+  return t;
+};
 
 describe("流式可见性与响应速度", () => {
   const chat = read("components/ChatPage.jsx");

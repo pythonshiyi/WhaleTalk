@@ -1,8 +1,8 @@
-# 模块地图（v3.30.1 Web 版）
+# 模块地图（v3.31.0 Web 版）
 
 本文档描述鲸语 WhaleTalk 当前（Web 架构）的模块构成与职责边界，供维护、重构与新增功能时定位。与旧 Tkinter 版（main.py）相关的拆分记录已随 Web 重构归档，不再维护。
 
-> 规模口径（`tools/check_docs.py` 实测）：**164 个 Agent 工具**（11 组）· **109 /v1 端点** · 后端 134 个 pytest 文件 / 1330 用例 · 前端 44 个 node 套件；源码约 8.3 万行（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万）。
+> 规模口径（`tools/check_docs.py` 实测）：**164 个 Agent 工具**（11 组）· **109 /v1 端点** · 后端 135 个 pytest 文件 / 1337 用例 · 前端 44 个 node 套件；源码约 8.3 万行（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万）。
 
 ## 能力裁剪记录（大脑 / 长期记忆 / 生命 已整体移除）
 
@@ -55,14 +55,14 @@ deepseek_client.py（能力引擎：DeepSeekClient + 164 工具 + smart_tools）
 
 | 模块 | 职责 |
 |---|---|
-| `web_app.py`（989 行） | 唯一启动入口：启动本地 API、自动打开浏览器、系统托盘常驻、桌面/开始菜单快捷方式、开机自启、单实例、WebUI 自动构建（npm）、Python 依赖自检与自动安装 |
-| `api_server.py`（10,724 行） | 本地 HTTP API（标准库 `ThreadingHTTPServer`，无 Flask）：会话/配置/上下文/工具/文件/进程/能力包/指令库/工作台/TTS/审计/备份/更新等 **109 个 /v1 端点**（含失败记忆生命周期 `/v1/failures/resolve|reopen|forget`、技能结晶 `/v1/skills/crystallize`、文件全局搜索 `/v1/files/search` 与重命名 `/v1/files/rename`、运行时能力包 `/v1/capabilities`）；SSE 流式对话——**生成跑在独立后台作业线程**（`_ChatJob`/`_CHAT_JOBS`，见 TECH_NOTES §5.1）：切页/关标签/多标签页不打断，HTTP 线程只做订阅，无订阅者时作业兜底落盘；统一错误出口 `_fail`/`_fail_soft`（异常详情只落日志、前端收脱敏文案）；路径片段端点统一 `_valid_name` 校验；审批/询问双向通道；后台调度器 + 进程看门狗 + Webhook 接收端 + IM 轮询 |
+| `web_app.py` | 唯一启动入口：启动本地 API、自动打开浏览器、系统托盘常驻、桌面/开始菜单快捷方式、开机自启、单实例、WebUI 自动构建（npm）、Python 依赖自检与自动安装 |
+| `api_server.py` | 本地 HTTP API（标准库 `ThreadingHTTPServer`，无 Flask）：会话/配置/上下文/工具/文件/进程/能力包/指令库/工作台/TTS/审计/备份/更新等 **109 个 /v1 端点**（含失败记忆生命周期 `/v1/failures/resolve|reopen|forget`、技能结晶 `/v1/skills/crystallize`、文件全局搜索 `/v1/files/search` 与重命名 `/v1/files/rename`、运行时能力包 `/v1/capabilities`）；SSE 流式对话——**生成跑在独立后台作业线程**（`_ChatJob`/`_CHAT_JOBS`，见 TECH_NOTES §5.1）：切页/关标签/多标签页不打断，HTTP 线程只做订阅，无订阅者时作业兜底落盘；统一错误出口 `_fail`/`_fail_soft`（异常详情只落日志、前端收脱敏文案）；路径片段端点统一 `_valid_name` 校验；审批/询问双向通道；后台调度器 + 进程看门狗 + Webhook 接收端 + IM 轮询 |
 
 ### 能力引擎
 
 | 模块 | 职责 |
 |---|---|
-| `deepseek_client.py`（6,540 行） | 能力引擎（**薄 facade**）：**统一模型** `deepseek-flash`（DeepSeek V4.1 Flash，2026-12-14 迭代至 V4.1-Flash-1214，原生多模态）客户端（thinking/多模态/流式/重试）+ `MODEL_ID`/`MODELS`/`LEGACY_MODEL_ALIASES`/`resolve_model`/`is_vision_model` 模型层、`DeepSeekClient.chat` 工具循环、六层工具注册表（`TOOLS`/`TOOL_CALL_MAP`）、smart_tools 智能调取（能力地图 + `activate_tools` 点菜 + 关键词预激活）、上下文压缩辅助、自我进化验证闸。**工具实现已全部迁出**至 `agent_tools/` |
+| `deepseek_client.py` | 能力引擎（**薄 facade**）：**统一模型** `deepseek-flash`（DeepSeek V4.1 Flash，2026-12-14 迭代至 V4.1-Flash-1214，原生多模态）客户端（thinking/多模态/流式/重试）+ `MODEL_ID`/`MODELS`/`LEGACY_MODEL_ALIASES`/`resolve_model`/`is_vision_model` 模型层、`DeepSeekClient.chat` 工具循环、六层工具注册表（`TOOLS`/`TOOL_CALL_MAP`）、smart_tools 智能调取（能力地图 + `activate_tools` 点菜 + 关键词预激活）、上下文压缩辅助、自我进化验证闸。**工具实现已全部迁出**至 `agent_tools/` |
 
 > 演进建议：`deepseek_client.py` 已按「共享基建 → 六层注册表 → 客户端类」分层组织，但仍是单文件。可继续把共享基建按领域收拢，保留顶层薄 facade 做 re-export 兼容，用 `tools/audit_tools.py` 门禁护航。
 
@@ -70,35 +70,37 @@ deepseek_client.py（能力引擎：DeepSeekClient + 164 工具 + smart_tools）
 
 | 模块 | 职责 |
 |---|---|
-| `permissions.py`（898 行） | 权限模型（默认自由）：blacklist（默认放行 + 用户黑名单，`blocklist_enabled` 一键开关，出厂仅预置 169.254.169.254）/ whitelist（旧模式可回退）；路径/命令/网络判定；审计日志（只记不拦） |
+| `permissions.py` | 权限模型（默认自由）：blacklist（默认放行 + 用户黑名单，`blocklist_enabled` 一键开关，出厂仅预置 169.254.169.254）/ whitelist（旧模式可回退）；路径/命令/网络判定；审计日志（只记不拦） |
 | `security.py` | 网络主机判定/`_safe_url`：blacklist 模式 = 用户 `network.blocklist` + **SSRF 硬底线**（`_hard_floor_reason`：私网段/链路本地/保留段默认拦截、域名做 DNS 解析防重绑定；回环默认放行，可 `network.allow_loopback=false` 加严；`block_private=false` 或 `blocklist_enabled=false` 可关）；旧 whitelist 模式保留更严的 `_is_private_host` 判断；信任白名单（CIDR/域后缀） |
 | `crypto.py` | API Key DPAPI 加密（`dpapi:` 前缀 + base64），fail-closed（加密失败绝不写明文） |
-| `stores.py`（526 行） | 本地 JSON 存取：最近产物/成功模式/失败模式/任务日志/定时任务（统一原子写）。**失败模式带生命周期（G18）**：`fingerprint` 指纹归并 + `hits` 复现计数 + `resolved` 消解状态 + 溢出归档 `failures_archive.json`；`failure_patterns_text` 只注入**未消解**项；`auto_resolve_on_success` 按「同工具连续 N 次成功」自动消解 |
+| `stores.py` | 本地 JSON 存取：最近产物/成功模式/失败模式/任务日志/定时任务（统一原子写）。**失败模式带生命周期（G18）**：`fingerprint` 指纹归并 + `hits` 复现计数 + `resolved` 消解状态 + 溢出归档 `failures_archive.json`；`failure_patterns_text` 只注入**未消解**项；`auto_resolve_on_success` 按「同工具连续 N 次成功」自动消解 |
 | `stats.py` | 用量统计（按天×模型累计）+ 官方峰谷定价费用估算（`price_for(model, day)` 按**用量发生日**选价；未收录模型名回落当前价） |
 | `tokens.py` | token 估算（tiktoken o200k_base，缺省回退 1.5 字符/token，对象身份缓存） |
 | `runtime.py` | 显式 Runtime（路径/数据目录/配置/存储 DB 单例，可测试隔离） |
-| `storage.py` | SQLite WAL 存储层（当前承接 jobs + 迁移，JSONL 双写/回落兼容） |
-| `api/jobs.py` | api/ 子包第一步：jobs / 执行轨迹 GET 领域逻辑（api_server 薄适配） |
+| `storage.py` | SQLite WAL 存储层（jobs + **sessions/messages 镜像与 `messages_fts` FTS5 trigram 全文检索**；JSON/JSONL 双写、回落兼容；启动幂等迁移历史会话） |
+| `api/jobs.py` | api/ 子包：jobs / 执行轨迹 GET 领域逻辑（api_server 薄适配；P1-1 首个迁出域） |
+| `api/{status,prompts,uploads,context,evolutions,tts}.py` | api_server 按域迁出（P1-1 第二批，共约 1,500 行）：能力/成本/状态/`build_situation`、指令库、上传与图片压缩、滚动摘要/`_compress_messages`/`_global_search`（优先 FTS）、进化提案、TTS 全链路。函数内经 `import api_server as _s` 调用期读取模块级全局（monkeypatch 语义不变），api_server 显式 re-export |
+| `chat/{request,stream,loop,tools}.py` | 对话引擎阶段拆分（P1-1）：请求装配（RequestState/build_request_state/trailing 注入）、流式重试（run_stream_round）、循环辅助（轮次消息、拒答/空响应闸、assistant 落史、JSON 重试、计划闸门、LoopGuard）、工具执行（activate_tools、单工具执行、并发批次、结果回灌）；`DeepSeekClient.chat` 降至 299 行 |
 | `persistence.py` | 原子 JSON 写入（mkstemp 唯一临时文件 + os.replace） |
 | `snapshot.py` | 文件/数据库写操作自动快照（P2）：写/编辑/重命名/数据库写前备份原内容到 `DATA_DIR/undo/`，可列出/恢复（`list_snapshots`/`restore_snapshot` 工具）；上限 200 条自动清理 |
-| `trust_kernel.py`（1,370 行） | 信任内核（自我完整性）：让智能体对**自身授权代码**（permissions / security / crypto / snapshot / 自身）的改动**可声明 · 可见 · 可回滚**——`trust/baseline/` 可信副本（永不裁剪）+ `manifest.json` + `ledger.jsonl` + `incidents/` + `history/` + `quarantine/`；启动 `boot_check()`、工具层 `declare/commit`（经 tool_hooks 全局钩子，绝不阻断写入）、CLI `status/verify/diff/restore/accept/log`。**刻意不加限制**：能力一条不减，只让改动不可能悄悄发生（详见 [docs/信任内核.md](docs/信任内核.md)） |
-| `degrade.py`（209 行） | 退化日志（P0-3）：全项目静默 `except: pass` 的**唯一收口**——按 key 归并计数 + 节流日志 + 原子落盘；**critical 分级**（只让影响回答质量的降级进注入文本）；**永不抛出** |
-| `context_providers.py`（~500 行） | 上下文装配（P0-2）：把「往系统提示里塞什么」变成**可枚举、可预算、可回执**的 Provider 表（name/priority/budget/critical/enabled/provide）；装配器统一排序、限预算截断、输出回执；失败走 `degrade` 而非静默；回执经 `GET /v1/context` 暴露 |
-| `diagnostics.py`（314 行） | 诊断包（v3.16.20）：把 degrade 账本 / 错误日志尾部 / 配置差异（凭据打码） / 工具与路由规模 / 可选能力 / 数据目录占用收成一份 JSON；每段独立 try，失败进 `collection_errors`；`GET /v1/diagnostics`（支持 `?summary=1`）与 `POST /v1/diagnostics`（导出到 `DATA_DIR/diagnostics/`），CLI `python diagnostics.py --export` |
+| `trust_kernel.py` | 信任内核（自我完整性）：让智能体对**自身授权代码**（permissions / security / crypto / snapshot / 自身）的改动**可声明 · 可见 · 可回滚**——`trust/baseline/` 可信副本（永不裁剪）+ `manifest.json` + `ledger.jsonl` + `incidents/` + `history/` + `quarantine/`；启动 `boot_check()`、工具层 `declare/commit`（经 tool_hooks 全局钩子，绝不阻断写入）、CLI `status/verify/diff/restore/accept/log`。**刻意不加限制**：能力一条不减，只让改动不可能悄悄发生（详见 [docs/信任内核.md](docs/信任内核.md)） |
+| `degrade.py` | 退化日志（P0-3）：全项目静默 `except: pass` 的**唯一收口**——按 key 归并计数 + 节流日志 + 原子落盘；**critical 分级**（只让影响回答质量的降级进注入文本）；**永不抛出** |
+| `context_providers.py` | 上下文装配（P0-2）：把「往系统提示里塞什么」变成**可枚举、可预算、可回执**的 Provider 表（name/priority/budget/critical/enabled/provide）；装配器统一排序、限预算截断、输出回执；失败走 `degrade` 而非静默；回执经 `GET /v1/context` 暴露 |
+| `diagnostics.py` | 诊断包（v3.16.20）：把 degrade 账本 / 错误日志尾部 / 配置差异（凭据打码） / 工具与路由规模 / 可选能力 / 数据目录占用收成一份 JSON；每段独立 try，失败进 `collection_errors`；`GET /v1/diagnostics`（支持 `?summary=1`）与 `POST /v1/diagnostics`（导出到 `DATA_DIR/diagnostics/`），CLI `python diagnostics.py --export` |
 | `jobs.py`（v3.24 新增） | **执行作业记录**：把「一轮生成」落成 `data/jobs/YYYY-MM-DD.jsonl`（只追加、不改写）。`fold_events()` 把事件流折叠成步骤（按 tool_call id 对齐，支持并行调用；无 id 时按同名最近一个合并），`build_record()` 产出状态/耗时/步数/失败数/用量，**只存参数与结果的前 200 字预览**（避免密钥/隐私落盘）；`list_jobs`/`get_job`/`summary` 供 `GET /v1/jobs`。所有 IO 失败只返回 False，绝不影响生成 |
 | `capability.py`（v3.17 新增） | **能力主干**：运行时工具与内置工具共用 `toolkit` 注册表（`source=capability`）。manifest 校验（`api`/`p_` 前缀/`groups`/`perms` 缺一拒装）、五种执行体（`builtin_ref`/`http`/`cli`/`python`/`mcp`）、声明式最小权限（调用期强制）、超时+熔断（连续 3 次失败冷却 60s）+ 输出截断 + `degrade` 记账、`epoch` 温和失效卸载、`adapt_legacy()` 旧插件迁移桥。六层视图由 `deepseek_client.refresh_capability_layers()` 重建 |
-| `tool_hooks.py`（344 行） | 工具钩子管线（P0-1）：横切关注点的收口接缝——pre/post 钩子表 + `wrap()`，在 `toolkit` **注册处**统一包装执行体，任何调用路径都逃不掉。内置 `trust_declare`/`trust_commit`（全局）、`snapshot`/`egress`（声明式）。钩子抛错吞掉 + `degrade` 留痕；`functools.wraps` 保证签名不变 |
-| `egress.py`（320 行） | 出网账本（P1-A）：每一次**带内容出网**留痕（通道/目的地/字节数/摘要/结果）。**不阻断**；**默认不存明文**；达阈值向模型注入「出网留痕」。`EGRESS_SPECS` 声明式抽取——新增出网工具只需加一行。落盘 `DATA_DIR/egress.jsonl` |
+| `tool_hooks.py` | 工具钩子管线（P0-1）：横切关注点的收口接缝——pre/post 钩子表 + `wrap()`，在 `toolkit` **注册处**统一包装执行体，任何调用路径都逃不掉。内置 `trust_declare`/`trust_commit`（全局）、`snapshot`/`egress`（声明式）。钩子抛错吞掉 + `degrade` 留痕；`functools.wraps` 保证签名不变 |
+| `egress.py` | 出网账本（P1-A）：每一次**带内容出网**留痕（通道/目的地/字节数/摘要/结果）。**不阻断**；**默认不存明文**；达阈值向模型注入「出网留痕」。`EGRESS_SPECS` 声明式抽取——新增出网工具只需加一行。落盘 `DATA_DIR/egress.jsonl` |
 | `mv_engine.py` | 自建 MV 引擎（不依赖任何外部程序）：`analyze`（BPM/节拍/能量）、`align_lyrics`（faster-whisper 词级 + 顺序短语映射的声学对轴）、`build_shots`（卡点分镜网格 + 选景）、`compose_frame`（**逐帧动画**：场景 + 转场 + 片头/片尾卡 + 字幕 + 角标）、`render_movie`（多进程分块 + **断点续跑** + 可选 GPU 融合 pass）、`encode_video`（帧序列 + 音轨 → mp4）、`dynamic_check`（镜内采样动感三判据）、`build_srt`、`verify_shots`；`render_frames`（旧每镜一张 PNG）保留兼容；被 `agent_tools/tool_mv.py` 的 `mv_produce` 消费 |
 | `mv_tex.py` | 程序化影像**质感积木**（题材无关 · 沉淀自《山河砚》MV）：fbm 分形噪声、高斯模糊/缩放（cv2→PIL→numpy 逐级回退）、`neon_glow`/`scanlines`/`glitch`/`holo_grid`/`data_rain`/`ink_ripple`/`mountain_wire`、**时间连续** `film_grain`、`highlight_rolloff`（治死白）、中文路径安全 `imwrite_safe/imread_safe`、字体自动发现 + 字形预检（fontTools 可选）；只依赖 numpy/Pillow，cv2/pyopencl 为可选加速 |
 | `mv_scene.py` | 题材无关**场景基元库**（12 个动画意象，`fn(H,W,t,ctx)->RGB float32`）：inkstone/mountains/sky/city/river/rain/eye/crowd/bridge/text_wall/flow/empty + `choose_scene`（按歌词关键词选景）；统一收尾（暗角→扫描线→故障→颗粒，顺序有物理含义） |
 | `mv_qc.py` | 程序化影像**客观质检**（纯函数）：动感三判据（`frame_diff`/`structure_corr`/`grain_ratio` + `assert_dynamic`）、风格指标（霓虹饱和/冷暗底/边缘密度/死白占比）、`qc_frames`/`qc_frame_files`、`audio_sync`（逐样本相关 + 包络相关 + 偏移搜索）；只依赖 numpy（cv2 可选） |
 | `gpu_accel.py` | GPU 加速层（可选 pyopencl，无 GPU 自动回退 CPU）：`device_info/selftest/benchmark`（实测 A/B，避免盲目上 GPU）、`grade/bloom/composite/gaussian_blur`（融合 pass + 显存常驻）；由 `hardware_accel` 工具暴露，供自研渲染管线调用（真实复盘：逐帧 NumPy/OpenCV CPU 合成打满 CPU 而 GPU 闲置，融合显存常驻 pass 实测约 4.5x） |
 | `deepseek_client._ffmpeg_*` | ffmpeg 硬件编码自动选择（AMD AMF→NVIDIA NVENC→Intel QSV，1 帧实测通过才用）+ MV 分段并行渲染 |
-| `genesis.py`（143 行） | 创世化初始：让 AI 完全自主设定自己的「前半生」，产出多版候选供选 |
+| `genesis.py` | 创世化初始：让 AI 完全自主设定自己的「前半生」，产出多版候选供选 |
 | `app_utils.py` | 布尔转换、空壳目录判断、清理、干净退出标记、隐私日志 |
 | `proc_utils.py` | 进程树终止（Windows taskkill /T，防孙进程残留） |
-| `shared.py`（599 行） | cron 5 字段引擎（校验/匹配/错峰顺延）、峰谷定价判定、预算感知思考降档、本地路径正则、Windows OCR/Toast PowerShell 脚本、跨进程文件锁 `file_lock`、参数钳制 `clamp_*`、**工具域阈值与锁**（49 个工具阈值常量/锁统一归口，域模块 `from shared` 导入） |
+| `shared.py` | cron 5 字段引擎（校验/匹配/错峰顺延）、峰谷定价判定、预算感知思考降档、本地路径正则、Windows OCR/Toast PowerShell 脚本、跨进程文件锁 `file_lock`、参数钳制 `clamp_*`、**工具域阈值与锁**（49 个工具阈值常量/锁统一归口，域模块 `from shared` 导入） |
 | `themes.py` | 主题 token 定义（浅色/深色色板） |
 
 ### 直播角色 v2（本地 P0）
@@ -140,18 +142,18 @@ deepseek_client.py（能力引擎：DeepSeekClient + 164 工具 + smart_tools）
 | 模块 | 职责 |
 |---|---|
 | `user_tools.py` | 用户自定义工具加载（mtime+size 缓存） |
-| `mcp_server.py`（156 行） | MCP over stdio 出口：供外部 host（Claude/Cline 等）调用 WhaleTalk 工具，纯标准库最小合规子集 |
+| `mcp_server.py` | MCP over stdio 出口：供外部 host（Claude/Cline 等）调用 WhaleTalk 工具，纯标准库最小合规子集 |
 | `mcp_client.py` | MCP over stdio **入口**（与上者相反方向）：让鲸语**消费**外部 MCP server 的工具（`list_servers`/`list_tools`/`call_tool`）。**已接线**：`load_into_runtime()` 在启动时把每个外部工具翻译成 `p_mcp_<server>_<tool>` 能力包（`exec.type=mcp`，后台线程装载、单 server 失败可降级）。配置 `config.json` 的 `mcp_servers`（默认 `[]` = 不连接任何外部 server），也可用环境变量 `WHALETALK_MCP_SERVERS`（JSON 字符串）覆盖；`python mcp_client.py list <cmd> [args...]` 可命令行自检 |
 
 ### 子包
 
 | 模块 | 职责 |
 |---|---|
-| `agent_tools/`（14 模块 · 161 工具） | 运行时工具域模块包（P0-1 巨石拆分完成，主文件 13,115 → 6,540 行）：<br>`tool_docs.py`（📊 数据与文档 · 30：Excel/SQLite/MySQL/PostgreSQL/PDF/Word/PPT/EPUB/MOBI/旧 doc/msg/压缩包 + HTML→PNG/PPT/PDF + 图表/设计工具）<br>`tool_files.py`（📁 文件与进程 · 21：read/write/edit/list/search_local/find_images/asset_*/clipboard/delete/archive/snapshot/batch_rename/start|stop|list_processes/environment_info）<br>`tool_desktop.py`（🖱 桌面与视觉语音 · 18：rpa_*/screen_find_click/vision_loop/tts*/speech_to_text/voice_chat_loop/image_generate/qrcode/media_ffmpeg/team_run）<br>`tool_rpa.py`（🖱 RPA 增强 · 6：rpa_windows/rpa_controls/rpa_control/rpa_uia/rpa_verify/rpa_flow——窗口锚点+控件+UIA+视觉回执+状态机）<br>`tool_system.py`（🔧 系统与项目 · 14：watch_files/recall_session/project_*/create_evolution/self_evolve/verify_files/git/notify_desktop/app_manage/usage_report/create_plugin/list_my_capabilities/hardware_accel）<br>`tool_task.py`（🧠 知识与任务 · 9：knowledge_index/search、schedule_task、list/cancel_schedule、task_checkpoint_save/load、task_step_done、run_workflow）<br>`tool_code.py`（💻 编程与执行 · 15：run_python/run_command/run_lint/run_tests/verify_project/project_scaffold/dev_plan/get_status/project_map/find_symbol/code_lookup/write_code_project/pip_install/subagent_run/verify_output）<br>`tool_web.py`（🌐 浏览器与网页 · 14：fetch_url/download_file/search_web/search_github/search_realtime/browser_navigate/web_screenshot/net_diagnose/fetch_url_smart/rss_fetch/webdav/call_api/track_web/fetch_blocked〔实现名 `_run_fetch_blocked`〕）<br>`tool_media.py`（🎨 媒体与图像 · 10：image_process/ocr_image/image_understand/screen_capture/screen_see/chart_read/screenshot_to_html/debug_screenshot/scan_read/image_batch）<br>`tool_msg.py`（📧 邮件与消息 · 10：send_email/publish_draft/send_webhook/im_send/telegram_poll_updates/read_email/email_summary/agent_mail/run_wechat_writer/daily_brief）<br>`tool_codegen.py`（🎨 代码生图 · 6：image_codegen/image_inpaint/control_map/sprite_sheet/make_gif/image_hybrid）<br>`tool_basic.py`（🔧 2：get_date/get_weather）· `tool_data.py`（📊 2：read_csv/write_csv）· `tool_mv.py`（🎬 4：mv_compose/mv_produce/lyric_align/mv_credits_card）<br>另主模块经 `register_tool()` 注册 2 个特殊工具（`ask_user`/`request_permission`）→ **164 个 Agent 工具** |
-| `webui/` | React 前端（React 19 + Vite 8，无 UI 框架）：ChatPage/工作台/指令库/能力/设置；`ActivityStage.jsx` 为 AI 工作阶段动画（连接/任务规划搭建/思考/工具/输出/重试，消费 SSE `stage` 事件）；`webui/dist` 由 api_server 同源服务。渲染链路（纯数据 AST）：`longTextUtil.js`（解除 `@long-text` 包装）→ `mdParser.js`（块级 AST，流式安全 `code-open`）→ `mdInline.js`（行内 tokens，独立 RegExp 防 lastIndex 破坏）→ `mdHighlight.js`（零依赖高亮）→ `mdMath.js`（LaTeX 子集）→ `components/Markdown.jsx`（消费 AST）。**长会话渲染**：`msgUpdates.js` 提供不可变更新，配合 `Message.jsx` 的 `React.memo` 实现每帧只重渲染最后一条 |
+| `agent_tools/`（14 模块 · 161 工具） | 运行时工具域模块包（P0-1 巨石拆分完成）：<br>`tool_docs.py`（📊 数据与文档 · 30：Excel/SQLite/MySQL/PostgreSQL/PDF/Word/PPT/EPUB/MOBI/旧 doc/msg/压缩包 + HTML→PNG/PPT/PDF + 图表/设计工具）<br>`tool_files.py`（📁 文件与进程 · 21：read/write/edit/list/search_local/find_images/asset_*/clipboard/delete/archive/snapshot/batch_rename/start|stop|list_processes/environment_info）<br>`tool_desktop.py`（🖱 桌面与视觉语音 · 18：rpa_*/screen_find_click/vision_loop/tts*/speech_to_text/voice_chat_loop/image_generate/qrcode/media_ffmpeg/team_run）<br>`tool_rpa.py`（🖱 RPA 增强 · 6：rpa_windows/rpa_controls/rpa_control/rpa_uia/rpa_verify/rpa_flow——窗口锚点+控件+UIA+视觉回执+状态机）<br>`tool_system.py`（🔧 系统与项目 · 14：watch_files/recall_session/project_*/create_evolution/self_evolve/verify_files/git/notify_desktop/app_manage/usage_report/create_plugin/list_my_capabilities/hardware_accel）<br>`tool_task.py`（🧠 知识与任务 · 9：knowledge_index/search、schedule_task、list/cancel_schedule、task_checkpoint_save/load、task_step_done、run_workflow）<br>`tool_code.py`（💻 编程与执行 · 15：run_python/run_command/run_lint/run_tests/verify_project/project_scaffold/dev_plan/get_status/project_map/find_symbol/code_lookup/write_code_project/pip_install/subagent_run/verify_output）<br>`tool_web.py`（🌐 浏览器与网页 · 14：fetch_url/download_file/search_web/search_github/search_realtime/browser_navigate/web_screenshot/net_diagnose/fetch_url_smart/rss_fetch/webdav/call_api/track_web/fetch_blocked〔实现名 `_run_fetch_blocked`〕）<br>`tool_media.py`（🎨 媒体与图像 · 10：image_process/ocr_image/image_understand/screen_capture/screen_see/chart_read/screenshot_to_html/debug_screenshot/scan_read/image_batch）<br>`tool_msg.py`（📧 邮件与消息 · 10：send_email/publish_draft/send_webhook/im_send/telegram_poll_updates/read_email/email_summary/agent_mail/run_wechat_writer/daily_brief）<br>`tool_codegen.py`（🎨 代码生图 · 6：image_codegen/image_inpaint/control_map/sprite_sheet/make_gif/image_hybrid）<br>`tool_basic.py`（🔧 2：get_date/get_weather）· `tool_data.py`（📊 2：read_csv/write_csv）· `tool_mv.py`（🎬 4：mv_compose/mv_produce/lyric_align/mv_credits_card）<br>另主模块经 `register_tool()` 注册 2 个特殊工具（`ask_user`/`request_permission`）→ **164 个 Agent 工具** |
+| `webui/` | React 前端（React 19 + Vite 8，无 UI 框架）：ChatPage/工作台/指令库/能力/设置；`chatHooks.js`（useBackendChat / useDataSources / 会话映射）与 `chatPageHelpers.js`（纯辅助 + 流式派生计算）为 P1-1 从 ChatPage 抽出的模块；权限页含「谨慎模式」一键开关；`ActivityStage.jsx` 为 AI 工作阶段动画（连接/任务规划搭建/思考/工具/输出/重试，消费 SSE `stage` 事件）；`webui/dist` 由 api_server 同源服务。渲染链路（纯数据 AST）：`longTextUtil.js`（解除 `@long-text` 包装）→ `mdParser.js`（块级 AST，流式安全 `code-open`）→ `mdInline.js`（行内 tokens，独立 RegExp 防 lastIndex 破坏）→ `mdHighlight.js`（零依赖高亮）→ `mdMath.js`（LaTeX 子集）→ `components/Markdown.jsx`（消费 AST）。**长会话渲染**：`msgUpdates.js` 提供不可变更新，配合 `Message.jsx` 的 `React.memo` 实现每帧只重渲染最后一条 |
 | `wechat_writer/` | 公众号自动写作：sources（多信源采集）/ topic（选题去重）/ writer（三阶段写作）/ quality（质检重试）/ output（草稿箱+存档）/ history / llm / config |
 | `tools/` | 开发门禁：`audit_tools.py`（六层一致性，`--strict` 可入 CI）、`validate_tools.py`（smart_tools 全链路）、`island_check.py`（十层孤岛对账）、`check_docs.py`（文档数字 vs 源码实测） |
-| `tests/` | 自举回归套件（134 个 pytest 文件 / 1330 用例）：注册表六层一致性、域模块拆分 re-export、进化闸、失败生命周期、上下文装配、退化日志、出网账本、信任内核、安全/权限/网络等；`self_evolve` 验证链自动回退跑全量 |
+| `tests/` | 自举回归套件（135 个 pytest 文件 / 1337 用例）：注册表六层一致性、域模块拆分 re-export、进化闸、失败生命周期、上下文装配、退化日志、出网账本、信任内核、安全/权限/网络等；`self_evolve` 验证链自动回退跑全量 |
 
 ### 辅助脚本
 
@@ -195,15 +197,15 @@ deepseek_client.py（能力引擎：DeepSeekClient + 164 工具 + smart_tools）
 ### 待做（按杠杆排序）
 
 1. **剩余横切关注点迁移进钩子（P0-1 第二步）**：`clamp_int` 参数钳制仍散在 6 个工具域模块 17 处，可改为 `@tool(clamp={...})` 声明 + pre 钩子；`batch_rename`/`database_execute` 的快照仍内联，可按需声明 `hooks=("snapshot",)`。**验收口径：工具函数体内不再出现横切调用。**
-2. **显式 Runtime 对象**：工具域经 `import deepseek_client as _dc` 在调用时读可变全局，模块边界靠约定维持（`import agent_tools.tool_files` 直连会触发重复注册）。建议启动时构造一次 Runtime（路径/配置/锁），工具从 `runtime()` 取——测试可并行、无导入顺序陷阱。
-3. **继续瘦身 `deepseek_client.py`**：主文件仍有 6,500 行，保留共享基建 + `_TOOL_ORDER` 等顺序常量 + 六层构建 + 薄 facade 即可，其余按领域继续收拢。配套能力已就绪（`toolkit.rebuild_layers` 多文件 AST、三门禁多文件扫描、`WhaleTalk.spec` 的 `collect_submodules`、`tests/test_tool_split.py`）。每拆一批跑 `tools/audit_tools.py --strict` + `tools/validate_tools.py` + `python -m pytest -q`。
-4. **api_server 路由分层**：`api_server.py` 约 11,600 行 / 122 端点在单个 `_Handler` 内；`_match_routes` 已是路由表，可正式化为 `api/` 包（`test_api_routes.py` 护航）。
-5. **版本与发布纪律**：把 CHANGELOG 里多批"未发版追加"收敛为真实 tag，并让 `check_docs.py` 校验 `VERSION` 与最新 CHANGELOG 标题一致——彻底消灭"构建与源码对不上"。
-6. **前端 e2e**：`npm test` 覆盖解析器/渲染器/工具函数，无组件交互与端到端；项目已依赖 Playwright，加一个冒烟（起服务 → 发一条 → 断言 SSE 与产物条）成本很低。
+2. ~~**显式 Runtime 对象**~~ ✅ `runtime.py` 已落地（不可变 Runtime + `configure_runtime/get_runtime/reset_runtime`）；工具域经 `import deepseek_client as _dc` 动态读取运行态配置的方式仍按领域逐步收尾。
+3. **继续瘦身 `deepseek_client.py`**：主文件保留共享基建 + `_TOOL_ORDER` 等顺序常量 + 六层构建 + 薄 facade；`chat/prompt.py`、`chat/metrics.py` 已抽出，`DeepSeekClient.chat` 的阶段拆分继续进行。配套能力已就绪（`toolkit.rebuild_layers` 多文件 AST、三门禁多文件扫描、`WhaleTalk.spec` 的 `collect_submodules`、`tests/test_tool_split.py`）。每拆一批跑 `tools/audit_tools.py --strict` + `tools/validate_tools.py` + `python -m pytest -q`。
+4. **api_server 路由分层**：`api_server.py` 仍在单个 `_Handler` 内；`api/jobs.py` 已作为首个领域迁出（薄路由适配 + 依赖注入），其余领域按同模式继续迁入 `api/` 包（`test_api_routes.py` 护航）。
+5. ~~**版本与发布纪律**~~ ✅ `tools/check_release.py` 已把 VERSION ↔ CHANGELOG 顶部 ↔ tag ↔ 文档引用做成门禁（`--check` CI 档 / `--strict` 发版档），并禁止未发版子标题写版本号。
+6. ~~**前端 e2e**~~ ✅ `tools/e2e_smoke.py`、`tools/ui_smoke_e2e.py`（Playwright 冒烟）已接入 CI `e2e` job；组件级交互覆盖仍可继续扩充。
 7. **测试资产**：按领域扩充分子级用例；`pytest tests/` 已接入 CI 与 `self_evolve` 验证链。
 
 ### 明确不做
 
-- **不为"优雅"合并那 122 个端点**：CRUD 端点薄是特性不是缺陷。
+- **不为"优雅"合并那 109 个端点**：CRUD 端点薄是特性不是缺陷。
 - **不给 `write_file`/`run_python` 加拦截**：`run_python` 本就绕得过，工具层设卡只挡君子（详见 [docs/信任内核.md](docs/信任内核.md) 第 8 节）。
 - **不合并 `snapshot.py` 与 `trust_kernel.py`**：两者生命周期语义不同（200 条轮转 vs 永不裁剪）。

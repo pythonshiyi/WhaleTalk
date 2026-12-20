@@ -239,10 +239,19 @@ def test_hybrid_hint_covers_both_paths():
     assert "原文" in h
 
 
+def _chat_src():
+    """P1-1 后 chat 拆到 chat/*.py：源码级断言合并读取 deepseek_client.py + chat/*.py。"""
+    import glob
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    paths = [os.path.join(root, "deepseek_client.py")] + sorted(glob.glob(os.path.join(root, "chat", "*.py")))
+    return "\n".join(open(p, encoding="utf-8").read() for p in paths)
+
+
 def test_crawler_tools_do_not_require_activation():
     """联网工具必须开箱可用：混合/爬虫模式下不能要求先 activate_tools。"""
-    src = open("deepseek_client.py", encoding="utf-8").read()
-    assert src.count("_extra_crawl_allowed") >= 2
+    src = _chat_src()
+    assert src.count("extra_crawl_allowed") >= 4
     assert "联网工具必须「开箱可用」" in src
 
 
@@ -253,14 +262,14 @@ def test_config_default_is_auto():
 
 def test_both_paths_are_wired():
     """源码接线：纯对话与任务分支都要用同一个策略判定（防止只改一半）。"""
-    src = open("deepseek_client.py", encoding="utf-8").read()
-    assert src.count("_plan = _search_plan(self, web_search)") == 1
-    assert src.count("_extra_native") >= 2      # 至少两处装配点
+    src = _chat_src()
+    assert src.count("plan = dc._search_plan(client, web_search)") == 1
+    assert src.count("extra_native") >= 2      # 至少两处装配点
     assert "NATIVE_WEB_HINT" in src and "NATIVE_WEB_TOOLS" in src
 
 
 def test_fallback_strips_native_tools():
     """400 回退时必须能把非 function 工具剥掉并补回抓取工具。"""
-    src = open("deepseek_client.py", encoding="utf-8").read()
+    src = _chat_src()
     assert "_has_native" in src
     assert "回退到抓取工具" in src

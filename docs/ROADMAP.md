@@ -3,6 +3,13 @@
 > 但落地形态改为**离线「梦境」**：日间只记录、夜间重放归并、产物是带证据与 TTL 的假设，
 > 默认不注入上下文，用户确认后才升格为事实。文中提及的 `brainkit` 命令与记忆注入链路已不存在。
 
+> **当前状态（2026-12-20，v3.30.1 之后）**：P0 立尺已收口（评测台 / 30 个黄金任务 / 依赖锁 + 门禁 / CI 矩阵 / 发布门禁）；
+> P1 解耦已有落地：`chat/prompt.py`、`chat/metrics.py` 已抽出；`runtime.py` 显式 Runtime、`storage.py` SQLite(WAL)（jobs）、
+> `api/jobs.py` 领域迁出均已完成；`personas.py` 新增内置角色卡「专业作词人」并支持老数据自动补缺。
+> 仍在进行：`DeepSeekClient.chat` 阶段拆分的剩余部分、`api_server.py` 其余领域迁出、`ChatPage.jsx` 拆分、会话/消息入 SQLite + FTS。
+> **下文第 0–12 节的数字是 2026-11-26 立项时快照**（169 工具 / 126 路由 / 142 测试文件 / 35 前端套件）；
+> 当前实测以 `python tools/check_docs.py` 为准（164 工具 / 11 组 / 109 路由 / 134 pytest 文件）。
+
 # 鲸语 WhaleTalk 升级路线（v3.28 → v4.x）
 
 > 读者：项目维护者、接手的 AI 智能体、贡献者。

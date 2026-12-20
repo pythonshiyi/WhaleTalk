@@ -83,8 +83,11 @@ def test_stop_server_stops_chat_jobs(monkeypatch):
 # ── 4. 前端 rAF 缓冲复位（静态检查次数）────────────────────────────
 
 def test_chatpage_resets_batch_buffer():
-    src = (PROJECT_ROOT and open(
-        os.path.join(PROJECT_ROOT, "webui", "src", "components", "ChatPage.jsx"), encoding="utf-8").read())
+    # P1-1c：useBackendChat 已拆到 chatHooks.js，源码断言合并读取
+    src = "\n".join(
+        open(os.path.join(PROJECT_ROOT, "webui", "src", "components", name), encoding="utf-8").read()
+        for name in ("ChatPage.jsx", "chatHooks.js")
+    )
     reset = 'batchRef.current = { think: "", text: "", gen: "" };'
     # flushBatch 内 1 处 + 卸载清理 1 处（修复点）= 至少 2 处
     assert src.count(reset) >= 2, "停止/卸载清理必须复位 rAF 累积缓冲"

@@ -12,7 +12,9 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const src = path.resolve(__dirname, "../src");
-const jsx = fs.readFileSync(path.join(src, "components/ChatPage.jsx"), "utf8");
+const jsx = [fs.readFileSync(path.join(src, "components/ChatPage.jsx"), "utf8"),
+  fs.readFileSync(path.join(src, "components/chatHooks.js"), "utf8"),
+  fs.readFileSync(path.join(src, "components/chatPageHelpers.js"), "utf8")].join("\n");
 
 const RESET = "continueRef.current = { active: false, idx: -1 }";
 

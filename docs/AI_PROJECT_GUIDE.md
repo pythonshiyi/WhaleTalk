@@ -1,4 +1,4 @@
-# 鲸语 WhaleTalk 项目全览 · AI 开发速查手册（v3.30.1）
+# 鲸语 WhaleTalk 项目全览 · AI 开发速查手册（v3.31.0）
 
 > **本文档的目标读者是「接手此项目的 AI 智能体」（以及一切想要快速理解本项目的开发者）。**
 > 它不是营销介绍，而是一份**可执行的地图**：读完它，你应该能回答「这是什么、怎么跑起来、
@@ -17,15 +17,14 @@
 **DeepSeek V4.1 Flash（`deepseek-flash`，原生多模态）**。核心形态：**纯 Web + 系统托盘常驻**，
 浏览器是唯一界面。
 
-- **版本单一源**：`config_defaults.py` 的 `VERSION`（当前 `3.30.1`）。
-- **能力规模（`tools/check_docs.py` 实测口径，2026-10）**：**163 个 Agent 工具**（11 组）、
-  **109 个 `/v1` 路由**、**134 个 pytest 文件 / 1330 用例 + 44 个前端 node 套件**、
-  源码约 **8.3 万行**（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万；
-  主力为 `api_server.py` 11,600 / `deepseek_client.py` 6,500）。
+- **版本单一源**：`config_defaults.py` 的 `VERSION`（当前 `3.31.0`）。
+- **能力规模（`tools/check_docs.py` 实测口径）**：**164 个 Agent 工具**（11 组）、
+  **109 个 `/v1` 路由**、**135 个 pytest 文件 / 1337 用例 + 44 个前端 node 套件**、
+  源码约 **8 万余行**（根目录 + `agent_tools/` + `webui/src`）。
   > 数字口径是**实测值**：`python tools/check_docs.py` 会打印当前实测并核对文档；
-  > 下面的行数会随迭代漂移，**以该命令输出为准**。
+  > 本文档不再手工维护模块行数，**以该命令输出为准**。
 - **三层架构**：`web_app.py`（入口）→ `api_server.py`（本地 API）→
-  `deepseek_client.py`（能力引擎：`DeepSeekClient` + 163 工具 + smart_tools 按需调取）。
+  `deepseek_client.py`（能力引擎：`DeepSeekClient` + 164 工具 + smart_tools 按需调取）。
 - **安全模型**：**默认自由**（零审批、零白名单），唯一程序内置两条底线 = **网络 SSRF 硬底线**
   + **信任内核（自我修改可声明/可见/可回滚）**；其余限制全部来自用户黑名单配置。
 - **品牌**：独立产品，与 DeepSeek 官方**无任何关联**（对外用品牌名，技术描述可写"基于 DeepSeek API"）。
@@ -36,7 +35,8 @@
 
 ```bash
 # ── 安装 ──
-pip install -r requirements.txt          # 核心 33 项依赖
+pip install -r requirements.txt          # 完整默认 33 项（硬核心 2 + 能力 31）
+pip install -r requirements-core.txt     # 最小硬核心（仅 openai/httpx；其余能力缺失时对应工具提示安装）
 pip install -r requirements-dev.txt      # 开发/测试：pytest + ruff
 cd webui && npm install                  # 前端依赖（React/Vite）
 
@@ -47,9 +47,9 @@ python web_app.py --no-tray / --no-browser / --no-webui-build / --port X
 python mcp_server.py                     # 作 MCP stdio server（供 Claude/Cline 等外部 host 调工具）
 
 # ── 测试 ──
-python -m pytest -q                      # 后端全量（134 个文件 / 1330 用例，约 73s；CI 同款，见下方「分级验证」）
+python -m pytest -q                      # 后端全量（135 个文件 / 1337 用例，约 73s；CI 同款，见下方「分级验证」）
 python -m pytest tests/test_registry.py -q    # 只跑相关文件：日常改动的正确姿势（1–3s）
-cd webui && npm test                     # 前端 35 个 node 套件（runner 自动发现 tests/*.test.mjs）
+cd webui && npm test                     # 前端 44 个 node 套件（runner 自动发现 tests/*.test.mjs）
 cd webui && npm run test:fast            # 同上，跳过重型渲染套件（日常改前端用）
 cd webui && npm run typecheck            # tsc --noEmit（api.js 的 JSDoc typedef 与后端字段对齐门禁）
 
@@ -57,7 +57,7 @@ cd webui && npm run typecheck            # tsc --noEmit（api.js 的 JSDoc typed
 python tools/audit_tools.py --strict     # 六层一致性审计（error 级门禁，可入 CI；单跑约 1.2s）
 python tools/validate_tools.py           # smart_tools 全链路回归（描述无损等）
 python tools/island_check.py --strict    # 十层孤岛对账（工具可达性，含 __all__ re-export）
-python tools/check_docs.py               # 文档数字 vs 源码实测（163 工具 / 109 路由 / 版本）
+python tools/check_docs.py               # 文档数字 vs 源码实测（164 工具 / 11 组 / 109 路由 / 版本）
 python tools/check_silent_except.py      # 静默吞异常基线差分（只拦新增，见 §12 踩坑 26）
 python tools/check_deps.py --check       # 依赖上限 + requirements.lock 覆盖
 python tools/check_release.py --check    # VERSION / CHANGELOG / tag 一致性
@@ -75,7 +75,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 
 ### 1.1 分级验证（重要：不要每次都跑全量）
 
-**全量一次约 2 分钟**（1,385 用例 73s + 五道门禁 + 前端 35 套件），而**最小相关集通常只有 1–3 秒**。
+**全量一次约 2 分钟**（1330 用例 + 门禁 + 44 个前端套件），而**最小相关集通常只有 1–3 秒**。
 日常改动按改动面选最小的一档，绿了就继续；**全量留给里程碑节点**，判定标准是「影响面」而非
 「心理上的安全感」。
 
@@ -101,7 +101,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 > 入口 `py_compile` + 依赖/发布门禁，3.12/3.15 矩阵）、`test-backend`（`pytest -q` + `check_docs`，
 > 3.12 用 `requirements.txt`、3.15 用 `requirements.lock`）、`gate-tools`（工具五道门禁 + 依赖门禁）、
 > `e2e`（build webui + `e2e_smoke.py --boot-only`，无 Key 也能跑）、
-> `webui`（npm ci + build + `npm test`，自动发现全部 35 个套件）。全在 `windows-latest` 上跑。
+> `webui`（npm ci + build + `npm test`，自动发现全部 44 个套件）。全在 `windows-latest` 上跑。
 
 ---
 
@@ -111,16 +111,16 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 
 | 层 | 模块 | 一句话职责 |
 |---|---|---|
-| **入口** | `web_app.py`（989 行） | 唯一启动入口：参数解析 → 依赖自检/自动安装 → 桌面+开始菜单快捷方式 → WebUI 自动构建 → 单实例探测 → 起 API → 开浏览器 → 托盘常驻 |
-| **API 层** | `api_server.py`（10,724 行） | 本地 HTTP API（标准库 `ThreadingHTTPServer`，**无 Flask**）：REST + SSE 流式，**109 个 `/v1` 路由**；路由表 `_GET_ROUTES`/`_POST_ROUTES`（`@_get_route`/`@_post_route` 装饰器注册）；统一错误出口 `_fail`/`_fail_soft`；审批/询问双向通道；后台调度器 + 进程看门狗 + Webhook 接收 + IM 轮询 |
-| **能力引擎** | `deepseek_client.py`（6,540 行） | 统一模型客户端（`DeepSeekClient.chat`：thinking/多模态/流式/重试/工具循环）+ 六层工具注册表（`TOOLS`/`TOOL_CALL_MAP`）+ smart_tools 智能调取 + 上下文压缩辅助 + 自我进化验证链。**工具实现已迁出至 `agent_tools/`** |
-| **工具声明** | `toolkit.py`（269 行） | **`@tool()` 装饰器 + 注册表 + 六层构建函数**——工具系统单一事实源（见 §6.1） |
-| **钩子管线** | `tool_hooks.py`（344 行） | 横切关注点收口：pre/post 钩子表 + `wrap()` 包装器；在 `@tool()` **注册处**统一包装执行体，任何调用路径都逃不掉钩子（P0-1） |
-| **上下文装配** | `context_providers.py`（456 行） | 把「往系统提示塞什么」变成 Provider 表（name/priority/budget/critical/enabled/provide），统一排序限预算记回执（P0-2） |
-| **退化日志** | `degrade.py`（209 行） | 全项目 `except: pass` 的唯一收口：按 key 归并 + 节流 + 原子落盘 + critical 分级（P0-3） |
-| **出网账本** | `egress.py`（320 行） | 每次「带内容出网」留痕（通道/目的地/字节数/内容摘要），**不阻断只审计**；`EGRESS_SPECS` 声明式抽取（P1-A） |
-| **存储** | `stores.py`（526 行） | 本地 JSON 存取统一层：最近产物/成功模式/失败模式（**带生命周期**：fingerprint 归并 + hits + resolved + 归档）/任务日志/定时任务 |
-| **MCP 出口** | `mcp_server.py`（156 行） | MCP over stdio，供外部 host 调 WhaleTalk 的工具（纯标准库，最小合规子集） |
+| **入口** | `web_app.py` | 唯一启动入口：参数解析 → 依赖自检/自动安装 → 桌面+开始菜单快捷方式 → WebUI 自动构建 → 单实例探测 → 起 API → 开浏览器 → 托盘常驻 |
+| **API 层** | `api_server.py` | 本地 HTTP API（标准库 `ThreadingHTTPServer`，**无 Flask**）：REST + SSE 流式，**109 个 `/v1` 路由**；路由表 `_GET_ROUTES`/`_POST_ROUTES`（`@_get_route`/`@_post_route` 装饰器注册）；统一错误出口 `_fail`/`_fail_soft`；审批/询问双向通道；后台调度器 + 进程看门狗 + Webhook 接收 + IM 轮询 |
+| **能力引擎** | `deepseek_client.py` | 统一模型客户端（`DeepSeekClient.chat`：thinking/多模态/流式/重试/工具循环）+ 六层工具注册表（`TOOLS`/`TOOL_CALL_MAP`）+ smart_tools 智能调取 + 上下文压缩辅助 + 自我进化验证链。**工具实现已迁出至 `agent_tools/`** |
+| **工具声明** | `toolkit.py` | **`@tool()` 装饰器 + 注册表 + 六层构建函数**——工具系统单一事实源（见 §6.1） |
+| **钩子管线** | `tool_hooks.py` | 横切关注点收口：pre/post 钩子表 + `wrap()` 包装器；在 `@tool()` **注册处**统一包装执行体，任何调用路径都逃不掉钩子（P0-1） |
+| **上下文装配** | `context_providers.py` | 把「往系统提示塞什么」变成 Provider 表（name/priority/budget/critical/enabled/provide），统一排序限预算记回执（P0-2） |
+| **退化日志** | `degrade.py` | 全项目 `except: pass` 的唯一收口：按 key 归并 + 节流 + 原子落盘 + critical 分级（P0-3） |
+| **出网账本** | `egress.py` | 每次「带内容出网」留痕（通道/目的地/字节数/内容摘要），**不阻断只审计**；`EGRESS_SPECS` 声明式抽取（P1-A） |
+| **存储** | `stores.py` | 本地 JSON 存取统一层：最近产物/成功模式/失败模式（**带生命周期**：fingerprint 归并 + hits + resolved + 归档）/任务日志/定时任务 |
+| **MCP 出口** | `mcp_server.py` | MCP over stdio，供外部 host 调 WhaleTalk 的工具（纯标准库，最小合规子集） |
 
 ### 2.2 工具域包 `agent_tools/`（161 个 `@tool()` 的实现所在，P0-1 巨石拆分成果）
 
@@ -128,7 +128,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 `__all__` re-export 工具函数名，保证 `dc.<tool_name>` 旧访问路径不变。**加载顺序契约**：
 `deepseek_client.py` 必须在其共享基建全部定义后、六层构建前执行 `from agent_tools import *`
 （否则循环导入/工具重复注册）。14 个模块共 161 工具，另主模块 `register_tool()` 注册
-`ask_user`/`request_permission` 2 个特殊工具，合计 **163**。
+`ask_user`/`request_permission` 2 个特殊工具，合计 **164**。
 
 | 模块 | 工具数 | 工具域（示例工具） |
 |---|---:|---|
@@ -156,7 +156,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 
 | 模块 | 职责 |
 |---|---|
-| `shared.py`（599 行） | cron 5 字段引擎、峰谷定价、预算感知思考降档、OCR/Toast PowerShell 脚本、跨进程文件锁、**工具域阈值与锁（49 个阈值常量统一归口）** |
+| `shared.py` | cron 5 字段引擎、峰谷定价、预算感知思考降档、OCR/Toast PowerShell 脚本、跨进程文件锁、**工具域阈值与锁（49 个阈值常量统一归口）** |
 | `config_defaults.py` | `VERSION`、默认配置、`DEFAULT_SYSTEM_PROMPT`/`DIALOG_SYSTEM_PROMPT`/`TASK_QUALITY_GUIDE`、内置 24 条指令库、更新源 |
 | `config_utils.py` | 配置加载/规范化（字段钳制、非法值回退、新工具自动合并）/DPAPI 加解密保存；**返回进程级共享对象（只读）**，改配置必须 `mutable_config()` 取深拷贝 |
 | `profiles.py` | Profile 多账号（API Key DPAPI 加密） |
@@ -205,7 +205,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 | `wechat_writer/` | 公众号自动写作：采集 → 选题 → 三阶段写作 → 质检 → 草稿；任何关键步骤失败不写草稿不记历史；`dry_run` 默认安全 |
 | `tools/` | 开发门禁：`audit_tools.py`（六层一致性）、`validate_tools.py`（smart_tools 全链路）、`island_check.py`（十层孤岛）、`check_docs.py`（文档数字校验）、路由生成/校验脚本（`_gen_routes.py` / `_verify_routes.py` / `_verify_route_bodies.py`，P2-8 路由表化的一次性迁移工具，已完成使命）、`_restore_proposals.py`（从会话救回被误删提案）、`check_silent_except.py`（静默吞异常基线差分门禁 + `silent_except_baseline.txt`） |
 | `sample_plugins/` | 10 个示例 .wtplugin |
-| `tests/` | 后端回归 134 个 pytest 文件 / 1330 用例 |
+| `tests/` | 后端回归 135 个 pytest 文件 / 1337 用例 |
 | `webui/tests/` | 前端 node 测试 22 个 `*.test.mjs` + `ssrRender.mjs`/`ssrEntry.mjs`（vite 8 SSR 渲染回归基建，非测试文件） |
 | `webui/runTests.mjs` | 前端套件跑测器：**自动发现** `tests/*.test.mjs`（`npm test`）。新增套件无需改任何配置 |
 | `trust/` / `evolutions/` | 信任内核数据 / 进化提案（均 `.gitignore`，不入库；**全新检出不存在的目录属预期**） |
@@ -343,7 +343,7 @@ chunked 编码，帧格式 `data: {json}\n\n`。事件类型：`reasoning`（思
 
 ### 5.4 smart_tools 智能调取（成本核心）
 
-完全智能模式不再全量注入 163 个工具 schema（约 15k token），改为：
+完全智能模式不再全量注入 164 个工具 schema（约 15k token），改为：
 
 1. 常驻注入「能力地图」（`build_tool_index`：11 组分类 + 工具名 + 核心动作短语）。
 2. `activate_tools` 点菜工具（支持**按组激活**，`_TOOL_GROUP_NAME_MAP`）。
@@ -497,7 +497,7 @@ def my_tool(...): ...
   核验同步用 `git ls-remote origin refs/heads/main` 与 `git rev-parse HEAD` 是否一致。
 - **本地不入库产物**：`能力差距分析_*.md` / `*能力报告_*.md` / `*阅读报告_*.md` 等分析文档历来
   不入库；`brain/`/`trust/`/`evolutions/`/`data/` 均在 `.gitignore`。
-- **文档数字由门禁守护**：`tools/check_docs.py` 从源码 AST 实测（163 工具 / 109 路由 / 版本），
+- **文档数字由门禁守护**：`tools/check_docs.py` 从源码 AST 实测（164 工具 / 11 组 / 109 路由 / 版本），
   与 README/TECH_NOTES/MODULES 比对，`--fix` 可自动修正（**保留原行尾写回**）。
   注意 README 需保留门禁匹配的固定短语（`N 项 Agent 工具` / `N Agent tools` / `（N 工具）` /
   `工具链（N 项）` / `全部 N 项工具`），重写 README 时勿丢失。
@@ -681,7 +681,7 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 理由很直接——缺工具时那两层会以"跳过"形态返回，判定逻辑很容易把它们当成通过，
 那就成了「分支 + 四层假装」。宁可拒绝，也不在证明不了的环境里假装验证过。
 
-## 14. 测试资产速查（tests/，134 个 pytest 文件 / 1330 用例）
+## 14. 测试资产速查（tests/，135 个 pytest 文件 / 1337 用例）
 
 按领域分组（文件名即内容）：
 
@@ -754,9 +754,9 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 
 > **文档维护纪律**：新增文档必须挂进本表（或 README 的文档表）——
 > `tools/check_docs.py` 会检查文档内相对链接的存活性，但**孤儿文档**（没人引用）
-> 只能靠这条纪律避免。历史教训：`插件开发指南.md`（296 行）曾长期零引用。
+> 只能靠这条纪律避免。历史教训：`插件开发指南.md`曾长期零引用。
 
 ---
 
-*本文档由 AI 读取源码后整理，符号名与代码一致；规模数字（163 工具 / 109 路由 / 1330 用例 / 版本 3.30.1）
+*本文档由 AI 读取源码后整理，符号名与代码一致；规模数字（164 工具 / 11 组 / 109 路由 / 1337 用例 / 版本 3.31.0）
 由 `tools/check_docs.py` 实测口径。行号会随迭代漂移，不承诺行号准确性。*

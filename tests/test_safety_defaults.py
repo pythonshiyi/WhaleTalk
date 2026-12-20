@@ -35,8 +35,9 @@ def test_full_auto_default_is_true():
 
 
 def test_approval_actions_default_empty():
-    """permissions：默认 approval_actions 为空（零审批，黑名单主导）。"""
+    """permissions：默认 approval_actions 为空（零审批，黑名单主导），谨慎模式默认关。"""
     assert (permissions.DEFAULT_PERMISSIONS.get("approval_actions") or []) == []
+    assert permissions.DEFAULT_PERMISSIONS.get("cautious_mode") is False
 
 
 def test_blocklist_default_enabled():
@@ -113,6 +114,74 @@ def test_approval_rejected_when_callback_denies(perm_ctx):
     ok, reason = permissions.request_approval("run_command", {})
     assert ok is False
     assert "拒绝" in reason
+
+
+# ── 谨慎模式（可选加严，不改变默认自由）────────────────
+
+def test_cautious_mode_preset_fills_and_clears_actions(tmp_path):
+    """开启谨慎模式 → 自动写入内置高危审批清单并可落盘重载；关闭 → 清空并回零审批。"""
+    import api_server
+
+    old = (permissions._data, permissions.PERMISSIONS_PATH, permissions.WORKSPACE_DIR, permissions.AUDIT_LOG_DIR)
+    try:
+        p = str(tmp_path / "permissions.json")
+        permissions.init(p, str(tmp_path / "ws"))
+        result, err = api_server._permissions_set({"cautious_mode": True})
+        assert err is None and result == {"ok": True}
+        data = permissions.get_data()
+        assert data["cautious_mode"] is True
+        assert list(data["approval_actions"]) == list(permissions.CAUTIOUS_APPROVAL_ACTIONS)
+        assert "run_command" in data["approval_actions"]
+        got = api_server._permissions_get()
+        assert got["cautious_mode"] is True and "run_command" in got["approval_actions"]
+        # 落盘可重载
+        permissions._data = None
+        permissions.init(p, str(tmp_path / "ws"))
+        assert permissions.cautious_mode() is True
+        assert "run_command" in (permissions.get_data().get("approval_actions") or [])
+        result, err = api_server._permissions_set({"cautious_mode": False})
+        assert err is None
+        assert permissions.get_data()["cautious_mode"] is False
+        assert permissions.get_data()["approval_actions"] == []
+    finally:
+        permissions._data, permissions.PERMISSIONS_PATH, permissions.WORKSPACE_DIR, permissions.AUDIT_LOG_DIR = old
+
+
+def test_cautious_mode_asks_even_in_task_mode():
+    """full_auto=True（任务模式）默认直接放行；谨慎模式开启后清单内工具走审批回调。"""
+    import threading
+    import time as _time
+    import api_server
+
+    old_data = permissions._data
+    try:
+        permissions._data = {
+            "version": 2, "security_mode": "blacklist", "blocklist_enabled": True,
+            "cautious_mode": True, "approval_actions": ["run_command"],
+            "approval_timeout": 5,
+        }
+        sent = []
+        stop = threading.Event()
+        cb = api_server._make_approval_cb(
+            lambda ev, payload: sent.append((ev, payload)), stop, full_auto=True)
+        # 清单外工具：不弹审批
+        assert cb("get_date", {}) == (True, "")
+        assert sent == []
+        # 清单内工具：后台等待审批，主线程模拟前端点「允许」
+        out = {}
+        t = threading.Thread(target=lambda: out.setdefault("res", cb("run_command", {"cmd": "echo hi"})))
+        t.start()
+        for _ in range(300):
+            if sent:
+                break
+            _time.sleep(0.01)
+        assert sent and sent[0][0] == "approval_request"
+        ok, err = api_server._respond({"id": sent[0][1]["id"], "allow": True})
+        assert ok is True and err is None
+        t.join(timeout=5)
+        assert out.get("res") == (True, "用户允许")
+    finally:
+        permissions._data = old_data
 
 
 # ── 黑名单一键开关（blocklist_enabled=False = 全放行）────

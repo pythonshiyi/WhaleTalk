@@ -14,7 +14,14 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const src = path.resolve(__dirname, "../src");
-const read = (rel) => fs.readFileSync(path.join(src, rel), "utf8");
+const read = (rel) => {
+  const t = fs.readFileSync(path.join(src, rel), "utf8");
+  // P1-1c：ChatPage 的 hooks 已拆到 chatHooks.js，源码断言合并读取
+  if (rel === "components/ChatPage.jsx") {
+    return t + "\n" + fs.readFileSync(path.join(src, "components/chatHooks.js"), "utf8");
+  }
+  return t;
+};
 
 describe("询问/审批弹窗 type 归一化（防 AI 永久等待）", () => {
   it("ChatPage 不再让 ...ev 覆盖 type（type 必须放展开之后）", () => {

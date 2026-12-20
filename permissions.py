@@ -68,10 +68,25 @@ DEFAULT_PERMISSIONS = {
     # 与黑名单同属「可一键启用的限制」：需要时由用户在权限页/配置中自行添加，
     # 不再由程序默认强加——「给用户给程序选择的机会，而不是粗暴的禁止」。
     "approval_actions": [],
+    # 谨慎模式（默认关，可选加严）：开启后即使任务模式（full_auto）也按 approval_actions
+    # 逐项弹审批；开启时若 approval_actions 为空自动写入 CAUTIOUS_APPROVAL_ACTIONS。
+    "cautious_mode": False,
     "approval_mode": "auto",       # whitelist 模式用：auto / confirm / deny
     "approval_timeout": 120,
     "plan_confirm": False,
 }
+
+# 「谨慎模式」一键预设的高危工具清单：本机执行 / 写删文件 / 外发 / 自我修改 / 桌面操作。
+# 只在用户显式开启 cautious_mode 时写入 approval_actions；默认自由模型不变。
+CAUTIOUS_APPROVAL_ACTIONS = (
+    "run_python", "run_command", "pip_install",
+    "write_file", "edit_file", "delete_file", "batch_rename", "restore_snapshot",
+    "database_execute", "send_email", "publish_draft",
+    "self_evolve", "create_capability",
+    "start_process", "stop_process",
+    "rpa_click", "rpa_type", "rpa_hotkey", "rpa_control", "rpa_uia", "rpa_flow",
+    "screen_find_click", "vision_loop",
+)
 
 # whitelist 模式下的高风险动作清单（blacklist 模式改用 approval_actions）
 ACTION_TOOLS = (
@@ -131,6 +146,14 @@ def init(path, workspace, audit_dir=None):
 def set_audit_enabled(enabled):
     global AUDIT_ENABLED
     AUDIT_ENABLED = bool(enabled)
+
+
+def cautious_mode():
+    """谨慎模式：开启后任务模式（full_auto）也按 approval_actions 逐项审批。"""
+    try:
+        return bool((_data or {}).get("cautious_mode", False))
+    except Exception:
+        return False
 
 
 def set_full_auto(enabled):
@@ -205,6 +228,7 @@ def _load():
                     "security_mode",
                     "blocklist_enabled",
                     "approval_actions",
+                    "cautious_mode",
                     "approval_mode",
                     "approval_timeout",
                     "plan_confirm",
@@ -213,6 +237,9 @@ def _load():
                         data[key] = disk[key]
                 if str(data.get("security_mode")) not in ("blacklist", "whitelist"):
                     data["security_mode"] = "blacklist"
+                # 防御：谨慎模式开启但清单为空（旧配置/手改）→ 自动补预设清单，否则开关形同虚设
+                if data.get("cautious_mode") and not (data.get("approval_actions") or []):
+                    data["approval_actions"] = list(CAUTIOUS_APPROVAL_ACTIONS)
         except Exception:
             logging.exception("读取权限配置失败，使用默认值")
     if WORKSPACE_DIR and WORKSPACE_DIR not in data["filesystem"]["allowed_dirs"]:

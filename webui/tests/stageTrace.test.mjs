@@ -9,7 +9,16 @@ import { buildStageWaterfall, stageLabel } from "../src/traceModel.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(__dirname, "../src");
 const ROOT = path.resolve(__dirname, "../..");
-const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
+const read = (rel) => {
+  const t = fs.readFileSync(path.join(SRC, rel), "utf8");
+  // P1-1c：ChatPage 的 hooks/纯工具已拆到 chatHooks.js / chatPageHelpers.js，源码断言合并读取
+  if (rel === "components/ChatPage.jsx") {
+    return t
+      + "\n" + fs.readFileSync(path.join(SRC, "components/chatHooks.js"), "utf8")
+      + "\n" + fs.readFileSync(path.join(SRC, "components/chatPageHelpers.js"), "utf8");
+  }
+  return t;
+};
 
 describe("buildStageWaterfall 阶段时间线", () => {
   it("按到达时刻切分阶段时长，连续相同阶段合并", () => {

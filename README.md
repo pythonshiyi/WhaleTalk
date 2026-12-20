@@ -17,7 +17,7 @@
 ## 📑 目录
 
 - [它是什么](#-它是什么)
-- [能力总览](#-能力总览163-工具)
+- [能力总览](#-能力总览164-工具)
 - [界面与体验](#-界面与体验)
 - [系统架构](#-系统架构)
 - [快速开始](#-快速开始)
@@ -37,7 +37,7 @@
 |---|---|
 | 🖼 **看得见** | 原生多模态视觉——图片理解、图表阅读、OCR、扫码、屏幕截图自查；聊天模型直接看图，无需切换模式 |
 | 💬 **说得出** | 对话 / 深度思考 / 语音合成（Piper 本地离线 · Edge 在线 · SAPI，可逐句流式跟读）/ 语音转文字 |
-| ⚡ **做得了** | 文件 / 代码 / 数据库 / 浏览器 / 邮件 / 媒体 / 桌面 RPA / 应用管理 / 快照恢复，共 163 项工具 |
+| ⚡ **做得了** | 文件 / 代码 / 数据库 / 浏览器 / 邮件 / 媒体 / 桌面 RPA / 应用管理 / 快照恢复，共 164 项工具 |
 | 🧬 **会进化** | 提案分支审阅、self_evolve 四层验证与回滚——合入权始终在你 |
 | 🔁 **能自疗** | 同一调用连续失败即时换路径、工具循环提醒；不依赖历史经验库 |
 
@@ -112,7 +112,7 @@
 ├───────────────────────────────────────────────────────────────┤
 │                    deepseek_client.py                         │
 │   统一模型客户端（thinking/多模态/tool/压缩/缓存）+ smart_tools │
-│   六层工具注册表（@tool 单一源 · 163 工具）                    │
+│   六层工具注册表（@tool 单一源 · 164 工具）                    │
 ├───────────────────────────────────────────────────────────────┤
 │  agent_tools/（14 个工具域模块） · toolkit.py（声明/注册）     │
 │  横切收口：context_providers · tool_hooks · degrade · egress · │
@@ -124,7 +124,7 @@
 - **入口**：`web_app.py`（唯一入口）——启动本地 API + 自动打开浏览器 + 系统托盘常驻；`--server` 无头 API，`--no-tray` / `--no-browser` 可选。
 - **数据目录**：默认 `<程序目录>\data\`（可用 `WHALETALK_DATA_DIR` 覆盖；只读盘时回退 `~/Documents/WhaleTalk`），配置 / 会话 / 统计 / 快照都在此，API Key 经 DPAPI 加密。
 - **安全**：仅 `127.0.0.1` 监听 + Bearer token；默认自由权限（黑名单为唯一限制来源 + 一键全放行）。
-- **规模**：163 工具（10 组）· 109 个 `/v1` 路由 · 后端 134 个 pytest 文件 / 1330 用例 · 前端 44 个 node 套件（自动发现，`npm test` 全跑）。
+- **规模**：164 工具（11 组）· 109 个 `/v1` 路由 · 后端 135 个 pytest 文件 / 1337 用例 · 前端 44 个 node 套件（自动发现，`npm test` 全跑）。
 
 ---
 
@@ -142,7 +142,8 @@ python bootstrap.py --offline --wheel-dir wheels   # 内网离线安装
 python bootstrap.py build         # 打包为 dist\WhaleTalk.exe
 
 # 方式二：手动（技术用户）
-pip install -r requirements.txt   # 核心 33 项依赖
+pip install -r requirements.txt     # 完整默认依赖（33 项 = 硬核心 openai/httpx + 31 项能力依赖）
+pip install -r requirements-core.txt  # 最小硬核心（仅 openai/httpx；其余能力缺失时对应工具提示安装）
 python web_app.py                 # 启动本地服务 + 打开浏览器 + 托盘常驻（推荐）
 python web_app.py --server        # 仅启动 API 服务（终端常驻，供远程/开发）
 python web_app.py --no-tray       # 常驻但不启用系统托盘
@@ -151,7 +152,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 要求：**Python 3.11+，Windows 10/11**。首次启动会自动准备环境：
 
 - **`bootstrap.py` 逐包自举**：建 `.venv` → 按 `requirements.txt` **逐包**安装（单包失败不阻断其余，超时/重试兜底）→ 启动；安装前做代理预检，系统代理已配置但不可达时自动绕过直连（避免 pip 继承死代理导致全量失败）。
-- **核心组件**零操作自动安装（进度条 + 实时日志），装完自动进入主界面；`requirements.txt` 与核心清单严格一致。
+- **核心组件**零操作自动安装（进度条 + 实时日志），装完自动进入主界面；`requirements.txt` 与 `deps.AUTO_INSTALL_DEPS` 严格一致（硬核心仅 `requirements-core.txt` 的 2 项，其余 31 项为按能力域分层的能力依赖，缺失时对应工具显式报错/引导安装）。
 - **音乐 MV（`mv_produce`）**：**鲸语自建原生引擎 `mv_engine.py`（默认，不依赖任何外部程序）**——本地完成音频分析（BPM/节拍/能量）+ **声学歌词逐句对轴**（faster-whisper 词级时间戳 + 顺序短语映射）+ 卡点分镜 + 确定性 PIL 帧渲染 + ffmpeg 合成；`engine=external` 时才调用可选的外部 AI MV 程序（自动探测 / `AI_MV_HOME`）。返回带**对齐自检门禁**的结果——未 PASS 不得宣称完成。
 - **大型可选能力**（浏览器自动化 / 本地语音转写 / Piper 离线语音 / 二维码识别 / RAR 解压）不强制安装，进入程序后在**设置 → 🔌 可选能力**按需一键装。
 - **前端自动构建**：检测到 `webui/dist` 缺失或源码更新时自动执行 `npm ci/install && npm run build`；打包版已内置前端，无需 Node。前端单独开发：`cd webui && npm i && npm run dev`。
@@ -184,7 +185,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 
 ## 🕘 更新与版本
 
-- **版本单一源**：`config_defaults.VERSION`（当前 **3.30.1**），最新变更见 [CHANGELOG.md](CHANGELOG.md)。
+- **版本单一源**：`config_defaults.VERSION`（当前 **3.31.0**），最新变更见 [CHANGELOG.md](CHANGELOG.md)。
 - **更新源**：GitHub Releases（`api.github.com/repos/pythonshiyi/WhaleTalk/releases/latest`，可自定义 `update_url`）。
 - **更新方式**：应用内「关于 → 检查更新」做版本比对与提示，**不自动下载安装**；配置 `update_public_key` 后对发布清单强制 Ed25519 验签（fail-closed：缺签名/验签失败不报告可更新），产物完整性用 `update_verify.py` 的 SHA-256 校验；源码备份/回滚见 `backup.py`（`backups/WhaleTalk_v<版本>_<时间戳>.zip`）。
 - **兼容性**：旧配置自动迁移，旧数据目录无缝升级。
@@ -218,7 +219,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 
 ## English Introduction
 
-**WhaleTalk v3.30.1** is a local-first Windows AI desktop agent built around the unified **DeepSeek V4.1 Flash** model (`deepseek-flash`, natively multimodal). It runs as a local API (`127.0.0.1:8745`) with a React 19 / Vite 8 web UI and a system-tray resident process — the browser is the only window.
+**WhaleTalk v3.31.0** is a local-first Windows AI desktop agent built around the unified **DeepSeek V4.1 Flash** model (`deepseek-flash`, natively multimodal). It runs as a local API (`127.0.0.1:8745`) with a React 19 / Vite 8 web UI and a system-tray resident process — the browser is the only window.
 
 - **Capabilities**: **164 Agent tools** (files / browser / databases / docs / media / desktop RPA / app management / snapshots), native vision (image / OCR / screenshots) and speech (Whisper / TTS).
 - **Self-evolution**: proposal branches, failure-pattern lifecycle, success-pattern reuse — merging stays in your hands.

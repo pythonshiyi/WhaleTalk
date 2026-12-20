@@ -22,14 +22,14 @@ jobs:
           pip install --upgrade pip
           pip install -r requirements.txt
           pip install ruff
-      - name: Lint (critical rules)
-        run: ruff check . --select E9,F63,F7,F82
+      - name: Lint (full project rules; P0 起全量 ruff 入 CI)
+        run: ruff check .
       - name: Compile entrypoints
         run: |
           python -m py_compile web_app.py api_server.py deepseek_client.py webui/start.py bootstrap.py deps.py
       - name: Bootstrap self-check
         run: python bootstrap.py check --no-venv --skip-install
-      - name: Dependency gate (upper bounds + lock coverage)
+      - name: Dependency gate (upper bounds + core/full layering + lock coverage)
         run: python tools/check_deps.py --check
       - name: Release discipline (VERSION / CHANGELOG / tag)
         run: python tools/check_release.py --check
@@ -56,8 +56,10 @@ jobs:
           pip install --upgrade pip
           pip install -r requirements.txt
           pip install -r requirements-dev.txt
-      - name: Pytest
-        run: pytest -q
+      - name: Pytest + coverage report (no hard threshold yet)
+        run: pytest -q --cov=. --cov-report=term
+      - name: Evaluation task definitions (dry-run, no model call)
+        run: python tools/agent_eval.py --dry-run
       - name: Docs numbers vs source
         run: python tools/check_docs.py
 

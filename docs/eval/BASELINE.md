@@ -1,9 +1,10 @@
-> ⚠️ **口径变更（本轮能力裁剪后）**：长期记忆能力已整体移除，`memory_roundtrip` /
-> `memory_update` / `memory_delete` 三个任务随之下架，黄金任务集由 30 个收敛为 **27 个**。
-> 下表保留 v3.28 的原始测量记录（30/30），用于对照「移除前后」的差异；重跑请以当前
-> `tests/eval/golden/` 为准。
+> ⚠️ **口径更新（2026-12-20）**：长期记忆能力已整体移除；当前 `tests/eval/golden/` 为 **30 个任务**
+> （较首版：移除 `memory_roundtrip` / `memory_update` / `memory_delete` 三个记忆任务，新增
+> `docs_merge_markdown` / `files_concat_raw` / `negative_missing_input`），`python tools/agent_eval.py --dry-run` 校验通过。
+> 下表是 **v3.28.0（2026-11-26）的首版实测记录**（当时仍含 3 个记忆任务），仅作历史对照；
+> **当前版本的新基线需用真实 Key 重跑后更新本文件与 Release 分数卡**。
 
-# 智能体评测基线（v3.28.0 · P0）
+# 智能体评测基线（v3.28.0 · P0 · 历史记录）
 
 > 这是「立尺」的现场记录，不是排行榜。30 个任务以短任务为主，100% 说明链路与
 > 基础执行力通了，不说明智能体已经可靠；长任务（≥10 步）与更多失败场景在 P1/P2 扩充。

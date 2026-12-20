@@ -47,12 +47,18 @@ def test_current_hint_has_no_endless_verification_order():
 # ── 3/4. 源码级措辞扫描（不依赖工具注册顺序，直接读文件）──
 
 def _src(*paths):
+    import glob
     import os
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     out = []
     for p in paths:
         with open(os.path.join(root, p), encoding="utf-8") as f:
             out.append(f.read())
+        if p == "deepseek_client.py":
+            # P1-1 后 chat 阶段拆到 chat/*.py：源码级扫描一并覆盖
+            for extra in sorted(glob.glob(os.path.join(root, "chat", "*.py"))):
+                with open(extra, encoding="utf-8") as f:
+                    out.append(f.read())
     return "\n".join(out)
 
 

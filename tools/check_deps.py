@@ -24,6 +24,7 @@ from typing import Dict, List, Set, Tuple
 
 REPO = Path(__file__).resolve().parent.parent
 REQUIREMENTS = REPO / "requirements.txt"
+REQUIREMENTS_CORE = REPO / "requirements-core.txt"
 LOCK = REPO / "requirements.lock"
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -145,6 +146,21 @@ def check(direct_reqs: List[Tuple[str, Requirement, str]]) -> int:
     bad = missing_upper_bounds(direct_reqs)
     if bad:
         errors.append("以下直接依赖缺少上限（< 或 <=）：\n  - " + "\n  - ".join(bad))
+    # 依赖分层（P1-4）：requirements-core.txt 必须是 requirements.txt 的子集（同名同版本约束）
+    by_name = {n: raw for raw, _q, n in direct_reqs}
+    core_reqs: List[Tuple[str, Requirement, str]] = []
+    if not REQUIREMENTS_CORE.exists():
+        errors.append("缺少 requirements-core.txt（硬核心依赖清单）")
+    else:
+        core_reqs = parse_requirements(REQUIREMENTS_CORE)
+        bad_core = missing_upper_bounds(core_reqs)
+        if bad_core:
+            errors.append("requirements-core.txt 以下依赖缺少上限：\n  - " + "\n  - ".join(bad_core))
+        for raw, _q, name in core_reqs:
+            if name not in by_name:
+                errors.append(f"requirements-core.txt 的 {raw} 未出现在 requirements.txt（两层漂移）")
+            elif by_name[name] != raw:
+                errors.append(f"requirements-core.txt 与 requirements.txt 版本约束不一致：{raw} vs {by_name[name]}")
     lock = load_lock()
     if not lock:
         errors.append("requirements.lock 不存在或为空；运行 python tools/check_deps.py --freeze")
@@ -158,7 +174,8 @@ def check(direct_reqs: List[Tuple[str, Requirement, str]]) -> int:
         for e in errors:
             print(f"  {e}")
         return 1
-    print(f"[依赖门禁] 通过：{len(direct_reqs)} 个直接依赖均有上限；"
+    print(f"[依赖门禁] 通过：{len(direct_reqs)} 个直接依赖均有上限"
+          f"（硬核心 {len(core_reqs)} 项见 requirements-core.txt + 能力依赖 {len(direct_reqs) - len(core_reqs)} 项）；"
           f"锁文件覆盖 {len(lock)} 个包。")
     return 0
 

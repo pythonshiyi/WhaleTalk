@@ -2,7 +2,9 @@
 # 用法：pip install -r requirements-dev.txt
 
 # 测试运行器（CI 与本地共用同一套，避免版本漂移）
-pytest>=8.0,<9.0
+pytest>=8.0,<10
+# 覆盖率报告（CI 输出 term 报告；暂不设硬阈值，作为优化参考与回归告警）
+pytest-cov>=5,<8
 
 # 代码风格门禁（CI 跑 ruff check . --select E9,F63,F7,F82）
 ruff>=0.6.0,<1

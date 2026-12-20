@@ -1,0 +1,277 @@
+"""chat 工具循环阶段（P1-1）：轮次消息装配、assistant 落史、JSON 修正重试、
+计划确认闸门、循环重复提醒。只做编排辅助，不发送请求、不执行工具。
+"""
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Dict, List, Tuple
+
+logger = logging.getLogger("whaletalk")
+
+
+def build_round_messages(req, *, strict_tools: bool) -> List[Dict[str, Any]]:
+    """按 smart_tools 阶段装配本轮要发送的消息列表（并更新 req.kwargs['tools'] / req.work）。"""
+    import deepseek_client as dc
+
+    kwargs = req.kwargs
+    if req.smart_avail:
+        if req.smart_round:
+            # 点菜阶段：点菜工具 + 已预激活工具（AI 可直接用，也可补充点菜）
+            preset_specs = [t for t in req.all_tools if t["function"]["name"] in req.activated]
+            kw_tools = [dc.ACTIVATE_TOOL] + dc.normalize_tools_list(preset_specs)
+        else:
+            # 已激活阶段：保留 activate_tools，用户中途提出新意图时可继续补激活
+            sel = [t for t in req.all_tools if t["function"]["name"] in req.activated]
+            kw_tools = [dc.ACTIVATE_TOOL] + (dc.normalize_tools_list(sel) if sel else [])
+        # 联网工具必须「开箱可用」：混合/爬虫模式下不能要求模型先 activate_tools 才能搜
+        names = {t["function"]["name"] for t in kw_tools if t.get("function")}
+        if req.extra_crawl_allowed:
+            kw_tools = kw_tools + [
+                t for t in req.all_tools
+                if t["function"]["name"] in dc.WEB_SEARCH_TOOLS
+                and t["function"]["name"] not in names
+            ]
+        if req.extra_native:
+            kw_tools = kw_tools + list(req.extra_native)
+        if kw_tools:
+            kwargs["tools"] = dc._strictify_tools(kw_tools) if strict_tools else kw_tools
+        else:
+            kwargs.pop("tools", None)
+        if req.plan != "off" and not any(
+            str((m or {}).get("content") or "").startswith("【联网已开启")
+            for m in req.work if isinstance(m, dict)
+        ):
+            req.work = req.work + [{"role": "system", "content": req.search_hint}]
+        # 首轮（尚未产生工具调用）注入完整能力地图；之后降级为精简能力提示
+        if not req.index_shown and req.index_msg is not None:
+            return [req.index_msg] + list(req.work)
+        if req.index_msg is not None:
+            cur = frozenset(req.activated)
+            if req.hint_msg is None or cur != req.hint_key:
+                req.hint_key = cur
+                req.hint_msg = {
+                    "role": "system",
+                    "content": dc.build_smart_hint(req.activated, req.all_tools),
+                }
+            return [req.hint_msg] + list(req.work)
+    return req.work
+
+
+def precheck_response(
+    held: Dict[str, Any], finish_reason: Any, *,
+    content: str,
+    reasoning: str,
+    tool_calls: Any,
+    empty_retries: int,
+    on_refusal: Any,
+    on_truncated: Any,
+) -> Tuple[str, int]:
+    """模型输出后、记账前的两道闸：拒答（不重试）与空响应重试预算。
+
+    返回 (verdict, empty_retries)：verdict ∈ {"ok", "retry_empty", "stop_refusal", "stop_empty"}。
+    """
+    import deepseek_client as dc
+
+    # 内容安全：finish_reason=content_filter 或 delta.refusal → 拒答（不当空响应重试）
+    refusal_text = str(held.get("refusal") or "").strip()
+    if finish_reason == "content_filter" or refusal_text:
+        notice = refusal_text or "内容被安全审核拒答，未生成有效回答。"
+        if on_refusal:
+            dc._safe_cb(on_refusal, notice)
+        elif on_truncated:
+            dc._safe_cb(on_truncated, notice)
+        return "stop_refusal", empty_retries
+    if not tool_calls and not content.strip() and not reasoning.strip():
+        if empty_retries < dc.MAX_EMPTY_RETRIES:
+            empty_retries += 1
+            logger.warning("收到空响应（无内容/思考/工具调用），自动重试第 %s 次", empty_retries)
+            return "retry_empty", empty_retries
+        logger.warning("空响应重试已达上限，按失败返回（不写入空历史）")
+        if on_truncated:
+            dc._safe_cb(on_truncated, "模型连续返回空响应，本轮生成失败")
+        return "stop_empty", empty_retries
+    return "ok", 0  # 本轮有内容 → 重置空响应预算（按轮重置，不共享额度）
+
+
+def record_assistant_turn(
+    work: List[Dict[str, Any]], *,
+    continue_prefix: bool,
+    content: str,
+    reasoning: str,
+    tool_calls: List[Dict[str, Any]],
+    held: Dict[str, Any],
+) -> None:
+    """把本轮模型输出写入 work：续写前缀时并入上一条 assistant，否则追加新消息。"""
+    import deepseek_client as dc
+
+    if continue_prefix and work and work[-1].get("role") == "assistant":
+        prev = dict(work[-1])
+        prev["content"] = (
+            ((prev.get("content") or "") + content) if content else prev.get("content")
+        )
+        if reasoning:
+            prev["reasoning_content"] = (
+                (prev.get("reasoning_content") or "") + reasoning
+            )
+        if tool_calls:
+            prev["tool_calls"] = [
+                {
+                    "id": tc["id"],
+                    "type": "function",
+                    "function": {"name": tc["name"], "arguments": tc["args"]},
+                }
+                for tc in tool_calls
+            ]
+        # 服务端联网工具扩展字段必须原样保留（read_link 的 signature 靠它回传）
+        if held.get("server_tool_calls"):
+            prev["server_tool_calls"] = held["server_tool_calls"]
+        if held.get("annotations"):
+            prev["annotations"] = held["annotations"]
+        work[-1] = prev
+        return
+    assistant_msg: Dict[str, Any] = {
+        "role": "assistant",
+        "content": content if content else None,
+        "time": dc.datetime.now().strftime("%H:%M:%S"),
+    }
+    if reasoning:
+        assistant_msg["reasoning_content"] = reasoning
+    if tool_calls:
+        assistant_msg["tool_calls"] = [
+            {
+                "id": tc["id"],
+                "type": "function",
+                "function": {"name": tc["name"], "arguments": tc["args"]},
+            }
+            for tc in tool_calls
+        ]
+    # DeepSeek 服务端工具：把 server_tool_calls 与 annotations 原样存进历史（多轮回传用）
+    if held.get("server_tool_calls"):
+        assistant_msg["server_tool_calls"] = held["server_tool_calls"]
+    if held.get("annotations"):
+        assistant_msg["annotations"] = held["annotations"]
+    work.append(assistant_msg)
+
+
+def maybe_retry_json(
+    work: List[Dict[str, Any]], *,
+    json_output: bool,
+    content: str,
+    json_retried: bool,
+    on_truncated: Any,
+) -> bool:
+    """JSON 输出解析失败时自动修正重试一次；返回 True 表示已改写 work、调用方应 continue。"""
+    import deepseek_client as dc
+
+    if not (json_output and content.strip()):
+        return False
+    try:
+        json.loads(content)
+        return False
+    except (TypeError, ValueError):
+        pass
+    if json_retried:
+        return False
+    if on_truncated:
+        dc._safe_cb(on_truncated, "JSON 输出解析失败，正在自动修正重试")
+    if work and work[-1].get("role") == "assistant":
+        work.pop()  # 移除刚追加的半截 assistant 消息
+    work.append({
+        "role": "user",
+        "content": (
+            "[系统] 你上次输出的内容无法解析为合法 JSON。"
+            "请重新输出：仅返回一个合法的 JSON 对象，"
+            "不要输出任何其他文字。"
+        ),
+    })
+    return True
+
+
+def run_plan_gate(on_plan, tool_calls, work, plan_rejections: int) -> Tuple[str, int]:
+    """工具批计划确认闸门。
+
+    返回 (verdict, plan_rejections)：verdict ∈ {"approved", "continue", "stop"}。
+    """
+    import deepseek_client as dc
+
+    if on_plan is None:
+        return "approved", plan_rejections
+    # 计划确认回调属 UI 侧：异常时兜底放行（default=True），不因确认框故障卡死任务
+    res = dc._safe_cb(
+        on_plan,
+        [(tc["name"], (tc["args"] or "")[:300]) for tc in tool_calls],
+        default=True,
+    )
+    if isinstance(res, (list, tuple)) and len(res) >= 2:
+        ok_plan, reason_plan = res[0], res[1]
+        plan_edits = res[2] if len(res) >= 3 else None
+    else:
+        ok_plan, reason_plan, plan_edits = bool(res), "", None
+    if not ok_plan:
+        plan_rejections += 1
+        if dc.MAX_PLAN_REJECTIONS and dc.MAX_PLAN_REJECTIONS > 0 and plan_rejections >= dc.MAX_PLAN_REJECTIONS:
+            logger.warning("计划连续被拒绝 %s 次，终止工具循环", plan_rejections)
+            for tc in tool_calls:
+                work.append({
+                    "role": "tool",
+                    "tool_call_id": tc["id"],
+                    "content": f"计划连续被拒绝 {plan_rejections} 次，已终止执行",
+                })
+            return "stop", plan_rejections
+        for tc in tool_calls:
+            work.append({
+                "role": "tool",
+                "tool_call_id": tc["id"],
+                "content": reason_plan or "用户取消了本轮工具计划",
+            })
+        return "continue", plan_rejections
+    plan_rejections = 0  # 批准即清零：MAX_PLAN_REJECTIONS 约束的是「连续」拒绝
+    if plan_edits:
+        dc._apply_plan_edits(
+            tool_calls, plan_edits,
+            work[-1] if work and isinstance(work[-1], dict) else None,
+        )
+    return "approved", plan_rejections
+
+
+class LoopGuard:
+    """工具循环「提醒」（不拦截）：连续相同 (name,args) 整轮签名达到阈值时给一句提示。"""
+
+    def __init__(self) -> None:
+        self.last_sig: Any = None
+        self.same_repeats = 0
+        self.trips = 0
+
+    def check(self, tool_calls, on_loop_guard=None) -> str:
+        import deepseek_client as dc
+
+        round_sig = tuple(
+            (tc["name"], (tc["args"] or "").strip()) for tc in tool_calls
+        ) if tool_calls else None
+        if round_sig is not None and round_sig == self.last_sig:
+            self.same_repeats += 1
+        else:
+            self.same_repeats = 1
+            self.last_sig = round_sig
+        if (round_sig is not None and dc.MAX_SAME_TOOL_REPEATS
+                and dc.MAX_SAME_TOOL_REPEATS > 0
+                and self.same_repeats >= dc.MAX_SAME_TOOL_REPEATS):
+            guard_name = "+".join(tc["name"] for tc in tool_calls[:3]) or "(未知)"
+            self.trips += 1
+            reps = self.same_repeats
+            logger.info(
+                "工具循环提醒：%s 连续 %s 轮相同调用（第 %s 次提示，不拦截）",
+                guard_name, reps, self.trips,
+            )
+            # 只提醒、不拦截：提醒文字附加到本轮各工具结果末尾，让模型自行判断是否空转
+            loop_notice = (
+                f"\n（提示：这是第 {reps} 次以相同参数调用「{guard_name}」。"
+                "若你在轮询/重试/等待进展，请继续；若确无新信息，可考虑换参数或换策略。）"
+            )
+            if on_loop_guard:
+                dc._safe_cb(on_loop_guard, guard_name, reps)
+            self.last_sig = None
+            self.same_repeats = 0
+            return loop_notice
+        return ""

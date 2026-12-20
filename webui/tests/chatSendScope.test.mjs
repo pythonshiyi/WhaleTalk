@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const chatPath = path.resolve(__dirname, "../src/components/ChatPage.jsx");
 const src = fs.readFileSync(chatPath, "utf8");
+// P1-1c：useBackendChat 已拆到 chatHooks.js；调用点仍在 ChatPage.jsx
+const hookSrc = fs.readFileSync(path.resolve(__dirname, "../src/components/chatHooks.js"), "utf8");
 
 function extractHook(src) {
   const start = src.indexOf("function useBackendChat({");
@@ -20,7 +22,7 @@ function extractHook(src) {
 }
 
 describe("useBackendChat 作用域回归", () => {
-  const hook = extractHook(src);
+  const hook = extractHook(hookSrc);
 
   it("hook 内使用的 *Ref 均在参数或局部声明中定义", () => {
     const paramsPart = hook.slice(hook.indexOf("{") + 1, hook.indexOf("}) {"));

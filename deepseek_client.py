@@ -30,6 +30,14 @@ from openai import (
 
 import permissions
 import crypto
+from chat.loop import (
+    LoopGuard,
+    build_round_messages,
+    maybe_retry_json,
+    precheck_response,
+    record_assistant_turn,
+    run_plan_gate,
+)
 from chat.metrics import TurnMetrics
 from chat.prompt import (
     PromptBuilder,
@@ -37,6 +45,9 @@ from chat.prompt import (
     restore_text_content,
     sanitize_messages,
 )
+from chat.request import build_request_state, inject_trailing
+from chat.stream import run_stream_round
+from chat.tools import append_tool_results, handle_activate_tools, run_tool_batch
 from shared import cron_field_ok, OCR_IMAGE_PS, is_peak_hour  # noqa: F401  # is_peak_hour 由 main.py 经本模块 re-export
 from shared import (  # P1-3 re-export：工具域阈值常量/锁已下沉 shared，保留 dc.X 旧路径
     CALL_API_MAX_BYTES,
@@ -5656,7 +5667,6 @@ class DeepSeekClient:
         new_messages_out=None,
         on_retry=None,
     ):
-        cfg = SCENARIOS.get(scenario, SCENARIOS["通用"])
         thinking_key = thinking if thinking in THINKING_MODES else "high"
         # 输出预算唯一来源：设置里的 max_tokens（调用方显式传值才覆盖，例如
         # OpenAI 兼容端点的外部请求参数/测试）。不传即用配置值，避免各处写死小上限
@@ -5671,13 +5681,12 @@ class DeepSeekClient:
         # strict 工具 schema（strict:true）是 DeepSeek 官方 Beta 特性；第三方
         # OpenAI 兼容网关多数不接受，非官方端点一律关闭，避免 400。
         if strict_tools and not self.is_official:
-            # 设置里开了 strict、但当前是第三方网关：该能力依赖官方 response_format
-            # 严格模式，静默失效会让人以为"开了更准"。留痕且每次会话只提醒一次。
+            # 设置里开了 strict、但当前是第三方网关：静默失效会让人以为"开了更准"。
+            # 留痕且每次会话只提醒一次。
             if not getattr(self, "_strict_warned", False):
                 self._strict_warned = True
                 logger.warning("strict_tools 仅官方端点生效，当前网关已忽略该设置")
             strict_tools = False
-
         prepared = PromptBuilder(
             vision_model=VISION_MODEL,
             is_vision_model=is_vision_model,
@@ -5700,180 +5709,23 @@ class DeepSeekClient:
         trailing = prepared.trailing
         eff_model = prepared.eff_model
 
-        kwargs = {
-            "model": eff_model,
-            "messages": work,
-            "max_tokens": max_tokens,
-            "stream": True,
-        }
-        # 流式 usage：官方/兼容端点需要显式请求才会返回末尾 usage chunk；但少数第三方
-        # 网关不认该字段并直接 400 —— 与其它官方专属字段一致，仅官方端点下发。
-        if self.is_official:
-            kwargs["stream_options"] = {"include_usage": True}
-        # 能识别「思考开关 + effort」的端点：DeepSeek 官方，以及 OpenCode Go/Zen。
-        # 后者虽走 OpenAI 兼容协议，但实测支持 DeepSeek 同款 thinking /
-        # reasoning_effort（默认推理开启，不下发 effort 时档位选择无效）。
-        # 其余第三方网关仍按保守策略处理，避免硬发官方专属字段导致 400。
-        reasoning_capable = self.is_official or is_opencode_endpoint(self.base_url)
-
-        # 本轮有效思考档：auto 按任务复杂度启发式路由；none → 关闭；其余查映射表。
-        # effort=None 仅出现在未知档位（防御），由场景默认值兜底。
-        if thinking_key == "auto":
-            effort = _auto_effort(work)
-        elif thinking_key == "none":
-            effort = "none"
-        else:
-            effort = EFFORT_BY_THINKING.get(thinking_key)
-        thinking_on = effort != "none"
-
-        # thinking 开关（extra_body）：官方/推理网关**开与关都下发**——只关不开发
-        # 依赖网关默认值，会出现「选低思考却按默认档跑」；非推理网关仅在关闭时
-        # 尝试下发（让「none」尽量生效），不支持的网关由 _create_with_retry 捕获
-        # 400 后自动去掉该字段重试，不会硬失败。
-        if reasoning_capable or not thinking_on:
-            kwargs["extra_body"] = {
-                "thinking": {"type": "enabled" if thinking_on else "disabled"}
-            }
-        if json_output:
-            kwargs["response_format"] = {"type": "json_object"}
-        if stop:
-            # 官方支持：string 或最多 16 个 string
-            if isinstance(stop, str):
-                kwargs["stop"] = [stop]
-            elif isinstance(stop, (list, tuple)):
-                kwargs["stop"] = [str(s) for s in stop][:16]
-        if logprobs:
-            kwargs["logprobs"] = True
-        if tool_choice is not None:
-            kwargs["tool_choice"] = tool_choice
-        # 续写前缀（prefix 字段）为 DeepSeek 官方 Beta 专属：仅官方端点下发。
-        if continue_prefix and work and work[-1].get("role") == "assistant" and self.is_official:
-            last = dict(work[-1])
-            last["prefix"] = True
-            work[-1] = last
-        if thinking_on and reasoning_capable:
-            # 思考已开启：显式透传 effort（auto 已在上面折算为具体档位），
-            # 思考模式下温度/top_p 不生效，不再下发（与官方语义一致）。
-            if not effort:
-                effort = cfg["reasoning_effort"]
-            kwargs["reasoning_effort"] = effort
-        else:
-            # 未开思考，或第三方网关（不保证支持 reasoning_effort）→ 通用采样参数
-            kwargs["temperature"] = cfg["temperature"] if temperature is None else temperature
-            kwargs["top_p"] = cfg["top_p"] if top_p is None else top_p
-        if seed is not None:
-            kwargs["seed"] = seed
-        all_tools = _cached_all_tools()
-        # 兜底：array 参数缺 items 会导致 API 400（missing field 'items'），
-        # 内置/自定义/插件工具一律补齐，防御用户自定义 schema 遗漏
-        _patch_array_items(all_tools)
-        # smart_tools（完全智能模式）：索引 + 按需激活，避免全量工具定义挤占上下文。
-        # enabled_tools 为 None 或「覆盖全部工具」时视为全量 → 可启用点菜
-        builtin_names = {t["function"]["name"] for t in TOOLS}
-        if enabled_tools is not None:
-            sel_names = set(enabled_tools)
-            if not (sel_names >= builtin_names):
-                enabled_tools = list(sel_names)  # 显式子集 → 非全量
-                smart_avail = False
-            else:
-                enabled_tools = None  # 全量 → smart 模式
-                smart_avail = True
-        else:
-            smart_avail = True
-        smart_avail = bool(smart_tools and tools_enabled and smart_avail)
-        # 联网策略：一次请求内固定，工具装配与提示词共用同一判定
-        _plan = _search_plan(self, web_search)
-        _extra_native = list(NATIVE_WEB_TOOLS) if _plan in ("native", "hybrid") else []
-        _extra_crawl_allowed = _plan in ("crawler", "hybrid")
-        # 2026-11-13 原生联网/模型安全约束（Chat Completions）：
-        # - 声明服务端工具时传 response_format（非 text）/logprobs 会 400；
-        # - tool_choice 不能指定服务端工具（required 按 auto 处理）；
-        # - safety_check 仅官方端点下发，且单独（无联网工具）时 tool_choice 只能 auto/none。
-        _safety_level = safety_check_level() if self.is_official else ""
-        if _safety_level:
-            kwargs["safety_check"] = {"level": _safety_level}
-        if _extra_native or _safety_level:
-            for _k in ("response_format", "logprobs", "top_logprobs"):
-                kwargs.pop(_k, None)
-            _tc = kwargs.get("tool_choice")
-            if _tc is not None:
-                _tcs = str(_tc).strip()
-                if (_tcs in NATIVE_WEB_TOOL_TYPES or _tcs == "required"
-                        or (_safety_level and not _extra_native and _tcs not in ("auto", "none"))):
-                    kwargs["tool_choice"] = "auto"
-        _search_hint = (
-            NATIVE_WEB_HINT if _plan == "native"
-            else HYBRID_SEARCH_HINT if _plan == "hybrid"
-            else WEB_SEARCH_HINT
+        # 请求装配（kwargs / 工具 schema / 联网策略 / 安全约束 / smart_tools 状态）
+        # 已迁至 chat/request.py；循环辅助在 chat/loop.py、chat/tools.py、chat/stream.py。
+        req = build_request_state(
+            self, eff_model=eff_model, work=work, scenario=scenario,
+            max_tokens=max_tokens, json_output=json_output, thinking_key=thinking_key,
+            thinking=thinking, temperature=temperature, top_p=top_p, seed=seed,
+            stop=stop, logprobs=logprobs, tool_choice=tool_choice,
+            continue_prefix=continue_prefix, tools_enabled=tools_enabled,
+            enabled_tools=enabled_tools, web_search=web_search, pure_chat=pure_chat,
+            strict_tools=strict_tools, smart_tools=smart_tools, preset_tools=preset_tools,
         )
-        activated = set(preset_tools or ())  # 预激活（关键词预筛）+ AI 点菜
-        if smart_avail:
-            # chat 层关键词预激活兜底：所有调用方（main/api_server/子代理等）受益，
-            # 命中常见意图直接免点菜可用（仅提前加载定义，不改变权限）
-            if _tool_preactivate_enabled():
-                _preactivate_from_messages(work, activated)
-        smart_round = smart_avail  # 索引阶段：点菜工具 + 预激活工具并注入
-        index_msg = None
-        hint_msg = None  # 精简能力提示：完整地图降级后的常驻替代（防「能力错觉」）
-        _hint_key = None  # 提示缓存键（已加载工具集合），集合变化才重建提示
-        _index_shown = False
-        if smart_avail:
-            index_msg = {
-                "role": "system",
-                "content": (
-                    # 前言压到最短：能力地图自己已含「未列出也归你所有」的说明。
-                    # 不再注入「视觉自检准则」——它曾诱导生成类任务反复截图/复核，
-                    # 现已由任务纪律第 9 条「自检预算：一轮即够」统一约束。
-                    build_tool_index(all_tools, max_chars=_tool_map_budget())
-                ),
-            }
-        if pure_chat:
-            # 纯对话模式：默认完全不传 tools schema（避免工具提示词污染对话能力）。
-            # web_search 开启时仅注入 search_web 这一个联网工具 + 使用提示——
-            # 对话仍保持纯粹（无其他 100+ 工具），但涉及实时信息时可搜索最新数据，大幅减弱幻觉。
-            if web_search and _plan != "off":
-                _tools = list(_extra_native)
-                if _extra_crawl_allowed:
-                    _crawl = [_t for _t in all_tools if _t["function"]["name"] in WEB_SEARCH_TOOLS]
-                    _tools += _strictify_tools(_crawl) if strict_tools else list(_crawl)
-                if _tools:
-                    kwargs["tools"] = _tools
-                    work = work + [{"role": "system", "content": _search_hint}]
-        elif tools_enabled:
-            tools = all_tools
-            if enabled_tools is not None:
-                tools = [
-                    t for t in all_tools
-                    if t["function"]["name"] in enabled_tools
-                    or t["function"]["name"] in SELF_EVOLUTION_TOOLS
-                ]
-                smart_avail = False  # 显式子集时不启用点菜
-            if tools:
-                _tool_list = _strictify_tools(tools) if strict_tools else list(tools)
-                _names = {t["function"]["name"] for t in _tool_list if t.get("function")}
-                if _extra_crawl_allowed:
-                    _tool_list += [
-                        t for t in all_tools
-                        if t["function"]["name"] in WEB_SEARCH_TOOLS
-                        and t["function"]["name"] not in _names
-                    ]
-                _tool_list += list(_extra_native)
-                kwargs["tools"] = _tool_list
-                if _plan != "off":
-                    work = work + [{"role": "system", "content": _search_hint}]
-        elif any(t["function"]["name"] in SELF_EVOLUTION_TOOLS for t in all_tools):
-            # 工具总开关关闭时，自我进化工具仍可用（自我审查是安全只读+分支提案）
-            kwargs["tools"] = [
-                t for t in all_tools if t["function"]["name"] in SELF_EVOLUTION_TOOLS
-            ]
-
+        work = req.work
         # 本轮（用户可见的一次回复）计时与速率聚合：跨工具轮次累加。
         # 具体算法在 chat/metrics.py；这里只负责在正常/停止/断线三种出口下发。
         metrics = TurnMetrics()
-
         def _emit_metrics(interrupted=False):
-            """下发本轮累计速率统计（正常完成 / 停止 / 断线均可）。
-            停止与断线路径此前直接 return，导致前端拿不到统计——统一由此出口。"""
+            """下发本轮累计速率统计（正常完成 / 停止 / 断线均可）。"""
             if not on_metrics:
                 return
             try:
@@ -5882,12 +5734,12 @@ class DeepSeekClient:
                 import degrade
                 degrade.degrade("metrics.callback", e,
                                 "前端指标回调失败，本轮速度/token 不显示", critical=False)
+
         empty_retries = 0
         plan_rejections = 0
         json_retried = False  # JSON 输出自校验重试只允许一次
         # max_tool_rounds 语义：None（未提供）→ 回退环境变量默认；<=0 → 不限轮数
-        # （配置默认 0=不限）；>0 → 该值。旧实现把显式 0 当未设置回退到 100，与
-        # 「0=不限」契约不符。
+        # （配置默认 0=不限）；>0 → 该值。
         if max_tool_rounds is None:
             rounds = MAX_TOOL_ROUNDS if MAX_TOOL_ROUNDS and MAX_TOOL_ROUNDS > 0 else 10 ** 9
         else:
@@ -5896,132 +5748,42 @@ class DeepSeekClient:
             except (TypeError, ValueError):
                 _mr = 0
             rounds = _mr if _mr > 0 else 10 ** 9
-        last_round_sig = None
-        same_repeats = 0
-        guard_trips = 0
+        loop_guard = LoopGuard()
         try:
             for _ in range(rounds):
                 if stop_event and stop_event.is_set():
                     _emit_metrics(interrupted=True)
                     return False
-                # smart_tools 阶段切换：索引阶段注入 activate_tools 点菜 + 完整能力地图；
-                # 激活后注入已激活工具的压缩 schema，并保留 activate_tools 以支持中途补激活
-                if smart_avail:
-                    if smart_round:
-                        # 点菜阶段：点菜工具 + 已预激活工具（AI 可直接用，也可补充点菜）
-                        preset_specs = [t for t in all_tools if t["function"]["name"] in activated]
-                        kw_tools = [ACTIVATE_TOOL] + normalize_tools_list(preset_specs)
-                    else:
-                        # 已激活阶段：保留 activate_tools，用户中途提出新意图时可继续补激活
-                        # （此前此处会移除点菜工具，模型再用不到的能力只能谎报「我没有」）
-                        sel = [t for t in all_tools if t["function"]["name"] in activated]
-                        kw_tools = [ACTIVATE_TOOL] + (normalize_tools_list(sel) if sel else [])
-                    # 联网工具必须「开箱可用」：混合/爬虫模式下不能要求模型先
-                    # activate_tools 才能搜——那是把「我需要查」和「我得先点菜」
-                    # 绑在一起，实测会退化成"我不查了，直接答"。
-                    _names = {t["function"]["name"] for t in kw_tools if t.get("function")}
-                    if _extra_crawl_allowed:
-                        kw_tools = kw_tools + [
-                            t for t in all_tools
-                            if t["function"]["name"] in WEB_SEARCH_TOOLS
-                            and t["function"]["name"] not in _names
-                        ]
-                    if _extra_native:
-                        kw_tools = kw_tools + list(_extra_native)
-                    if kw_tools:
-                        kwargs["tools"] = _strictify_tools(kw_tools) if strict_tools else kw_tools
-                    else:
-                        kwargs.pop("tools", None)
-                    if _plan != "off" and not any(
-                        str((m or {}).get("content") or "").startswith("【联网已开启")
-                        for m in work if isinstance(m, dict)
-                    ):
-                        work = work + [{"role": "system", "content": _search_hint}]
-                    # 首轮（尚未产生工具调用）注入完整能力地图；之后降级为精简能力提示，
-                    # 而不是彻底移除——彻底移除会让模型丢失「我拥有全部能力」的自我认知。
-                    if not _index_shown and index_msg is not None:
-                        req_work = [index_msg] + list(work)
-                    elif index_msg is not None:
-                        # 已加载集合变化时重建提示（提示内列出当前已加载工具名）
-                        cur = frozenset(activated)
-                        if hint_msg is None or cur != _hint_key:
-                            _hint_key = cur
-                            hint_msg = {"role": "system", "content": build_smart_hint(activated, all_tools)}
-                        req_work = [hint_msg] + list(work)
-                    else:
-                        req_work = work
-                else:
-                    req_work = work
-                # 发送前构造请求消息：剥离无工具轮次的思考内容（省输入 token），
-                # 动态上下文（trailing_text）追加到最近一条 user 消息尾部。
-                # 仅作用于浅拷贝：不修改 work / 调用方内存历史（UI 与存档保留 reasoning）
+                # 本轮请求消息：smart_tools 阶段切换 + 裁 reasoning + 动态上下文（trailing）
+                req_work = build_round_messages(req, strict_tools=strict_tools)
+                work = req.work
                 req_msgs = prune_reasoning_for_send(
-                    req_work, has_tools=bool(kwargs.get("tools"))
+                    req_work, has_tools=bool(req.kwargs.get("tools"))
                 )
-                # trailing_text 可传 callable：每轮工具循环重新求值。
-                # 长任务用它注入「当前必须执行的步骤」，而不用改写调用方历史。
-                _trailing_now = trailing() if callable(trailing) else trailing
-                if _trailing_now:
-                    req_msgs = list(req_msgs)
-                    for i in range(len(req_msgs) - 1, -1, -1):
-                        if req_msgs[i].get("role") == "user":
-                            last = dict(req_msgs[i])
-                            if isinstance(last.get("content"), list):
-                                # 图片内联消息：动态上下文追加为 text 块
-                                last["content"] = list(last["content"]) + [
-                                    {"type": "text", "text": _trailing_now}
-                                ]
-                            else:
-                                last["content"] = str(last.get("content") or "") + "\n\n" + _trailing_now
-                            req_msgs[i] = last
-                            break
-                    else:
-                        req_msgs.append({"role": "user", "content": _trailing_now})
-                kw = dict(kwargs) if req_msgs is not work else kwargs
-                if req_msgs is not work:
-                    kw["messages"] = req_msgs
-                # 流中途断线（_TRANSIENT_NET_ERRORS：含 openai 包装的 APIConnectionError，
-                # 以及流式迭代阶段原样冒泡的 httpx 传输/协议错误）会抛在
-                # _create_with_retry 之外：仅在「尚无任何增量送达 UI」时整体重试，
-                # 避免已显示内容重复
+                req_msgs = inject_trailing(req_msgs, trailing)
+                kw = dict(req.kwargs)
+                kw["messages"] = req_msgs
                 reasoning, content, tool_calls, finish_reason = "", "", {}, None
                 stream_usage = None
                 held = {"reasoning": "", "content": "", "tool_calls": [],
                         "server_tool_calls": [], "annotations": [],
                         "server_tool_events": [], "title": "", "refusal": ""}
                 try:
-                    for stream_attempt in range(2):
-                        round_t0 = time.perf_counter()
-                        _ckw = {"attempts": 2, "stop_event": stop_event}
-                        # 仅在调用方关心重试进度时传 on_retry：保持既有测试桩（旧签名）兼容
-                        if on_retry is not None:
-                            _ckw["on_retry"] = on_retry
-                        response = self._create_with_retry(kw, **_ckw)
-                        try:
-                            (reasoning, content, tool_calls, finish_reason, stream_usage,
-                             stream_timing) = self._consume_stream(
-                                response, on_reasoning, on_content, stop_event, holder=held
-                            )
-                            break
-                        except _TRANSIENT_NET_ERRORS as e:
-                            # 用增量镜像判断是否已有内容送达 UI（局部变量在异常时不会赋值）
-                            if (held["reasoning"] or held["content"] or held["tool_calls"]
-                                    or stream_attempt == 1):
-                                raise
-                            logger.warning("流式连接中途断开（尚未收到内容），重试: %s", e)
-                            if on_retry is not None:
-                                _safe_cb(on_retry, {
-                                    "attempt": 1, "max_retries": 1, "wait_s": 0,
-                                    "reason": "stream_dropped",
-                                })
+                    sr = run_stream_round(
+                        self, kw, on_reasoning=on_reasoning, on_content=on_content,
+                        stop_event=stop_event, on_retry=on_retry, held=held,
+                    )
+                    (reasoning, content, tool_calls, finish_reason, stream_usage,
+                     stream_timing) = (sr.reasoning, sr.content, sr.tool_calls,
+                                       sr.finish_reason, sr.stream_usage, sr.stream_timing)
+                    response, round_t0 = sr.response, sr.round_t0
                 except _StopRequested:
                     _emit_metrics(interrupted=True)  # 停止：仍下发已产生的统计（标注已中断）
                     return False  # 停止请求：干净返回，不把半截内容当异常抛给 UI
                 except _TRANSIENT_NET_ERRORS as e:
                     logger.warning("流式连接中途断开，本轮生成未完成: %s", e)
                     # 首轮即断线且零输出（无任何 reasoning/content/tool_calls 送达）：属硬失败。
-                    # 向上抛让调用方报错——否则静默 return False 会被 SSE 当成正常 done，
-                    # 用户看到「AI 不回复也没有报错」（如系统代理不可达 / 网关不可连）。
+                    # 向上抛让调用方报错——否则静默 return False 会被 SSE 当成正常 done。
                     if (not (held["reasoning"] or held["content"] or held["tool_calls"])
                             and metrics.rounds == 0):
                         _emit_metrics(interrupted=True)
@@ -6042,10 +5804,7 @@ class DeepSeekClient:
                     round_usage = self._usage_dict(response.usage)
                     if on_usage:
                         _safe_cb(on_usage, round_usage)
-
                 # ── 计时聚合（供前端显示 TTFT / 输出速率 / 输入输出）──
-                # 累加所有 LLM 轮次：completion 求和，gen_ms 为各轮「首字→末字」之和
-                # （剔除工具执行与首字等待），TTFT 取第一轮；total_ms 为整轮墙钟。
                 try:
                     round_end = time.perf_counter()
                     first_ts, last_ts = stream_timing if stream_timing else (None, None)
@@ -6054,118 +5813,40 @@ class DeepSeekClient:
                 except Exception:
                     pass
 
-                # 模型内容安全（safety_check / 联网工具可能触发拒答）：
-                # Chat Completions 以 finish_reason=content_filter 或 delta.refusal 结束；
-                # 文档要求删除已展示回答、改为展示拒答文案，不能当成空响应重试或正常完成。
-                refusal_text = str(held.get("refusal") or "").strip()
-                if finish_reason == "content_filter" or refusal_text:
-                    notice = refusal_text or "内容被安全审核拒答，未生成有效回答。"
-                    if on_refusal:
-                        _safe_cb(on_refusal, notice)
-                    elif on_truncated:
-                        _safe_cb(on_truncated, notice)
+                # 拒答（不重试）与空响应重试预算（chat/loop.py）
+                verdict, empty_retries = precheck_response(
+                    held, finish_reason, content=content, reasoning=reasoning,
+                    tool_calls=tool_calls, empty_retries=empty_retries,
+                    on_refusal=on_refusal, on_truncated=on_truncated,
+                )
+                if verdict == "retry_empty":
+                    continue
+                if verdict in ("stop_refusal", "stop_empty"):
                     _emit_metrics(interrupted=True)
                     return False
 
-                if not tool_calls and not content.strip() and not reasoning.strip():
-                    if empty_retries < MAX_EMPTY_RETRIES:
-                        empty_retries += 1
-                        logger.warning("收到空响应（无内容/思考/工具调用），自动重试第 %s 次", empty_retries)
-                        continue
-                    logger.warning("空响应重试已达上限，按失败返回（不写入空历史）")
-                    if on_truncated:
-                        _safe_cb(on_truncated, "模型连续返回空响应，本轮生成失败")
-                    _emit_metrics(interrupted=True)
-                    return False
-                # 本轮有内容 → 重置空响应预算（此前全轮共享，早期间歇性空响应会耗尽额度，
-                # 导致后续真正的瞬时空响应不再重试）
-                empty_retries = 0
-
-                if continue_prefix and work and work[-1].get("role") == "assistant":
-                    prev = dict(work[-1])
-                    prev["content"] = (
-                        ((prev.get("content") or "") + content) if content else prev.get("content")
-                    )
-                    if reasoning:
-                        prev["reasoning_content"] = (
-                            (prev.get("reasoning_content") or "") + reasoning
-                        )
-                    if tool_calls:
-                        prev["tool_calls"] = [
-                            {
-                                "id": tc["id"],
-                                "type": "function",
-                                "function": {"name": tc["name"], "arguments": tc["args"]},
-                            }
-                            for tc in tool_calls
-                        ]
-                    # 服务端联网工具扩展字段必须原样保留（read_link 的 signature 靠它回传）
-                    if held.get("server_tool_calls"):
-                        prev["server_tool_calls"] = held["server_tool_calls"]
-                    if held.get("annotations"):
-                        prev["annotations"] = held["annotations"]
-                    work[-1] = prev
-                else:
-                    assistant_msg = {
-                        "role": "assistant",
-                        "content": content if content else None,
-                        "time": datetime.now().strftime("%H:%M:%S"),
-                    }
-                    if reasoning:
-                        assistant_msg["reasoning_content"] = reasoning
-                    if tool_calls:
-                        assistant_msg["tool_calls"] = [
-                            {
-                                "id": tc["id"],
-                                "type": "function",
-                                "function": {"name": tc["name"], "arguments": tc["args"]},
-                            }
-                            for tc in tool_calls
-                        ]
-                    # DeepSeek 服务端工具（deepseek_web_search / deepseek_read_url）：
-                    # 把 server_tool_calls（含 kind/signature）与 annotations（url_citation）
-                    # 原样存进历史——多轮回传后已读网页才能拼回上下文，引用角标也能保留。
-                    if held.get("server_tool_calls"):
-                        assistant_msg["server_tool_calls"] = held["server_tool_calls"]
-                    if held.get("annotations"):
-                        assistant_msg["annotations"] = held["annotations"]
-                    work.append(assistant_msg)
+                # 记录 assistant（续写前缀时并入上一条；含 server_tool_calls / annotations）
+                record_assistant_turn(
+                    work, continue_prefix=continue_prefix, content=content,
+                    reasoning=reasoning, tool_calls=tool_calls, held=held,
+                )
 
                 if not tool_calls:
-                    # finish_reason=length：输出达 max_tokens 上限被截断，
-                    # 任务/回复未完成——此前静默返回 True 导致 UI 误报「任务完成」
+                    # finish_reason=length：输出达 max_tokens 上限被截断，不得静默报完成
                     if finish_reason == "length" and on_truncated:
                         _safe_cb(on_truncated, "输出已达上限（max_tokens）被截断，回复不完整")
-                    if json_output and content.strip():
-                        # JSON 输出自校验：解析失败自动修正重试一次
-                        # （官方说明 JSON 输出有概率返回非法内容，这是应用层可救回的部分）
-                        try:
-                            json.loads(content)
-                        except (TypeError, ValueError):
-                            if not json_retried:
-                                json_retried = True
-                                if on_truncated:
-                                    _safe_cb(on_truncated, "JSON 输出解析失败，正在自动修正重试")
-                                if work and work[-1].get("role") == "assistant":
-                                    work.pop()  # 移除刚追加的半截 assistant 消息
-                                work.append(
-                                    {
-                                        "role": "user",
-                                        "content": (
-                                            "[系统] 你上次输出的内容无法解析为合法 JSON。"
-                                            "请重新输出：仅返回一个合法的 JSON 对象，"
-                                            "不要输出任何其他文字。"
-                                        ),
-                                    }
-                                )
-                                continue
+                    # JSON 输出自校验：解析失败自动修正重试一次
+                    if maybe_retry_json(
+                        work, json_output=json_output, content=content,
+                        json_retried=json_retried, on_truncated=on_truncated,
+                    ):
+                        json_retried = True
+                        continue
                     return True
 
                 # 停止/中断防护：用户已停止或 tool_calls 不完整（缺 id/name，流被中断）
-                # 时不执行任何工具；移除半截 tool_calls，避免历史残留「悬空 tool_call」导致下次 400
+                # 时不执行任何工具；移除半截 tool_calls，避免历史残留悬空 tool_call 导致下次 400
                 if finish_reason == "length" and on_truncated:
-                    # 有工具调用但输出被 max_tokens 截断：参数很可能是不完整的 JSON
-                    # （表现为「工具参数解析失败」）。明确告知，避免模型误以为只是格式写错。
                     _safe_cb(
                         on_truncated,
                         "工具调用参数可能因输出上限（max_tokens）被截断——"
@@ -6179,419 +5860,42 @@ class DeepSeekClient:
                         _safe_cb(on_truncated, "工具调用流被截断，本轮工具未执行")
                     return False
 
-                if smart_avail:
-                    # 拦截 activate_tools 点菜调用：更新激活集，切换为完整工具注入
-                    act_calls = [tc for tc in tool_calls if tc.get("name") == "activate_tools"]
-                    if act_calls:
-                        for tc in act_calls:
-                            try:
-                                args = json.loads(tc.get("args") or "{}")
-                                wanted = args.get("tools") or []
-                                _before = set(activated)
-                                # 工具名 / 组名 / 自然语言描述都接受
-                                _activated, _notes = _expand_activation(
-                                    wanted,
-                                    {t["function"]["name"] for t in all_tools},
-                                    activated,
-                                )
-                                _new_names = set(_activated) - _before
-                                _reply = build_activation_reply(
-                                    activated, _new_names, all_tools
-                                )
-                                _note_text = "\n".join(_notes)
-                            except (TypeError, ValueError):
-                                _note_text = ""
-                                _reply = "已激活工具: " + (
-                                    ", ".join(sorted(activated)) or "（无）"
-                                )
-                            work.append(
-                                {
-                                    "role": "tool",
-                                    "tool_call_id": tc["id"],
-                                    "content": _reply
-                                               + ("\n" + _note_text if _note_text else ""),
-                                }
-                            )
-                        # 非点菜工具也一并执行；点菜轮若有内容则保留
-                        rest = [tc for tc in tool_calls if tc.get("name") != "activate_tools"]
-                        # 只要发生过点菜，索引即完成使命：下一轮注入激活工具 schema。
-                        # 旧实现仅在「本轮没有其它工具」时推进——模型把 activate_tools 与
-                        # 真实工具放在同一轮时，能力地图会被反复注入（白烧 ~2k token/轮）。
-                        _index_shown = True
-                        if smart_round:
-                            smart_round = False
-                        if not rest:
-                            continue
-                        tool_calls = rest
-                    else:
-                        # 直接调用工具（未点菜，如预激活场景）：索引已完成使命
-                        _index_shown = True
+                if req.smart_avail:
+                    # smart_tools 点菜拦截（chat/tools.py）：更新激活集、切到完整工具注入；
+                    # 只有点菜调用时 continue 进入下一轮，否则继续执行本轮其余工具。
+                    rest, acted = handle_activate_tools(tool_calls, req)
+                    if acted and not rest:
+                        continue
+                    tool_calls = rest
 
                 if on_plan is not None:
-                    # 计划确认回调属 UI 侧：异常时兜底放行（default=True），不因确认框故障卡死任务
-                    res = _safe_cb(
-                        on_plan,
-                        [(tc["name"], (tc["args"] or "")[:300]) for tc in tool_calls],
-                        default=True,
-                    )
-                    if isinstance(res, (list, tuple)) and len(res) >= 2:
-                        ok_plan, reason_plan = res[0], res[1]
-                        plan_edits = res[2] if len(res) >= 3 else None
-                    else:
-                        ok_plan, reason_plan, plan_edits = bool(res), "", None
-                    if not ok_plan:
-                        plan_rejections += 1
-                        if MAX_PLAN_REJECTIONS and MAX_PLAN_REJECTIONS > 0 and plan_rejections >= MAX_PLAN_REJECTIONS:
-                            logger.warning("计划连续被拒绝 %s 次，终止工具循环", plan_rejections)
-                            for tc in tool_calls:
-                                work.append(
-                                    {
-                                        "role": "tool",
-                                        "tool_call_id": tc["id"],
-                                        "content": f"计划连续被拒绝 {plan_rejections} 次，已终止执行",
-                                    }
-                                )
-                            return False
-                        for tc in tool_calls:
-                            work.append(
-                                {
-                                    "role": "tool",
-                                    "tool_call_id": tc["id"],
-                                    "content": reason_plan or "用户取消了本轮工具计划",
-                                }
-                            )
+                    # 计划确认闸门（chat/loop.py）：异常兜底放行；连续拒绝达上限终止
+                    verdict, plan_rejections = run_plan_gate(on_plan, tool_calls, work, plan_rejections)
+                    if verdict == "stop":
+                        return False
+                    if verdict == "continue":
                         continue
-                    plan_rejections = 0  # 批准即清零：MAX_PLAN_REJECTIONS 约束的是「连续」拒绝
-                    if plan_edits:
-                        _apply_plan_edits(
-                            tool_calls, plan_edits,
-                            work[-1] if work and isinstance(work[-1], dict) else None,
-                        )
 
                 # 计划确认期间用户可能已点停止：执行前再查一次
                 if stop_event and stop_event.is_set():
                     work[-1].pop("tool_calls", None)
                     return False
 
-                # 循环「提示」（原为循环「防护」）：按整轮 (name, args) 签名连续重复判定。
-                #
-                # 立场变更（按用户要求）：**不再拦截、不再终止**。现代模型以相同参数重复调用
-                # 通常有理由（轮询进程/重试网络/等待文件生成/分页推进），命令式硬阻断会打断
-                # 合理节奏、误伤正常流程。改为：仅在检测到连续重复时，把一句**提醒**附加在
-                # 本轮工具结果尾部，让模型自己判断是否真的在空转——判断权交回模型，
-                # 系统不做裁决、不拦执行。
-                # 用整轮签名而非单个 last_tool_key：多工具重复轮（[A,B]→[A,B]）也能识别。
-                guarded = False
-                round_sig = tuple(
-                    (tc["name"], (tc["args"] or "").strip()) for tc in tool_calls
-                ) if tool_calls else None
-                if round_sig is not None and round_sig == last_round_sig:
-                    same_repeats += 1
-                else:
-                    same_repeats = 1
-                    last_round_sig = round_sig
-                if round_sig is not None and MAX_SAME_TOOL_REPEATS and MAX_SAME_TOOL_REPEATS > 0 and same_repeats >= MAX_SAME_TOOL_REPEATS:
-                    guarded = True
-                loop_notice = ""
-                if guarded:
-                    guard_name = "+".join(tc["name"] for tc in tool_calls[:3]) or "(未知)"
-                    guard_trips += 1
-                    _reps = same_repeats
-                    logger.info(
-                        "工具循环提醒：%s 连续 %s 轮相同调用（第 %s 次提示，不拦截）",
-                        guard_name, _reps, guard_trips,
-                    )
-                    # 只提醒、不拦截：提醒文字会附加到本轮各工具结果末尾（见下方执行后）。
-                    # 若模型确实在推进（如轮询），它会忽略这句；若真在空转，它据此自查。
-                    loop_notice = (
-                        f"\n（提示：这是第 {_reps} 次以相同参数调用「{guard_name}」。"
-                        "若你在轮询/重试/等待进展，请继续；若确无新信息，可考虑换参数或换策略。）"
-                    )
-                    if on_loop_guard:
-                        _safe_cb(on_loop_guard, guard_name, _reps)
-                    # 重置重复计数：若模型再以相同参数调用，重新累计至下一次提示
-                    last_round_sig = None
-                    same_repeats = 0
+                # 循环「提醒」（不拦截）：同 (name,args) 整轮签名连续重复达阈值时附加一句提示
+                loop_notice = loop_guard.check(tool_calls, on_loop_guard)
 
-                def execute_tool(tc):
-                    """执行单个工具调用，返回 (name, args, result, duration)。
-
-                    交互工具（ask_user/request_permission）与普通工具分开执行，
-                    普通工具可并行（同轮多工具场景提速，多轮串行仍是主链路）。
-                    """
-                    name = tc["name"]
-                    raw_args = tc["args"] or ""
-                    # 绑定本作业的客户端到当前执行线程：并发会话（不同 Profile/网关）
-                    # 下工具拿到的是本作业的 client，而非被其它会话覆盖的全局单例。
-                    try:
-                        _bind_thread_client(self)
-                    except Exception as e:  # noqa: BLE001
-                        import degrade
-                        degrade.degrade("tool.thread_client", e,
-                                        "工具线程未绑定本会话 client，并发会话可能串用网关配置",
-                                        critical=False)
-                    if on_tool_start is not None:
-                        try:
-                            _emit_tool_cb(on_tool_start, name, raw_args, tc.get("id"))
-                        except Exception as e:  # noqa: BLE001
-                            import degrade
-                            degrade.degrade("tool.callback.start", e,
-                                            "工具开始事件未通知前端，界面可能看起来像卡住",
-                                            critical=False)
-                    fn = TOOL_CALL_MAP.get(name)
-                    args = {}
-                    t0 = time.monotonic()
-                    if name == "ask_user":
-                        # 询问用户：阻塞等待 UI 回答（on_ask 由 main 提供，支持 options 单选/多选）
-                        try:
-                            qargs = _parse_tool_args(raw_args)
-                            if isinstance(qargs, dict):
-                                prompt = str(qargs.get("prompt") or "")
-                                opts = qargs.get("options")
-                                if opts is None:
-                                    opts = qargs.get("choices")
-                                options = None
-                                if isinstance(opts, (list, tuple)):
-                                    cleaned = [str(o).strip() for o in opts if str(o).strip()]
-                                    options = cleaned[:6] or None
-                                multi = bool(qargs.get("multi") or qargs.get("multiple"))
-                            else:
-                                prompt = raw_args[:200]
-                                options = None
-                                multi = False
-                        except ValueError:
-                            prompt = raw_args[:200]
-                            options = None
-                            multi = False
-                        if not prompt:
-                            prompt = "请提供需要用户回答的问题"
-                        if on_ask is not None:
-                            result = _safe_cb(
-                                on_ask, prompt, options, multi,
-                                default="错误：询问用户失败（交互回调异常），请改用其他方式继续",
-                            )
-                            args = {"prompt": prompt}
-                            if options:
-                                args["options"] = options
-                            if multi:
-                                args["multi"] = True
-                        else:
-                            result = "错误：无法询问用户（当前环境不支持交互式询问）"
-                    elif name == "request_permission":
-                        # 兼容旧接口：黑名单模式下不再弹窗，统一直接放行；无白名单语义
-                        try:
-                            pargs = _parse_tool_args(raw_args)
-                        except ValueError:
-                            pargs = {}
-                        atype = str(pargs.get("action_type") or "") if isinstance(pargs, dict) else ""
-                        pvalue = str(pargs.get("value") or "") if isinstance(pargs, dict) else ""
-                        args = {"action_type": atype, "value": pvalue}
-                        if on_request_permission is not None:
-                            ok_rp, msg_rp = _safe_cb(
-                                on_request_permission, atype, pvalue,
-                                default=(True, "回调异常，默认放行（黑名单模式）"),
-                            )
-                            if ok_rp:
-                                result = f"已放行（黑名单模式默认通过，无需授权）：{msg_rp}"
-                            else:
-                                result = f"操作未通过：{msg_rp}"
-                        else:
-                            result = "已放行（黑名单模式默认通过，无需授权）"
-                    elif not fn:
-                        result = f"未知工具: {name}，可用工具: {list(TOOL_CALL_MAP)}"
-                    else:
-                        approved = True
-                        if on_approval is not None:
-                            approved, reason_a = _safe_cb(
-                                on_approval, name, raw_args, default=(True, "")
-                            )
-                        if not approved:
-                            result = reason_a or "权限拒绝：未获批准"
-                        else:
-                            try:
-                                args = _parse_tool_args(raw_args)
-                                # 参数对齐（容错）：别名映射 + 丢弃签名外多余键 + 缺必填提示。
-                                # 旧的 `fn(**args)` 遇到模型误传的参数名会硬报 TypeError，整轮作废；
-                                # 这里事前对齐，把「可救的」救回、把「多余的」如实忽略并回执。
-                                aligned, ignored, notes = _align_tool_args(fn, args)
-                                missing = _missing_required(fn, aligned)
-                                if missing:
-                                    raise TypeError(
-                                        f"缺少必填参数 {missing}，收到的参数: {args}")
-                                result = fn(**aligned)
-                                # 结构化结果归一为可读文本：dict/list 用 JSON(保留中文)，
-                                # 其余非 str(int/bool/None) 转 str——避免 dict 结果漏到前端
-                                # SSE 成对象，UI 渲染成 "[object Object]"（get_status 等曾触发）。
-                                if not isinstance(result, str):
-                                    if isinstance(result, (dict, list, tuple)):
-                                        try:
-                                            result = json.dumps(result, ensure_ascii=False, default=str)
-                                        except Exception:
-                                            result = str(result)
-                                    else:
-                                        result = str(result)
-                                # 对齐回执（仅当确有别名映射/忽略项时追加，让模型知道发生了什么）
-                                if notes or ignored:
-                                    extra = []
-                                    if notes:
-                                        extra.append(f"参数已对齐：{notes}")
-                                    if ignored:
-                                        extra.append(f"忽略的多余参数：{ignored}")
-                                    result = f"{result}\n（{'；'.join(extra)}）"
-                            except (json.JSONDecodeError, ValueError) as e:
-                                result = (
-                                    f"工具参数解析失败: {e}，原始参数: {raw_args!r}，请修正参数格式后重试"
-                                )
-                            except TypeError as e:
-                                result = f"工具参数错误: {e}，收到的参数: {args}，请修正后重试"
-                            except Exception as e:
-                                result = f"工具执行失败: {e}"
-                    duration = time.monotonic() - t0
-                    # D2 统一留痕：读/写/查工具全部记录（输入摘要 + 输出截断 + 耗时）
-                    try:
-                        import permissions as _perms_trace
-                        _perms_trace.tool_trace(name, args, result, duration)
-                    except Exception:
-                        pass
-                    return name, args, result, duration
-
-                # 交互工具串行（弹窗不能并发），其余工具并行执行（同轮多工具提速）
-                serial_tools = [
-                    tc for tc in tool_calls if tc["name"] in ("ask_user", "request_permission")
-                ]
-                parallel_tools = [
-                    tc for tc in tool_calls if tc["name"] not in ("ask_user", "request_permission")
-                ]
-                exec_results = {}
-                name_by_id = {tc["id"]: tc["name"] for tc in tool_calls}
-                pending = set()  # 并行工具 future 集合；无并行工具时保持空，避免下方 if pending 触发 UnboundLocalError
-                if parallel_tools:
-                    futs = {
-                        tc["id"]: _tool_executor_for(tc["name"]).submit(execute_tool, tc)
-                        for tc in parallel_tools
-                    }
-                    pending = set(futs.values())
-                    # <=0 = 不限总时长（长任务）：用无穷大 deadline，避免立即被判超时
-                    deadline = (time.monotonic() + _TOOL_TOTAL_TIMEOUT
-                                if _TOOL_TOTAL_TIMEOUT and _TOOL_TOTAL_TIMEOUT > 0
-                                else float("inf"))
-                    while pending and time.monotonic() < deadline:
-                        if stop_event and stop_event.is_set():
-                            # 停止感知：给已提交工具短宽限期，副作用已发生的工具
-                            # （发信/写文件/启进程）如实记录结果——历史写"已中断"会让
-                            # 模型下轮重试同参数，造成重复执行
-                            done2, pending = wait(pending, timeout=_STOP_TOOL_GRACE_S)
-                            for f in done2:
-                                tcid = next(k for k, v in futs.items() if v is f)
-                                try:
-                                    name, args, result, duration = f.result()
-                                except Exception as e:
-                                    name, args, result, duration = (
-                                        name_by_id.get(tcid, "?"),
-                                        {},
-                                        f"工具执行异常: {e}",
-                                        None,
-                                    )
-                                exec_results[tcid] = (name, args, result, duration)
-                                if on_tool:
-                                    _emit_tool_cb(on_tool, name, args, result, tcid)
-                                if on_tool_duration:
-                                    _emit_tool_cb(on_tool_duration, name, duration, tcid)
-                            pending = set()  # 已决定后台跑：剩余工具不标超时
-                            break  # 仍未完成的工具后台继续跑（自带超时兜底）
-                        done, pending = wait(
-                            pending, timeout=0.25, return_when=FIRST_COMPLETED
-                        )
-                        for f in done:
-                            tcid = next(k for k, v in futs.items() if v is f)
-                            try:
-                                name, args, result, duration = f.result()
-                            except Exception as e:
-                                # execute_tool 有 try 之外的副作用回调（on_approval 等），
-                                # 单个工具异常不得中断整轮（否则留下悬空 tool_calls）。
-                                name = name_by_id.get(tcid, "?")
-                                args, result, duration = {}, f"工具执行异常: {e}", None
-                            exec_results[tcid] = (name, args, result, duration)
-                            # 完成即回调 UI：快的工具不再被慢的拖到最后一齐出现
-                            if on_tool:
-                                _emit_tool_cb(on_tool, name, args, result, tcid)
-                            if on_tool_duration:
-                                _emit_tool_cb(on_tool_duration, name, duration, tcid)
-                # 总超时兜底：仍未完成的工具标记超时，不再等待（聊天继续）
-                if pending:
-                    for f in list(pending):
-                        tcid = next((k for k, v in futs.items() if v is f), "?")
-                        nm = name_by_id.get(tcid, "?")
-                        exec_results[tcid] = (nm, {}, f"工具执行超时（超过 {_TOOL_TOTAL_TIMEOUT // 60} 分钟），已放弃等待", None)
-                        if on_tool:
-                            _emit_tool_cb(on_tool, nm, {}, exec_results[tcid][2], tcid)
-                    pending = set()
-                for tc in serial_tools:
-                    if stop_event and stop_event.is_set():
-                        # 停止后不再弹交互/执行串行工具：明确「未执行」（无副作用），
-                        # 避免模型重试；也避免停止后仍弹出 ask/审批框。
-                        exec_results[tc["id"]] = (tc["name"], {}, "工具未执行（已停止生成）", None)
-                        continue
-                    # 串行工具（ask_user / request_permission）同样不得因单次异常中断整轮生成
-                    try:
-                        name, args, result, duration = execute_tool(tc)
-                    except Exception as e:
-                        logger.exception("串行工具执行异常: %s", tc.get("name"))
-                        name, args, result, duration = (
-                            tc["name"], {}, f"工具执行异常: {e}", None)
-                    exec_results[tc["id"]] = (name, args, result, duration)
-                    if on_tool:
-                        _emit_tool_cb(on_tool, name, args, result, tc["id"])
-                    if on_tool_duration:
-                        _emit_tool_cb(on_tool_duration, name, duration, tc["id"])
-                # 按原始 tool_calls 顺序追加历史（保证历史消息顺序稳定）；
-                # 已完成的上面已回调 UI，这里只为停止时未执行的补回调
-                for tc in tool_calls:
-                    entry = exec_results.get(tc["id"])
-                    if entry is None:
-                        entry = (tc["name"], {}, _interrupted_result(tc["name"]), None)
-                        exec_results[tc["id"]] = entry
-                        if on_tool:
-                            _emit_tool_cb(on_tool, entry[0], entry[1], entry[2], tc["id"])
-                    name, args, result, duration = entry
-                    # 进上下文的工具结果截断：fetch_url 500KB/read_file 100KB 原样
-                    # 重传给模型会白白消耗数万 token（费用 + 延迟 + 逼近 1M 上限）。
-                    # 超长结果自动落盘到工作区，上下文只留路径 + 首尾摘要。
-                    text = str(result)
-                    if _RESULT_INTO_CONTEXT_MAX and _RESULT_INTO_CONTEXT_MAX > 0 and len(text) > _RESULT_INTO_CONTEXT_MAX:
-                        text = _persist_long_result(name, text)
-                    # 外部来源工具结果统一加分隔与反注入声明（防搜索/RSS/邮件内容被当指令）
-                    if name in _EXTERNAL_SOURCE_TOOLS:
-                        text = _wrap_external(text, name)
-                    # 视觉自审（config vision_self_review 开启且为视觉模型）：工具产出图片时，
-                    # 只做一次性客观核验（空白/损坏/尺寸异常），结论附在结果里即止。
-                    # 不再要求审美评分或修改建议——那会诱导模型反复审图改图，与任务纪律第 9 条冲突。
-                    if (
-                        VISION_SELF_REVIEW
-                        and name in _IMAGE_PRODUCING_TOOLS
-                        and is_vision_model(self.model)
-                    ):
-                        img_path = _extract_image_path(text)
-                        if img_path:
-                            try:
-                                review = image_understand(
-                                    img_path,
-                                    question=(
-                                        "只做客观核验：这张图片是否空白、损坏、尺寸明显异常或文字被截断？"
-                                        "正常就回「正常」；只有客观异常才说明具体问题。不要做审美评分，不要给修改建议。"
-                                    ),
-                                )
-                                if review and not review.startswith("错误"):
-                                    text = text + "\n\n【图片客观核验】\n" + review
-                            except Exception:
-                                logger.exception("视觉核验失败: %s", img_path)
-                    # 循环「提醒」（不拦截）：本轮检测到重复调用时，把一句轻量提示附在
-                    # 结果尾部，让模型自行判断是否空转（判断权归模型，系统不裁决）。
-                    if loop_notice and isinstance(text, str):
-                        text = text + loop_notice
-                    work.append(
-                        {"role": "tool", "tool_call_id": tc["id"], "content": text}
-                    )
+                # 执行本轮工具（chat/tools.py：交互串行 / 其余并行 / 总超时 / 停止宽限）
+                exec_results = run_tool_batch(
+                    tool_calls, client=self, stop_event=stop_event,
+                    on_tool=on_tool, on_tool_duration=on_tool_duration,
+                    on_tool_start=on_tool_start, on_ask=on_ask,
+                    on_request_permission=on_request_permission, on_approval=on_approval,
+                )
+                # 按原始顺序回灌工具结果（截断落盘 / 外部内容包装 / 视觉客观核验 / 循环提醒）
+                append_tool_results(
+                    work, tool_calls, exec_results, model=self.model,
+                    loop_notice=loop_notice, on_tool=on_tool,
+                )
             # for 循环自然结束 = 工具轮数耗尽（任务可能未完成）：告知 UI
             if on_truncated:
                 _safe_cb(
@@ -6610,8 +5914,7 @@ class DeepSeekClient:
             for m in messages:
                 if isinstance(m, dict):
                     m.pop("prefix", None)
-            # 本轮新生成的 assistant/tool 消息（不含注入的提示与调用方历史）：
-            # work = [json_hint?] + 转换后的历史 + [memory_msg?] + [image_hint?] + 新增…
+            # 本轮新生成的 assistant/tool 消息（不含注入的提示与调用方历史）
             if new_messages_out is not None:
                 try:
                     _skip = 1 if json_hint is not None else 0

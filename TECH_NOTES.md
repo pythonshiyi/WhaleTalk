@@ -1,4 +1,4 @@
-# 鲸语 WhaleTalk 技术文档（Web 版 · v3.16.17）
+# 鲸语 WhaleTalk 技术文档（Web 版 · v3.31.0）
 
 本文档面向后续维护/开发的 AI 智能体，描述 Web 架构（v3.0+）下的系统结构、数据流、核心约定与踩坑记录。符号名为准，行号随代码演化漂移，本文档不承诺行号。
 
@@ -26,14 +26,14 @@ DeepSeek 已把全部模型升级为**单一原生多模态模型**，本产品�
 - 回归：`tests/test_gateway_compat.py`。
 
 - 品牌：鲸语 WhaleTalk（独立产品，与 DeepSeek 官方无关联）。对外展示一律使用品牌名，技术描述可写"基于 DeepSeek API"。
-- **版本单一源**：`config_defaults.VERSION`（当前 3.16.17）。备份产物 `WhaleTalk_v{version}_*.zip`；打包产物 `WhaleTalk.exe`。README/SECURITY 的版本表述须与该常量一致。
+- **版本单一源**：`config_defaults.VERSION`（当前 3.31.0）。备份产物 `WhaleTalk_v{version}_*.zip`；打包产物 `WhaleTalk.exe`。README/SECURITY 的版本表述须与该常量一致。
 - 入口形态：**纯 Web + 托盘常驻**。浏览器是唯一界面；无 pywebview 原生窗口（desktop.py 已废弃）。
 
 ## 1. 项目概览
 
 Windows 本地 AI 桌面智能体，深度适配 DeepSeek V4 API。核心能力：thinking 思考模式、164 项 Agent 工具（smart_tools 按需调取）、多模态视觉、百万 token 长上下文自动压缩、自我进化（提案分支 + git 分支实施）、能力包体系、插件体系（.wtplugin v2）、公众号自动写作。
 
-- 运行时：Python 3.11+（开发 3.12/3.15），核心依赖仅 `openai` / `httpx`，其余全部可选（缺失自动降级提示）
+- 运行时：Python 3.11+（开发 3.12/3.15）。**硬核心依赖仅 `openai` / `httpx`**（`requirements-core.txt`，顶层 import，缺则无法启动）；其余 31 项能力依赖按能力域分层列在 `requirements.txt`（`deps.AUTO_INSTALL_DEPS`，bootstrap 默认安装；缺失时对应工具显式报错/引导安装）；重型可选见 `deps.HEAVY_DEPS` 与设置页「可选能力」
 - API 层：标准库 `http.server.ThreadingHTTPServer`（**无 Flask/无框架**）
 - 前端：React 19 + Vite 8（`webui/`），无 UI 框架，纯 CSS 变量主题
 
@@ -264,9 +264,9 @@ text → longTextUtil.unwrapLongText（解除 @long-text 包装）
 
 ## 17. 工程实践
 
-- **CI**（.github/workflows/ci.yml）：`check`（ruff 关键规则 E9/F63/F7/F82 + 入口 py_compile）· `test-backend`（`pytest tests/`，852 用例，依赖 `requirements-dev.txt` 锁 pytest 版本）· `webui`（npm ci + build + `npm test` 21 个 node 套件）· 门禁 job（`tools/audit_tools.py --strict` / `tools/validate_tools.py` / `tools/island_check.py` / `tools/check_docs.py`）。pytest 的 `addopts=-p no:asyncio` 在 `pyproject.toml` 固化，本地与 CI 行为一致
+- **CI**（.github/workflows/ci.yml）：`check`（`ruff check .` 全量 + 入口 py_compile + 依赖/发布门禁）· `test-backend`（`pytest tests/` 全量 + `check_docs`，依赖 `requirements-dev.txt` 锁 pytest 版本）· `webui`（npm ci + build + `npm test` 全部 node 套件 + perf 基准）· 门禁 job（`tools/audit_tools.py --strict` / `tools/validate_tools.py` / `tools/island_check.py` / `tools/check_silent_except.py` / `tools/check_tool_budget.py` / `tools/check_deps.py --check`）· `e2e`（启动/交互冒烟）。pytest 的 `addopts=-p no:asyncio` 在 `pyproject.toml` 固化，本地与 CI 行为一致
 - **本地门禁**：`tools/audit_tools.py`（六层一致性，error 级 `--strict` 返回非 0；warn 级仅提示）· `tools/validate_tools.py`（smart_tools 全链路：能力地图 / compact **无损**校验（描述不得被删减）/ schema 可序列化 / 描述保真与参数覆盖 / 数组参数带 items）· `tools/island_check.py`（十层孤岛对账）· `tools/check_docs.py`（README/TECH_NOTES/MODULES 数字与源码一致，`--fix` 自动修正）
-- **依赖**：`deps.py` 分层（硬依赖同步安装 / 自动安装后台 / 重型可选）；清华源镜像（`WHALETALK_PIP_MIRROR` 可覆盖）；安装前 `guard_pip_proxy` 代理预检——系统代理不可达则设 `NO_PROXY=*` 自动绕过
+- **依赖**：`deps.py` 三层（硬核心 2 项 = `requirements-core.txt` 的 `openai`/`httpx`；能力依赖 31 项 = `AUTO_INSTALL_DEPS` 默认安装，缺失降级；重型可选 = `HEAVY_DEPS`）；清华源镜像（`WHALETALK_PIP_MIRROR` 可覆盖）；安装前 `guard_pip_proxy` 代理预检——系统代理不可达则设 `NO_PROXY=*` 自动绕过
 - **引导**：`bootstrap.py` 跨平台自举（校验版本 / 建 `.venv` / 逐包安装 / 启动），替代批处理（避免 UTF-8 `chcp 65001` 被 cmd 切行 + 一把梭整批失败）
 - **打包**：`python bootstrap.py build` → PyInstaller（WhaleTalk.spec：webui/dist + sample_plugins 内置；playwright/faster-whisper/PyMuPDF 等大型依赖排除）
 - **备份**：`backup.py` 源码快照（compresslevel=1；排除 .venv/dist/backups/.git 等）
@@ -307,9 +307,9 @@ text → longTextUtil.unwrapLongText（解除 @long-text 包装）
 
 ## 19. 演进建议
 
-1. `deepseek_client.py` 按领域拆 `agent_tools/` 包（薄 facade re-export 兼容）——**已完成（v3.8.3 起步；当前 14 域模块 161 工具）**：tool_basic 2 / tool_data 2 / tool_media 10 / tool_docs 30 / tool_web 14 / tool_code 15 / tool_files 21 / tool_task 9 / tool_msg 10 / tool_system 14 / tool_desktop 18 / tool_rpa 6 / tool_mv 4 / tool_codegen 6，另主模块 `register_tool()` 注册 ask_user / request_permission 2 个特殊工具（合计 163），主文件 13,115 → **5,927 行**，工具定义清零（AST 断言）；关键经验：① 域模块对运行时注入配置（WORKING_DIR/KV_CACHE_DIR/MEMORY_FILE/EVOLUTIONS_DIR 等 36 个）不可值绑定 import，须 `import deepseek_client as _dc` 动态访问，否则 main/测试注入失效；② `fetch_blocked` 因保留字冲突实现名 `_run_fetch_blocked`，audit/migrate 门禁内置别名映射；③ 每批迁移后跑 pytest + 四门禁 + 前端套件，`test_tool_split.py` 覆盖全量 re-export/归属/六层
+1. `deepseek_client.py` 按领域拆 `agent_tools/` 包（薄 facade re-export 兼容）——**已完成（v3.8.3 起步；当前 14 域模块 161 工具）**：tool_basic 2 / tool_data 2 / tool_media 10 / tool_docs 30 / tool_web 14 / tool_code 15 / tool_files 21 / tool_task 9 / tool_msg 10 / tool_system 14 / tool_desktop 18 / tool_rpa 6 / tool_mv 4 / tool_codegen 6，另主模块 `register_tool()` 注册 ask_user / request_permission 2 个特殊工具（合计 164），主文件大幅瘦身，工具定义清零（AST 断言）；关键经验：① 域模块对运行时注入配置（WORKING_DIR/KV_CACHE_DIR/MEMORY_FILE/EVOLUTIONS_DIR 等 36 个）不可值绑定 import，须 `import deepseek_client as _dc` 动态访问，否则 main/测试注入失效；② `fetch_blocked` 因保留字冲突实现名 `_run_fetch_blocked`，audit/migrate 门禁内置别名映射；③ 每批迁移后跑 pytest + 四门禁 + 前端套件，`test_tool_split.py` 覆盖全量 re-export/归属/六层
 2. `@tool()` 装饰器统一六层声明（消除手工漂移）
-3. ~~补齐 pytest 测试资产并接入 CI~~ 已完成（v3.8.3 起 CI 跑 `pytest tests/`，现 1192 用例 + 前端 34 套件 + 多道门禁）；下一步是**按领域扩充分子级 pytest 用例**（工具/权限/存储执行路径，当前覆盖集中在注册表与进化闸）
+3. ~~补齐 pytest 测试资产并接入 CI~~ 已完成（v3.8.3 起 CI 跑全量 `pytest tests/` + 前端套件 + 多道门禁）；下一步是**按领域扩充分子级 pytest 用例**（工具/权限/存储执行路径，当前覆盖集中在注册表与进化闸）
 4. 进化闭环补门禁：`self_evolve` 合并前强制跑 audit/validate/测试；进化账本（效果回流）；评审 AI 前置
 5. 插件签名密钥分发与轮换流程；市场索引自动更新提醒
 

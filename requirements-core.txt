@@ -1,0 +1,12 @@
+# ── 鲸语 WhaleTalk 最小硬核心依赖（2 项）──
+# 仅「启动 + 对话 + 配置 + 安全底线」必需：这两个包在主模块顶层被 import，
+# 缺任一则应用无法启动。安装：pip install -r requirements-core.txt
+#
+# 其余 31 项为按能力域分层的能力依赖（文档/媒体/自动化/数据库/通道等），列在
+# requirements.txt 并由 bootstrap 默认一并安装；缺失时对应工具显式报错并给出安装指引，
+# 不影响基础对话。大型可选能力（faster-whisper / Piper / pyzbar / RAR 等）见
+# deps.py 的 HEAVY_DEPS 与「设置 → 可选能力」。
+#
+# 版本策略与 requirements.txt 完全一致（deps.py CORE_DEPS / CORE_IMPORT_NAMES，check_deps.py 校验子集关系）。
+openai>=1.75.0,<4
+httpx>=0.27.0,<1

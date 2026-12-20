@@ -132,6 +132,39 @@ export default function PermissionsPage({ embedded = false }) {
           ? "🚀 任务模式已开启：零审批、零开关，AI 拥有全部工具（黑名单仍生效）"
           : "💬 对话模式：不调用任何工具，黑名单不生效"}
       </div>
+      {/* 谨慎模式（可选加严）：开启后即使任务模式也按 approval_actions 逐项弹审批；
+          不改变默认自由模型，只是让用户一键获得「高危操作先问我」的选项 */}
+      <div className="perm-group" style={{ borderColor: perms.cautious_mode ? "var(--brand)" : "var(--border-strong)" }}>
+        <div className="perm-group-head">
+          <b>🛡 谨慎模式（cautious_mode）</b>
+          <span>
+            {perms.cautious_mode
+              ? "已开启：任务模式下，审批动作清单内的工具每次执行前都需你点击「允许」（黑名单仍生效）"
+              : "未开启：任务模式零审批、全工具直接执行；开启后高危工具（命令/写文件/外发/桌面操作等）执行前先问你"}
+          </span>
+        </div>
+        <button
+          className="confirm-btn"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              const next = !perms.cautious_mode;
+              const d = await api.savePermissions({ cautious_mode: next }).catch(() => null);
+              if (d && d.ok) {
+                // 后端会在开启/关闭时同步写入/清空内置高危审批清单，重新拉取保持一致
+                const fresh = await api.getPermissions().catch(() => null);
+                if (fresh) setPerms(fresh);
+                setSavedTip(next ? "已开启谨慎模式：高危工具需逐项审批" : "已关闭谨慎模式：恢复零审批");
+                setTimeout(() => setSavedTip(""), 2200);
+              }
+            } catch (e) { silentWarn(e, "PermissionsPage"); }
+            setBusy(false);
+          }}
+        >
+          {perms.cautious_mode ? "关闭谨慎模式（恢复零审批）" : "开启谨慎模式（高危工具需审批）"}
+        </button>
+      </div>
       {/* 黑名单一键总开关：默认开（黑名单空 = 0 限制）；关 = 一键全放行（连黑名单也不拦） */}
       <div className="perm-group" style={{ borderColor: "var(--border-strong)" }}>
         <div className="perm-group-head">

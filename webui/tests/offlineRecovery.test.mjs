@@ -10,7 +10,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const jsx = fs.readFileSync(path.join(__dirname, "../src/components/ChatPage.jsx"), "utf8");
+const jsx = [fs.readFileSync(path.join(__dirname, "../src/components/ChatPage.jsx"), "utf8"),
+  fs.readFileSync(path.join(__dirname, "../src/components/chatHooks.js"), "utf8"),
+  fs.readFileSync(path.join(__dirname, "../src/components/chatPageHelpers.js"), "utf8")].join("\n");
 
 describe("后端离线自恢复", () => {
   it("用不缓存的 probeBackendHealth 做可重复探测", () => {

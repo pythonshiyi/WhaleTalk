@@ -13,9 +13,14 @@ import os
 
 
 def _chat_src():
+    import glob
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(root, "deepseek_client.py"), encoding="utf-8") as f:
-        return f.read()
+    paths = [os.path.join(root, "deepseek_client.py")] + sorted(glob.glob(os.path.join(root, "chat", "*.py")))
+    with_ = []
+    for p in paths:
+        with open(p, encoding="utf-8") as f:
+            with_.append(f.read())
+    return "\n".join(with_)
 
 
 def test_build_tool_index_content_has_no_unary_plus():

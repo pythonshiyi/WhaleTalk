@@ -118,6 +118,19 @@ def count_tool_modules():
     return len(sorted((REPO_ROOT / "agent_tools").glob("tool_*.py")))
 
 
+def count_tool_groups():
+    """工具能力分组数（TOOL_GROUPS，经 @tool() 声明后由 toolkit 重建）。"""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    import toolkit
+    files = [p for p in sorted((REPO_ROOT / "agent_tools").glob("*.py")) if p.name != "__init__.py"]
+    layers = toolkit.rebuild_layers(
+        DEEPSEEK.read_text(encoding="utf-8"),
+        *[p.read_text(encoding="utf-8") for p in files],
+    )
+    return len(layers["TOOL_GROUPS"])
+
+
 def count_webui_suites():
     """前端 node 套件数（webui/tests/*.test.mjs）。"""
     return len(sorted((REPO_ROOT / "webui" / "tests").glob("*.test.mjs")))
@@ -219,6 +232,27 @@ CLAIMS = [
     (MODULES,  r"前端\s*(\d+)\s*个 node 套件",          "webui_suites", "前端 node 套件数(MODULES)"),
     # ④ MODULES 标题的版本号（「模块地图（v3.16.17 Web 版）」曾落后三个小版本）
     (MODULES,  r"模块地图（v(\d+\.\d+\.\d+) Web 版）",  "version",      "版本号(MODULES 标题)"),
+    # ── 2026-12-20 补盲：工具组数 / README 规模与概览行 / CONTRIBUTING 规模数字 ──
+    # 此前只核对「164 项 Agent 工具」「全部 164 项工具」等固定写法，README 里并存的
+    # 「共 163 项工具 / 163 工具（10 组）/ 分为 10 个能力组」与 CONTRIBUTING 的
+    # 「102 个路由 / 165 个工具 / 852 用例 / 21 个 node 套件」全部逃过门禁（P1-2）。
+    (README,   r"共\s*(\d+)\s*项工具",                  "tools",        "工具总数(README 做得了行)"),
+    (README,   r"单一源 · (\d+) 工具",                  "tools",        "工具总数(README 架构图)"),
+    (README,   r"\*\*规模\*\*：(\d+)\s*工具",           "tools",        "工具总数(README 规模行)"),
+    (README,   r"分为\s*(\d+)\s*个能力组",              "tool_groups",  "工具分组数(README 能力总览)"),
+    (README,   r"工具（(\d+)\s*组）",                   "tool_groups",  "工具分组数(README 规模行)"),
+    (MODULES,  r"Agent 工具\*\*（(\d+)\s*组）",         "tool_groups",  "工具分组数(MODULES 规模口径)"),
+    (AI_GUIDE, r"\*\*(\d+)\s*个 Agent 工具\*\*",        "tools",        "Agent 工具数量(AI 指南加粗式)"),
+    (AI_GUIDE, r"Agent 工具\*\*（(\d+)\s*组）",         "tool_groups",  "工具分组数(AI 指南)"),
+    (AI_GUIDE, r"`DeepSeekClient` \+ (\d+) 工具",       "tools",        "能力引擎工具数(AI 指南)"),
+    (AI_GUIDE, r"完全智能模式不再全量注入 (\d+) 个工具", "tools",       "smart_tools 工具数(AI 指南)"),
+    (AI_GUIDE, r"（(\d+)\s*工具\s*/",                   "tools",        "规模数字(工具数·AI 指南)"),
+    (AI_GUIDE, r"工具 / (\d+)\s*组 / 109 路由",         "tool_groups",  "规模数字(分组数·AI 指南)"),
+    (CONTRIB,  r"REST \+ SSE 流式，(\d+) 个 `/v1` 路由", "endpoints",    "/v1 路由数(CONTRIBUTING)"),
+    (CONTRIB,  r"：(\d+)\s*个工具的实现",               "tools",        "工具数量(CONTRIBUTING)"),
+    (CONTRIB,  r"`pytest tests/`（(\d+) 文件",           "pytest_files", "测试文件数(CONTRIBUTING)"),
+    (CONTRIB,  r"文件 / (\d+) 用例",                    "pytest_cases", "测试用例数(CONTRIBUTING)"),
+    (CONTRIB,  r"`npm test`（(\d+) 个 node 套件",        "webui_suites", "前端 node 套件数(CONTRIBUTING)"),
 ]
 
 # ── 文本断言：文档不应再包含的过期表述 ──
@@ -242,6 +276,18 @@ STALE_TEXT = [
     (TECH, "zip 炸弹防护",            "无对应代码（已随白名单时代移除）"),
     # ── 2026-10 补盲：本轮实测修掉的具体漂移，加护栏防回潮 ──
     (MODULES, "主文件 13,115 → 5,574 行", "deepseek_client.py 已增长，行数须以源码实测为准"),
+    # ── 2026-12-20 补盲：P1-2 实测修掉的文档口径漂移，加护栏防回潮 ──
+    (README, "共 163 项工具",           "工具总数为 164（check_docs 会核对规模数字）"),
+    (README, "（@tool 单一源 · 163 工具）", "工具总数为 164"),
+    (README, "**规模**：163 工具",       "规模行应为 164 工具（11 组）"),
+    (README, "（10 组）",               "工具分组为 11 组"),
+    (AI_GUIDE, "163 个 Agent 工具",      "工具总数为 164"),
+    (AI_GUIDE, "`DeepSeekClient` + 163 工具", "工具总数为 164"),
+    (AI_GUIDE, "不再全量注入 163 个工具",  "工具总数为 164"),
+    (CONTRIB, "102 个 `/v1` 路由",        "路由数为 109"),
+    (CONTRIB, "165 个工具",              "工具总数为 164"),
+    (CONTRIB, "852 用例",                "测试用例数由 check_docs 核对"),
+    (CONTRIB, "21 个 node 套件",          "前端套件为 44 个"),
 ]
 
 
@@ -369,6 +415,21 @@ def check_broken_links():
     return problems
 
 
+def check_no_manual_module_lines():
+    """模块行数不再写死在文档里（P1-2）：`（989 行）`/`（6,540 行）` 会随迭代必然漂移。
+
+    MODULES / AI 指南的模块表已删除行数（以 check_docs 实测为准）；本检查防回潮。
+    """
+    pat = re.compile(r"（(?:约|~)?[\d,]+ 行）")
+    problems = 0
+    for path in (MODULES, AI_GUIDE):
+        for m in pat.finditer(path.read_text(encoding="utf-8")):
+            problems += 1
+            print(f"[过期行数] {path.name} 又写死了模块行数「{m.group(0)}」——"
+                  f"请删除（行数以 check_docs 实测为准，不写进文档）")
+    return problems
+
+
 def check_prompt_consistency():
     """提示词一致性门禁：上下文规模、内置指令库条数、能力总数硬编码、引用的工具名。
 
@@ -460,10 +521,12 @@ def main(argv=None):
         "version": read_version(),
         "pytest_files": count_test_files(),
         "pytest_cases": count_test_cases(),
+        "tool_groups": count_tool_groups(),
         "tool_modules": count_tool_modules(),
         "webui_suites": count_webui_suites(),
     }
     print(f"实测: 工具 {expected['tools']} · /v1 路由 {expected['endpoints']} · "
+          f"工具分组 {expected['tool_groups']} · "
           f"工具域模块 {expected['tool_modules']} · "
           f"版本 {expected['version']} · 测试 {expected['pytest_files']} 文件 / "
           f"{expected['pytest_cases'] if expected['pytest_cases'] is not None else '?'} 用例 · "
@@ -537,6 +600,9 @@ def main(argv=None):
 
     # ── 前端孤儿组件（写了但没接上 = 功能不存在，且构建/测试不会报错）──
     problems += check_frontend_orphan_components()
+
+    # ── 模块行数不得写死在文档（会漂移）──
+    problems += check_no_manual_module_lines()
 
     # ── SECURITY 支持版本表与单一版本源对齐 ──
     # 表行形如 "| 3.9.x（main 分支） | ✅ 积极维护 |"：主版本号从源码 VERSION 推导。

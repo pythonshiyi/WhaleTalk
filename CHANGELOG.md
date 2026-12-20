@@ -2,6 +2,31 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## v3.31.0（2026-12-20）—— 🧹 收尾 P1/P2 优化：核心拆分 · 安全加严 · 依赖分层 · 会话 FTS · 文档/门禁口径统一
+
+### 🧱 P1-1 核心解耦（第一批完整落地）
+- **`DeepSeekClient.chat` 从 1,007 行降到 299 行（≤300 目标）**：请求装配 → `chat/request.py`（`RequestState` / `build_request_state` / `inject_trailing`）；流式重试 → `chat/stream.py`（`run_stream_round`）；循环辅助 → `chat/loop.py`（`build_round_messages` / `precheck_response` / `record_assistant_turn` / `maybe_retry_json` / `run_plan_gate` / `LoopGuard`）；工具执行 → `chat/tools.py`（`handle_activate_tools` / `execute_tool_call` / `run_tool_batch` / `append_tool_results`）。行为逐行保持，`tests/chat_scenarios` 等 96 项聊天相关测试全绿；源码断言测试改为合并读取 `deepseek_client.py + chat/*.py`。
+- **`api_server.py` 继续按域迁出 6 个模块（约 1,520 行，11,293 → 9,771 行）**：`api/status.py`（能力/成本/状态/`build_situation`）、`api/prompts.py`（指令库）、`api/uploads.py`（上传与图片压缩）、`api/context.py`（滚动摘要/`_compress_messages`/`_global_search`）、`api/evolutions.py`（进化提案）、`api/tts.py`（TTS 全链路）。迁出函数经 `import api_server as _s` 在调用期读取模块级全局（测试 monkeypatch `api_server.X` 继续生效），api_server 端显式 re-export（含私有名）保持 `api_server.X` 访问路径。剩余 `_Handler`（~175 方法）与 `_run_chat_job_thread` 仍待后续分批迁移。
+- **前端 `ChatPage.jsx` 2,756 → 2,198 行**：抽出 `chatPageHelpers.js`（纯辅助 + 流式派生计算，179 行）与 `chatHooks.js`（`useBackendChat` / `useDataSources` / `toSessionItem`，734 行）；44 个前端套件 + typecheck + build 全绿（6 个源码断言测试改为合并读取拆出模块）。
+
+### 🔐 P1-3 安全加严（均为可选/纵深，不改变默认自由模型）
+- **可选「谨慎模式」`cautious_mode`（默认关）**：权限页一键开启后，任务模式（`full_auto=True`）也按 `approval_actions` 逐项弹审批；开启时自动写入内置高危清单 `permissions.CAUTIOUS_APPROVAL_ACTIONS`（23 项：`run_python`/`run_command`/`pip_install`/写删文件/`database_execute`/`send_email`/`publish_draft`/`self_evolve`/`create_capability`/进程控制/桌面 RPA），关闭时清空清单恢复零审批。`_make_approval_cb` 仅在 `cautious_mode` 下不短路 `full_auto`；`_permissions_get/set` 增字段；`permissions._load` 防「开启但清单为空」；新增 2 个回归用例（预设落盘重载 + 任务模式审批回调）。
+- **统一安全响应头**：JSON/SSE/静态资源/HUD 全部带 `Content-Security-Policy`（默认仅同源脚本与连接；按需放行内联样式/首帧主题脚本、`data:`/`blob:` 产物、`https:` 外链图；`object-src 'none'`）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`。已在隔离实例用 Playwright 实测首启页渲染无控制台/CSP 报错。
+- `SECURITY.md` 明确「shell 黑名单是防误操作护栏，不是安全边界」，补充谨慎模式、响应头与加固路径。
+
+### 📦 P1-4 依赖分层与口径统一
+- 新增 `requirements-core.txt`：硬核心仅 `openai`/`httpx`（主模块顶层 import，缺则无法启动）；`requirements.txt` 明确为「完整默认 33 项 = 硬核心 2 + 能力依赖 31」；`deps.py` 新增 `CORE_IMPORT_NAMES` / `CORE_DEPS` / `CAPABILITY_DEPS`；`tools/check_deps.py` 校验 `requirements-core.txt ⊂ requirements.txt`（同名同版本约束）；README/CONTRIBUTING/TECH_NOTES/AI 指南统一口径。
+
+### 🗄 P2-1 会话 SQLite 镜像 + FTS
+- `storage.py`：新增 `sessions` 表与 `messages_fts`（FTS5 trigram，中文子串可检索；旧 SQLite 自动降级 LIKE 回退）及 `upsert_session` / `get_session` / `delete_session` / `search_sessions` / `migrate_sessions_dir` / `record_session_if_configured` / `sessions_count`。
+- `_save_session_locked` 成功落 JSON 后双写 SQLite（失败不影响主链路）；`_delete_session` 同步删镜像；`start_server` 启动时幂等迁移历史 `sessions/*.json`；`_global_search`（`api/context.py`）在无标签/时间过滤的纯消息检索且镜像存在时优先走 FTS，否则回退 JSON 扫描。新增 `tests/test_storage_sessions.py`（5 用例）。
+
+### 🧹 P2-2 / P2-3 / P2-4 稳定性与门禁
+- **日志降噪**：`_QuietThreadingHTTPServer.handle_error` 把客户端断开类异常（`ConnectionError`/`TimeoutError`）降为 debug 一行，不再刷完整 traceback；`_load_session_index` 把首次启动缺失 `sessions_index.json`（`FileNotFoundError`）视为正常空索引，不再记「损坏/不可读」降级告警。
+- **静默异常基线**：按迁出后的文件/行号重算并收紧（`tools/silent_except_baseline.txt`）。
+- **CI**（`.github/workflows/ci.yml`）：`check` job 从 4 条关键规则改为全量 `ruff check .`；`test-backend` 以 `pytest -q --cov=. --cov-report=term` 输出覆盖率报告（暂不设硬阈值；`requirements-dev.txt` 增 `pytest-cov`）并运行 `tools/agent_eval.py --dry-run`。
+- **文档与门禁口径**：`tools/check_docs.py` 新增工具分组数实测（11 组）以及 README 概览/规模行、MODULES/AI 指南分组、CONTRIBUTING 全部规模数字的核对规则，并禁止模块表再写死行数（`（N 行）` 形态 error）；修复 README 163/164、10/11 组矛盾，CONTRIBUTING 102 路由/165 工具/852 用例/21 套件等全部过时数字；MODULES「待做」按实际进展更新；ROADMAP 顶部新增当前状态（明确 0–12 节数字为立项快照）；`docs/eval/BASELINE.md` 更新口径（当前 30 个任务、旧表为 v3.28 历史记录，待真实 Key 重跑新基线）；TECH_NOTES 版本/CI/依赖描述同步。
+
 ## v3.30.1（2026-12-20）—— 🎭 内置角色卡「专业作词人」
 
 - **新增内置角色卡 `p_lyricist`「专业作词人」**（`personas.DEFAULT_PERSONAS`）：对话模式的 🎭 角色选择器（无角色 / 小鲸 / 阿岚 / 星野 之后）直接可选；承接同名角色预设，含头像、性格、说话方式、背景、关系、开场白、对话示例与「原创/不冒充真人/敏感内容」边界；`build_prompt` 自动套用角色规则与「退出角色」指令。

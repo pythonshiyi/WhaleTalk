@@ -72,6 +72,15 @@ AUTO_INSTALL_DEPS = [
     ("playwright", "playwright", "浏览器渲染 / HTML 转图"),  # html_render/web_screenshot 依赖；chromium 内核另按需装
 ]
 
+# ── 依赖分层（P1-4）────────────────────────────────────────────────────
+# 真正硬核心 = 「启动 + 对话 + 配置 + 安全底线」必需：只有这两个包在主模块顶层被 import，
+# 缺任一则应用无法启动；对应 requirements-core.txt（tools/check_deps.py 校验子集关系）。
+# AUTO_INSTALL_DEPS 其余 31 项为按能力域分层的能力依赖：bootstrap 默认一并安装，
+# 缺失时对应工具显式报错/引导安装，不影响基础对话；HEAVY_DEPS 则为重型可选（设置页按需装）。
+CORE_IMPORT_NAMES = ("openai", "httpx")
+CORE_DEPS = [d for d in AUTO_INSTALL_DEPS if d[0] in CORE_IMPORT_NAMES]
+CAPABILITY_DEPS = [d for d in AUTO_INSTALL_DEPS if d[0] not in CORE_IMPORT_NAMES]
+
 # ── 重型 / 需系统组件：可选安装（首启弹窗勾选，用户取舍）──────────────────
 # 字段：import(导入名) label(能力名) desc(能力说明) pip(pip包名, 可空)
 #       post_cmd(装后额外命令, 可空) note(补充提示)
