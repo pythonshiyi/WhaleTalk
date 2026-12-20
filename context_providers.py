@@ -319,29 +319,34 @@ register(Provider(
 
 
 def _provide_capabilities(ctx):
-    """已装载的运行时能力包（v3.18 起取代旧插件提示）。
+    """能力包引导 + 已装载的运行时能力包（v3.18 起取代旧插件提示）。
 
-    为什么必须改：v3.18 拆掉了 plugins.py / plugin_app.py，而本 Provider 仍写着
-    `ctx.dep("plugins_hint")()`——生产 deps 里早已没有这个键，dep() 返回 None 后
-    被当函数调用 → **每轮抛 TypeError → 每轮 degrade 记账**。一个早已失效的
-    Provider 在后台持续制造噪声，却因为"看起来还在"而无人发现。
+    为什么必须每轮都给一句引导：模型在 smart_tools 里看不到未装载工具的 schema，
+    系统提示也没有写「新增可复用工具能力优先做能力包」；只列已装包时，一个包都没装
+    就等于机制对模型完全不存在。这里给出固定选路提示，再按需附上已装载包清单。
+
+    注意：v3.18 拆掉了 plugins.py / plugin_app.py 后，本 Provider 曾仍写着
+    `ctx.dep("plugins_hint")()` → 每轮 TypeError → degrade 噪声；现只读 capability。
     """
-    try:
-        import capability
-        packs = capability.list_plugins()
-    except Exception:  # noqa: BLE001 能力主干不可用时这段上下文本来就可省
-        return None
-    if not packs:
-        return None
-    lines = ["[已装载能力] 以下为运行时装载的能力包（不是内置工具）："]
-    for info in packs[:8]:
-        pid = str(info.get("plugin_id") or "").strip()
-        tools = [str(x) for x in (info.get("tools") or [])]
-        if not pid:
-            continue
-        tail = f"（{'、'.join(tools[:3])}{'…' if len(tools) > 3 else ''}）" if tools else ""
-        lines.append(f"- {pid}{tail}")
-    return "\n".join(lines) if len(lines) > 1 else None
+    import capability
+    packs = capability.list_plugins()
+    lines = [
+        "[能力包] 给鲸语新增可复用工具/接口/命令能力（用户说实现/新增/扩展一个功能）"
+        "→ 优先用 create_capability 做成能力包并立即生效，不改主程序源码；"
+        "独立程序、改界面或核心逻辑才写代码。"
+    ]
+    if packs:
+        lines.append("已装载能力包（运行时装载，不是内置工具）：")
+        for info in packs[:8]:
+            pid = str(info.get("plugin_id") or "").strip()
+            tools = [str(x) for x in (info.get("tools") or [])]
+            if not pid:
+                continue
+            tail = f"（{'、'.join(tools[:3])}{'…' if len(tools) > 3 else ''}）" if tools else ""
+            lines.append(f"- {pid}{tail}")
+    else:
+        lines.append("当前未装载额外能力包。")
+    return "\n".join(lines)
 
 
 register(Provider(

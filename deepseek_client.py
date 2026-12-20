@@ -4388,7 +4388,8 @@ _HINT_ORDER = [
     ('word', 'docx', '读word', '读取文档'), ('ppt', 'pptx', '演示文稿', '读ppt'), ('电子书', 'epub', 'mobi', 'kindle'),
     ('outlook', 'msg邮件', 'msg文件', '旧版doc', 'rtf'), ('数据库写', '插入数据', '改数据库', '删除记录', 'update语句'), ('键值', 'kv存储', '缓存读写', '轻量状态'),
     ('密钥', 'api key', '令牌', '保险箱', '托管密码'), ('写csv', '导出csv', '存成csv'), ('文生图', 'ai绘图', '生成一张图', '画一张'),
-    ('打包', '压缩成', '归档文件', '压缩包'), ('解压', '解包', '解压缩', '解压到'), ('创建插件', '加个插件', '写个技能', '做一个插件'),
+    ('打包', '压缩成', '归档文件', '压缩包'), ('解压', '解包', '解压缩', '解压到'),
+    ('扩展能力', '实现功能', '新增功能', '扩展功能', '开发功能', '加个功能', '增加功能', '加个能力', '做个工具', '新增工具', '自定义工具', '创建能力', '能力包', '创建插件', '加个插件', '写个技能', '做一个插件'),
     ('执行命令', '终端', '命令行', '运行命令', 'cmd'), ('安装库', 'pip安装', '装个包', '缺库', '装依赖'), ('环境信息', 'python版本', '已装库', '环境检查', '看环境'),
     ('后台进程', '启动服务', '启动服务器', '停止进程', '看进程', '进程列表'), ('核验输出', '对照检查', '检查结果', '自评', '核对答案'), ('核验文件', '检查产物', '产物存在', '验证文件'),
     ('自身代码', '读源码', '项目文件', '鲸语代码', '看代码库'), ('进化提案', '改进提案', '提个方案', '改进建议'), ('子代理', '并行处理', '子智能体', '分头做'),
@@ -5140,8 +5141,11 @@ def build_tool_index(tools=None, compact=True, max_chars=None):
         )
         text = header
         limit = int(max_chars or _TOOL_MAP_MAX_CHARS)
+        ext_line = "扩展：create_capability（新增功能/工具/接口 → 做成能力包）"
+        # 仅当工具集里确实存在 create_capability 时才展示扩展行（兼容自定义工具子集）
+        head_lines = [header] + ([ext_line] if "create_capability" in by_name else [])
         for head_n in (_COMPACT_HEAD_PER_GROUP, 2, 1, 0):
-            lines = [header]
+            lines = list(head_lines)
             for cat, members in TOOL_GROUPS:
                 present = [n for n in members if n in by_name]
                 if not present:
@@ -5190,7 +5194,9 @@ def build_smart_hint(loaded=None, tools=None):
         "其余能力同样归你所有，只是定义未加载；需要时调用 activate_tools([\"工具名或组名\"]) 激活后立即可用。\n"
         "组名：%s。\n"
         "重要：不要因为工具列表里看不到就声称自己没有某项能力或做不到某件事"
-        "（例如修改/写入文件、执行命令、截图），先激活对应能力再执行。"
+        "（例如修改/写入文件、执行命令、截图），先激活对应能力再执行。\n"
+        "扩展：给鲸语新增可复用工具/接口/命令能力（实现功能/新增功能）优先用 "
+        "create_capability 做成能力包，不改主程序源码。"
         % (len(tools), len(names), shown, _GROUP_NAMES_TEXT)
     )
 

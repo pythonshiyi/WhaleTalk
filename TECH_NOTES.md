@@ -31,7 +31,7 @@ DeepSeek 已把全部模型升级为**单一原生多模态模型**，本产品�
 
 ## 1. 项目概览
 
-Windows 本地 AI 桌面智能体，深度适配 DeepSeek V4 API。核心能力：thinking 思考模式、164 项 Agent 工具（smart_tools 按需调取）、多模态视觉、百万 token 长上下文自动压缩、自我进化（提案分支 + git 分支实施）、能力包体系、插件体系（.wtplugin v2）、公众号自动写作。
+Windows 本地 AI 桌面智能体，深度适配 DeepSeek V4 API。核心能力：thinking 思考模式、164 项 Agent 工具（smart_tools 按需调取）、多模态视觉、百万 token 长上下文自动压缩、自我进化（提案分支 + git 分支实施）、能力包体系（取代已移除的 .wtplugin v2 插件体系）、公众号自动写作。
 
 - 运行时：Python 3.11+（开发 3.12/3.15）。**硬核心依赖仅 `openai` / `httpx`**（`requirements-core.txt`，顶层 import，缺则无法启动）；其余 31 项能力依赖按能力域分层列在 `requirements.txt`（`deps.AUTO_INSTALL_DEPS`，bootstrap 默认安装；缺失时对应工具显式报错/引导安装）；重型可选见 `deps.HEAVY_DEPS` 与设置页「可选能力」
 - API 层：标准库 `http.server.ThreadingHTTPServer`（**无 Flask/无框架**）
@@ -52,14 +52,15 @@ WhaleTalk/
 ├── shared.py               # cron 引擎、峰谷定价、OCR 脚本
 ├── config_defaults.py / config_utils.py / profiles.py  # 配置体系
 ├── roles.py / templates.py / themes.py / deps.py        # 角色/模板/主题/依赖
-├── plugins.py / user_tools.py                           # 插件体系 / 自定义工具
+├── capability.py           # 能力包主干（manifest 校验/装载/热替换/权限/熔断/适配旧 .wtplugin 迁移函数）
+├── mcp_client.py           # 外部 MCP server 工具 → 运行时能力包
 ├── net_utils.py / search_utils.py / db_utils.py / pdf_utils.py / mdparse.py  # 工具底座
 ├── fetch_blocked.py        # 被墙站点抓取（独立模块，按需启用，可剔除）
 ├── proc_utils.py / app_utils.py / backup.py            # 进程/应用工具/备份
 ├── wechat_writer/          # 公众号自动写作（采集→选题→写作→质检→草稿）
 ├── webui/                  # React 前端（dist/ 由 api_server 同源服务）
 ├── tools/                  # audit_tools.py（六层一致性审计）+ validate_tools.py（回归门禁）
-├── sample_plugins/         # 10 个示例 .wtplugin 插件
+├── capabilities/           # 内置能力包（*.json + 可带同目录 Python 执行体）
 └── WhaleTalk.spec / bootstrap.py / backup.bat
 ```
 
@@ -220,13 +221,15 @@ chunked 编码，帧格式 `data: {json}\n\n`。事件类型：
 - 会话后端兜底落盘：`_handle_chat_stream` 结束后 `_sanitize_messages` 清洗再保存（防坏状态落盘）
 - **会话用量/速率**：assistant 消息可选携带 `usage`（输入/输出/缓存）+ `metrics`（TTFT/gen/total/tps）；`_save_session` 按白名单保留二者，并对全部消息汇总 `usage_total` + `metrics_total`（append 场景整体重算，天然累计）；`_load_session_messages` 原样回传，前端每条回复底部小条 + 「上下文→用量」本会话段展示。旧会话缺字段时自动跳过（向后兼容）
 
-## 14. 插件体系（.wtplugin v2）
+## 14. 能力包体系（whaletalk.tool/1）
 
-- 五种形态：HTTP 工具 / 技能提示词 / 流程 / 场景 / **本地 Python 应用**（自带代码，`/触发词` 调用）
-- 安装 = 写插件文件 + 合并进数据文件（条目带 `_source: plugin:<slug>` 标记）；卸载 = 精确移除本插件条目 + 删除代码目录（零残留）；停用 = 移除条目保留文件
-- `requires` 依赖自检；权限声明 `permissions`（tools/files/net）
-- 插件工坊：`/v1/plugin_studio/generate`（AI 生成）+ `/v1/plugin_studio/install`
-- 在线市场：GitHub 索引 + SHA-256 校验安装；本地评分 ratings.json
+> v3.18.0 起旧 `.wtplugin` v2 插件体系（`plugins.py` / `plugin_app.py` / `user_tools.py` / `sample_plugins/` 与插件市场/工坊端点）已物理删除；当前唯一扩展机制是能力包，标准见 [docs/能力协议.md](docs/能力协议.md)。
+
+- 位置：内置 `capabilities/*.json`（随包分发、不可卸载）+ 用户 `data/capabilities/*.json`（可卸载、可热替换）
+- 五种执行体：`builtin_ref`（复用内置工具，最常用）/ `http` / `cli` / `python`（需显式授权，无沙箱）/ `mcp`
+- 与内置工具同表：注册进 `toolkit` 注册表（`source=capability`），享受分组、预激活、钩子（快照/出网账本）、权限强制、超时/熔断/健康度
+- 管理：`GET/POST /v1/capabilities`（load/reload/unload/install/reset_health）；AI 自建入口为后端工具 `create_capability`（任务纪律第 8 条 + 紧凑能力地图 + 上下文 Provider 均显式引导）
+- 旧 `.wtplugin` 仅保留 `capability.adapt_legacy()` 一次性格式转换函数，不再有安装入口或运行期旁路
 
 ## 15. 公众号写作（wechat_writer/）
 
@@ -268,7 +271,7 @@ text → longTextUtil.unwrapLongText（解除 @long-text 包装）
 - **本地门禁**：`tools/audit_tools.py`（六层一致性，error 级 `--strict` 返回非 0；warn 级仅提示）· `tools/validate_tools.py`（smart_tools 全链路：能力地图 / compact **无损**校验（描述不得被删减）/ schema 可序列化 / 描述保真与参数覆盖 / 数组参数带 items）· `tools/island_check.py`（十层孤岛对账）· `tools/check_docs.py`（README/TECH_NOTES/MODULES 数字与源码一致，`--fix` 自动修正）
 - **依赖**：`deps.py` 三层（硬核心 2 项 = `requirements-core.txt` 的 `openai`/`httpx`；能力依赖 31 项 = `AUTO_INSTALL_DEPS` 默认安装，缺失降级；重型可选 = `HEAVY_DEPS`）；清华源镜像（`WHALETALK_PIP_MIRROR` 可覆盖）；安装前 `guard_pip_proxy` 代理预检——系统代理不可达则设 `NO_PROXY=*` 自动绕过
 - **引导**：`bootstrap.py` 跨平台自举（校验版本 / 建 `.venv` / 逐包安装 / 启动），替代批处理（避免 UTF-8 `chcp 65001` 被 cmd 切行 + 一把梭整批失败）
-- **打包**：`python bootstrap.py build` → PyInstaller（WhaleTalk.spec：webui/dist + sample_plugins 内置；playwright/faster-whisper/PyMuPDF 等大型依赖排除）
+- **打包**：`python bootstrap.py build` → PyInstaller（WhaleTalk.spec：webui/dist + capabilities 内置；playwright/faster-whisper/PyMuPDF 等大型依赖排除）
 - **备份**：`backup.py` 源码快照（compresslevel=1；排除 .venv/dist/backups/.git 等）
 - **更新**：GitHub Releases 检测（只做版本比对，不自动下载安装）；配置 `update_public_key` 后对发布清单强制 Ed25519 验签（`update_verify.py`，fail-closed），产物用 SHA-256 校验；源码备份见 `backup.py`
 - **Git 推送（给维护 AI 的操作指引 · 2026-09-10 实测更新）**：
@@ -296,7 +299,7 @@ text → longTextUtil.unwrapLongText（解除 @long-text 包装）
 7. **CORS 攻击链**：恶意网页若拿到 CORS 头即可读本地 token 调本地 API——白名单必须只回显本机可信 Origin
 8. **SSRF**：云元数据（169.254.169.254）永远不可豁免；搜索结果链接来自外部，是注入源（回环不放行）；DNS 重绑定需逐 IP 校验
 9. **Windows 路径/编码**：GBK 管道下中文/emoji 日志会 UnicodeEncodeError → `_harden_stdio` replace 兜底；bat 用 `chcp 65001`；.ps1 快捷方式脚本写 `utf-8-sig`
-10. **打包路径**：PyInstaller frozen 模式 `__file__` 指向 _MEIPASS 临时目录——配置/数据用 exe 所在目录（`_runtime_dir`），只读资源（webui/dist、sample_plugins）用原始模块目录（`_ORIG_DIR`）
+10. **打包路径**：PyInstaller frozen 模式 `__file__` 指向 _MEIPASS 临时目录——配置/数据用 exe 所在目录（`_runtime_dir`），只读资源（webui/dist、capabilities）用原始模块目录（`_ORIG_DIR`）
 11. **工具超时**：无内部超时的工具会卡死整轮 → `_TOOL_TOTAL_TIMEOUT` 300s 兜底，超时如实标记不等待
 12. **停止语义**：停止后副作用已发生的工具（发信/写文件/启进程）要拿真实结果写回历史，写"已中断"会让模型下轮重试同参数造成重复执行
 13. **过期记忆比没有记忆更危险**：失败模式库只追加不消解时，一条历史失败会**永久**注入上下文，而它所描述的条件可能早已不存在（目录补建/服务恢复/依赖装好）。AI 会据此做出错误判断，且这类错误极难自查——因为"记忆"本身被当作事实。**任何注入上下文的"事实"都必须有生命周期与消解通道**（G18）。同理，成功模式/任务链若不结晶也是死数据（G14）

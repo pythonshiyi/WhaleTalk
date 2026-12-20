@@ -19,7 +19,7 @@
 
 - **版本单一源**：`config_defaults.py` 的 `VERSION`（当前 `3.33.0`）。
 - **能力规模（`tools/check_docs.py` 实测口径）**：**164 个 Agent 工具**（11 组）、
-  **109 个 `/v1` 路由**、**136 个 pytest 文件 / 1342 用例 + 45 个前端 node 套件**、
+  **109 个 `/v1` 路由**、**137 个 pytest 文件 / 1353 用例 + 45 个前端 node 套件**、
   源码约 **8 万余行**（根目录 + `agent_tools/` + `webui/src`）。
   > 数字口径是**实测值**：`python tools/check_docs.py` 会打印当前实测并核对文档；
   > 本文档不再手工维护模块行数，**以该命令输出为准**。
@@ -47,7 +47,7 @@ python web_app.py --no-tray / --no-browser / --no-webui-build / --port X
 python mcp_server.py                     # 作 MCP stdio server（供 Claude/Cline 等外部 host 调工具）
 
 # ── 测试 ──
-python -m pytest -q                      # 后端全量（136 个文件 / 1342 用例，约 73s；CI 同款，见下方「分级验证」）
+python -m pytest -q                      # 后端全量（137 个文件 / 1353 用例，约 73s；CI 同款，见下方「分级验证」）
 python -m pytest tests/test_registry.py -q    # 只跑相关文件：日常改动的正确姿势（1–3s）
 cd webui && npm test                     # 前端 44 个 node 套件（runner 自动发现 tests/*.test.mjs）
 cd webui && npm run test:fast            # 同上，跳过重型渲染套件（日常改前端用）
@@ -204,8 +204,8 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 |---|---|
 | `wechat_writer/` | 公众号自动写作：采集 → 选题 → 三阶段写作 → 质检 → 草稿；任何关键步骤失败不写草稿不记历史；`dry_run` 默认安全 |
 | `tools/` | 开发门禁：`audit_tools.py`（六层一致性）、`validate_tools.py`（smart_tools 全链路）、`island_check.py`（十层孤岛）、`check_docs.py`（文档数字校验）、路由生成/校验脚本（`_gen_routes.py` / `_verify_routes.py` / `_verify_route_bodies.py`，P2-8 路由表化的一次性迁移工具，已完成使命）、`_restore_proposals.py`（从会话救回被误删提案）、`check_silent_except.py`（静默吞异常基线差分门禁 + `silent_except_baseline.txt`） |
-| `sample_plugins/` | 10 个示例 .wtplugin |
-| `tests/` | 后端回归 136 个 pytest 文件 / 1342 用例 |
+| `capabilities/` | 内置能力包（`*.json` manifest，可带同目录 Python 执行体；随包分发、不可卸载） |
+| `tests/` | 后端回归 137 个 pytest 文件 / 1353 用例 |
 | `webui/tests/` | 前端 node 测试 22 个 `*.test.mjs` + `ssrRender.mjs`/`ssrEntry.mjs`（vite 8 SSR 渲染回归基建，非测试文件） |
 | `webui/runTests.mjs` | 前端套件跑测器：**自动发现** `tests/*.test.mjs`（`npm test`）。新增套件无需改任何配置 |
 | `trust/` / `evolutions/` | 信任内核数据 / 进化提案（均 `.gitignore`，不入库；**全新检出不存在的目录属预期**） |
@@ -430,7 +430,7 @@ def my_tool(...): ...
 | `stats.json` | 用量统计（按天×模型 + 峰谷定价） |
 | `failures.json` / `failures_archive.json` / `patterns.json` | 失败模式（生命周期）/ 归档 / 成功模式 |
 | `schedules.json` / `workflows.json` / `checkpoint.json` | 定时任务 / 流程 / 任务检查点 |
-| `profiles.json` / `gateway_keys.json` / `user_tools.json` / `prompts.json` | Profile 配置方案 / 按网关地址记忆的凭据（切换网关免重填 Key）/ 自定义工具 / 指令库 |
+| `profiles.json` / `gateway_keys.json` / `prompts.json` / `capabilities/` | Profile 配置方案 / 按网关地址记忆的凭据（切换网关免重填 Key）/ 指令库 / 用户自建能力包（`*.json`） |
 | `undo/` | 写操作快照（snapshot.py，200 条轮转） |
 | `archives/` | 上下文压缩归档 |
 | `egress.jsonl` / `degradations.json` | 出网账本 / 退化日志（append-only） |
@@ -504,7 +504,7 @@ def my_tool(...): ...
 - **更新纪律**：CHANGELOG 标题与 `config_defaults.VERSION` 一致；发布**清单**支持 Ed25519 签名 + 产物 SHA-256 校验（`update_verify.py`，配置 `update_public_key` 后 fail-closed）；
   更新前自动备份 `backups/WhaleTalk_v<版本>_<时间戳>.zip`。
 - **引导/打包**：`python bootstrap.py`（建 `.venv` + 逐包装依赖 + 启动）· `python bootstrap.py build`
-  → PyInstaller（`WhaleTalk.spec`：webui/dist + sample_plugins 内置，
+  → PyInstaller（`WhaleTalk.spec`：webui/dist + capabilities 内置，
   playwright/faster-whisper/PyMuPDF 等大型可选依赖排除）。
 - **依赖**：`deps.py` 分层（硬依赖同步安装 / 自动安装后台 / 重型可选）；清华源镜像；
   `guard_pip_proxy` 代理预检（系统代理不可达自动绕过，防 pip 死代理全量失败）。
@@ -529,7 +529,7 @@ def my_tool(...): ...
 9. **Windows 路径/编码**：GBK 管道下中文/emoji 日志会 UnicodeEncodeError → `_harden_stdio` replace
    兜底；bat 用 `chcp 65001`；`.ps1` 快捷方式脚本写 `utf-8-sig`。
 10. **打包路径**：PyInstaller frozen 模式 `__file__` 指向 _MEIPASS——配置/数据用 exe 所在目录
-    （`_runtime_dir`），只读资源（webui/dist、sample_plugins）用原始模块目录（`_ORIG_DIR`）。
+    （`_runtime_dir`），只读资源（webui/dist、capabilities）用原始模块目录（`_ORIG_DIR`）。
 11. **工具超时**：无内部超时的工具会卡死整轮 → `_TOOL_TOTAL_TIMEOUT` 300s 兜底，超时如实标记不等待。
 12. **停止语义**：停止后副作用已发生的工具（发信/写文件/启进程）要拿真实结果写回历史，
     写"已中断"会让模型下轮重试同参数造成重复执行。
@@ -681,7 +681,7 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 理由很直接——缺工具时那两层会以"跳过"形态返回，判定逻辑很容易把它们当成通过，
 那就成了「分支 + 四层假装」。宁可拒绝，也不在证明不了的环境里假装验证过。
 
-## 14. 测试资产速查（tests/，136 个 pytest 文件 / 1342 用例）
+## 14. 测试资产速查（tests/，137 个 pytest 文件 / 1353 用例）
 
 按领域分组（文件名即内容）：
 
@@ -758,5 +758,5 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 
 ---
 
-*本文档由 AI 读取源码后整理，符号名与代码一致；规模数字（164 工具 / 11 组 / 109 路由 / 1342 用例 / 版本 3.33.0）
+*本文档由 AI 读取源码后整理，符号名与代码一致；规模数字（164 工具 / 11 组 / 109 路由 / 1353 用例 / 版本 3.33.0）
 由 `tools/check_docs.py` 实测口径。行号会随迭代漂移，不承诺行号准确性。*

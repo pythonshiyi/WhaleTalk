@@ -193,7 +193,7 @@ export default function CapabilitiesPage({ embedded = false }) {
 
       <p style={{ ...muted, margin: "4px 0 0" }}>
         内置工具{builtinTools != null ? ` ${builtinTools} 项` : ""} + 运行时能力 {items.length} 项，统一在「工具库」中管理；
-        想加一项能力？直接对鲸语说「加一个能 XX 的工具」，它会用 create_capability 生成能力包并立即生效。
+        想加一项能力？直接对鲸语说「给鲸语加一个能实现 XX 的功能」或「做一个查 XX 的工具」，它会用 create_capability 生成能力包并立即生效。
         规范见 docs/能力协议.md。
       </p>
       {tip && <div className="set-saved-tip">{tip}</div>}

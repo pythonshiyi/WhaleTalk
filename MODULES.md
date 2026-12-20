@@ -2,7 +2,7 @@
 
 本文档描述鲸语 WhaleTalk 当前（Web 架构）的模块构成与职责边界，供维护、重构与新增功能时定位。与旧 Tkinter 版（main.py）相关的拆分记录已随 Web 重构归档，不再维护。
 
-> 规模口径（`tools/check_docs.py` 实测）：**164 个 Agent 工具**（11 组）· **109 /v1 端点** · 后端 136 个 pytest 文件 / 1342 用例 · 前端 45 个 node 套件；源码约 8.3 万行（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万）。
+> 规模口径（`tools/check_docs.py` 实测）：**164 个 Agent 工具**（11 组）· **109 /v1 端点** · 后端 137 个 pytest 文件 / 1353 用例 · 前端 45 个 node 套件；源码约 8.3 万行（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万）。
 
 ## 能力裁剪记录（大脑 / 长期记忆 / 生命 已整体移除）
 
@@ -45,7 +45,7 @@ deepseek_client.py（能力引擎：DeepSeekClient + 164 工具 + smart_tools）
     │              ＋ snapshot（写操作自动快照）/ insight（自我洞察）
     ├─ 工具底座：net_utils / search_utils / db_utils / pdf_utils / proc_utils / mdparse
     ├─ 配置体系：config_defaults / config_utils / profiles / themes / roles / templates / deps
-    ├─ 扩展体系：plugins / plugin_app / user_tools / fetch_blocked（按需）/ mcp_server（MCP 出口）/ mcp_client（MCP 入口）
+    ├─ 扩展体系：capability（能力包，取代旧插件体系）/ fetch_blocked（按需）/ mcp_server（MCP 出口）/ mcp_client（MCP 入口）
     └─ 子包：wechat_writer（公众号写作）/ webui（React 前端）/ agent_tools（工具域模块）/ tools（开发门禁）
 ```
 
@@ -141,7 +141,8 @@ deepseek_client.py（能力引擎：DeepSeekClient + 164 工具 + smart_tools）
 
 | 模块 | 职责 |
 |---|---|
-| `user_tools.py` | 用户自定义工具加载（mtime+size 缓存） |
+| `capability.py`（v3.17 新增） | **能力主干 / 唯一扩展机制**：manifest 装载与热替换见「能力引擎」小节；`create_capability` 工具让 AI 自建能力包，`docs/能力协议.md` 为接入标准 |
+| ~~`plugins.py` / `plugin_app.py` / `user_tools.py`~~ | v3.18 已物理删除（旧 `.wtplugin` 安装入口与旁路执行链一并移除）；仅 `capability.adapt_legacy()` 保留为迁移期一次性转换函数 |
 | `mcp_server.py` | MCP over stdio 出口：供外部 host（Claude/Cline 等）调用 WhaleTalk 工具，纯标准库最小合规子集 |
 | `mcp_client.py` | MCP over stdio **入口**（与上者相反方向）：让鲸语**消费**外部 MCP server 的工具（`list_servers`/`list_tools`/`call_tool`）。**已接线**：`load_into_runtime()` 在启动时把每个外部工具翻译成 `p_mcp_<server>_<tool>` 能力包（`exec.type=mcp`，后台线程装载、单 server 失败可降级）。配置 `config.json` 的 `mcp_servers`（默认 `[]` = 不连接任何外部 server），也可用环境变量 `WHALETALK_MCP_SERVERS`（JSON 字符串）覆盖；`python mcp_client.py list <cmd> [args...]` 可命令行自检 |
 
@@ -153,7 +154,7 @@ deepseek_client.py（能力引擎：DeepSeekClient + 164 工具 + smart_tools）
 | `webui/` | React 前端（React 19 + Vite 8，无 UI 框架）：ChatPage/工作台/指令库/能力/设置；`chatHooks.js`（useBackendChat / useDataSources / 会话映射）与 `chatPageHelpers.js`（纯辅助 + 流式派生计算）为 P1-1 从 ChatPage 抽出的模块；权限页含「谨慎模式」一键开关；`ActivityStage.jsx` 为 AI 工作阶段动画（连接/任务规划搭建/思考/工具/输出/重试，消费 SSE `stage` 事件）；`webui/dist` 由 api_server 同源服务。渲染链路（纯数据 AST）：`longTextUtil.js`（解除 `@long-text` 包装）→ `mdParser.js`（块级 AST，流式安全 `code-open`）→ `mdInline.js`（行内 tokens，独立 RegExp 防 lastIndex 破坏）→ `mdHighlight.js`（零依赖高亮）→ `mdMath.js`（LaTeX 子集）→ `components/Markdown.jsx`（消费 AST）。**长会话渲染**：`msgUpdates.js` 提供不可变更新，配合 `Message.jsx` 的 `React.memo` 实现每帧只重渲染最后一条 |
 | `wechat_writer/` | 公众号自动写作：sources（多信源采集）/ topic（选题去重）/ writer（三阶段写作）/ quality（质检重试）/ output（草稿箱+存档）/ history / llm / config |
 | `tools/` | 开发门禁：`audit_tools.py`（六层一致性，`--strict` 可入 CI）、`validate_tools.py`（smart_tools 全链路）、`island_check.py`（十层孤岛对账）、`check_docs.py`（文档数字 vs 源码实测） |
-| `tests/` | 自举回归套件（136 个 pytest 文件 / 1342 用例）：注册表六层一致性、域模块拆分 re-export、进化闸、失败生命周期、上下文装配、退化日志、出网账本、信任内核、安全/权限/网络等；`self_evolve` 验证链自动回退跑全量 |
+| `tests/` | 自举回归套件（137 个 pytest 文件 / 1353 用例）：注册表六层一致性、域模块拆分 re-export、进化闸、失败生命周期、上下文装配、退化日志、出网账本、信任内核、安全/权限/网络等；`self_evolve` 验证链自动回退跑全量 |
 
 ### 辅助脚本
 
@@ -174,7 +175,7 @@ deepseek_client.py（能力引擎：DeepSeekClient + 164 工具 + smart_tools）
 | `stats.json` | 用量统计 |
 | `workspace/` | AI 产物工作目录 |
 | `schedules.json` / `workflows.json` / `checkpoint.json` | 定时任务 / 流程 / 任务检查点 |
-| `profiles.json` / `gateway_keys.json` / `user_tools.json` / `prompts.json` | Profile 配置方案 / 按网关地址记忆的凭据（切换网关免重填 Key）/ 自定义工具 / 指令库 |
+| `profiles.json` / `gateway_keys.json` / `prompts.json` / `capabilities/` | Profile 配置方案 / 按网关地址记忆的凭据（切换网关免重填 Key）/ 指令库 / 用户自建能力包（`*.json`） |
 | `undo/` | 写操作快照（snapshot.py，200 条轮转） |
 | `archives/` | 上下文压缩归档 |
 | `egress.jsonl` / `degradations.json` | 出网账本 / 退化日志（append-only） |

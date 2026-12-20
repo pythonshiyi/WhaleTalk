@@ -12,12 +12,12 @@ import os
 
 _root = os.path.dirname(SPEC)
 _webui_dist = os.path.join(_root, 'webui', 'dist')
-# 只收集实际存在的资源：旧 Tk 版的 static/templates/sample_plugins/evolutions
-# 已随 Web 重构移除，硬编码会让 PyInstaller 直接报错退出。
+# 只收集实际存在的资源：static/templates/evolutions 为旧 Tk 版遗留（已移除），
+# 缺失时跳过；内置能力包 capabilities/ 必须随包分发。
 _datas = [(name, dest) for name, dest in (
     ('static', 'static'),
     ('templates', 'templates'),
-    ('sample_plugins', 'sample_plugins'),
+    ('capabilities', 'capabilities'),
     ('evolutions', 'evolutions'),
     ('app.ico', '.'),
 ) if os.path.exists(os.path.join(_root, name))]
@@ -34,7 +34,7 @@ a = Analysis(
         'pystray',
         # P0-1 巨石拆分：deepseek_client 经 `from agent_tools import *` 聚合导入，
         # 静态分析无法发现子模块，必须显式收集（新增域模块自动纳入）
-    ] + collect_submodules('agent_tools') + collect_submodules('life'),
+    ] + collect_submodules('agent_tools') + collect_submodules('chat'),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

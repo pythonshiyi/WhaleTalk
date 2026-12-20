@@ -681,7 +681,7 @@ def _make_permission_cb(send, stop_event):
 # 工具 → 能力域 映射（能力中心 12 域展示用，不改动核心 TOOLS 定义）
 _TOOL_DOMAIN = {
     "get_date": "系统与基础", "get_weather": "系统与基础",
-    "list_my_capabilities": "系统与基础",
+    "list_my_capabilities": "系统与基础", "create_capability": "系统与基础",
     "environment_info": "系统与基础", "call_api": "系统与基础", "usage_report": "系统与基础",
     "hardware_accel": "系统与基础",
     "secret_store": "系统与基础", "kv_store": "系统与基础",
@@ -711,7 +711,7 @@ _TOOL_DOMAIN = {
     "run_python": "开发与测试", "run_command": "开发与测试", "pip_install": "开发与测试",
     "write_code_project": "开发与测试", "run_tests": "开发与测试", "verify_output": "开发与测试",
     "verify_files": "开发与测试", "project_info": "开发与测试", "read_project_file": "开发与测试",
-    "create_capability": "开发与测试", "create_evolution": "开发与测试", "self_evolve": "开发与测试",
+    "create_evolution": "开发与测试", "self_evolve": "开发与测试",
     "ds_agent": "开发与测试", "subagent_run": "开发与测试", "team_run": "开发与测试",
     "app_manage": "开发与测试", "git": "开发与测试", "run_lint": "开发与测试",
     "verify_project": "开发与测试", "dev_plan": "开发与测试", "project_scaffold": "开发与测试",

@@ -298,7 +298,7 @@ def read_project_file(path, offset=0, limit=0):
             },
         },
     groups=['🔧 系统与基础'],
-    phrases='列出全部能力/查我有哪些工具',
+    phrases='列出全部能力/查我有哪些工具/查看能力包',
     preactivate=(('有哪些能力', '有什么能力', '有什么工具', '能力清单', '我的能力', '会哪些能力'),),
 )
 def list_my_capabilities(group="", query=""):
@@ -1587,7 +1587,7 @@ def usage_report(days=7):
             "type": "function",
             "function": {
                 "name": "create_capability",
-                "description": "把一项新能力装进鲸语（写能力包并立即生效）。用户说『加一个能XX的工具』『做个查XX的能力』时用它。能力可以复用内置工具（exec.type=builtin_ref，最常用）、调用 HTTP 接口（http）、跑命令（cli）或执行自带 Python（python）。",
+                "description": "给鲸语新增可复用工具能力并立即生效（做成能力包，不改主程序源码）。用户说「实现功能/新增功能/扩展功能/开发功能/加个功能」「加一个能XX的工具」「做个查XX的能力」「自定义工具」「接入某个 API/命令/脚本」时优先用它；只是做独立程序、改界面或核心逻辑时才写代码。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1595,19 +1595,44 @@ def usage_report(days=7):
                         "description": {"type": "string", "description": "可选：能力包说明"},
                         "capabilities": {
                             "type": "array",
-                            "description": "能力列表，每项一个工具声明",
+                            "description": "能力列表，每项一个工具声明。exec 与 perms 必须匹配：http 需 perms.net=true；builtin_ref 需 perms.tools 含被复用工具名；cli 需 perms.cli 列命令名；python 需 perms.python=true。",
                             "items": {
                                 "type": "object",
                                 "properties": {
                                     "name": {"type": "string", "description": "工具名，必须 p_ 开头且小写英文/数字/下划线，如 p_xhs_copy"},
                                     "description": {"type": "string", "description": "给模型看的触发场景（写清什么时候该调用）"},
-                                    "parameters": {"type": "object", "description": "JSON Schema（type=object）"},
-                                    "exec": {"type": "object", "description": "执行体：{type: builtin_ref|http|cli|python, ...}"},
-                                    "perms": {"type": "object", "description": "最小权限：{net, tools, cli, python, files}"},
-                                    "groups": {"type": "array", "description": "能力分组（可复用已有组名，如 🔧 系统与基础）", "items": {"type": "string"}},
+                                    "parameters": {"type": "object", "description": "OpenAI JSON Schema（type=object）；无参数传 {\"type\":\"object\",\"properties\":{}}"},
+                                    "exec": {
+                                        "type": "object",
+                                        "description": "执行体。builtin_ref={\"type\":\"builtin_ref\",\"tool\":\"read_file\",\"args_map\":{\"path\":\"path\"}}；http={\"type\":\"http\",\"url\":\"https://...\",\"method\":\"GET\"}；cli={\"type\":\"cli\",\"command\":\"ffmpeg\",\"args\":[\"-version\"]}；python={\"type\":\"python\",\"entry\":\"module:func\"}；mcp={\"type\":\"mcp\",\"server\":{\"name\":\"s\",\"command\":\"npx\",\"args\":[]},\"tool\":\"read_file\"}",
+                                    },
+                                    "perms": {"type": "object", "description": "最小权限声明：{net: bool, tools: [被复用工具名], cli: [命令名], python: bool, files: [路径根]}"},
+                                    "groups": {"type": "array", "description": "能力分组（可复用已有组名，如 🔧 系统与基础；省略时自动归入 🧩 扩展能力）", "items": {"type": "string"}},
                                     "preactivate": {"type": "array", "description": "关键词组，如 [[\"小红书\",\"文案\"]]", "items": {"type": "array", "items": {"type": "string"}}},
+                                    "phrases": {"type": "string", "description": "可选：动作短语（能力地图里的一句话说明）"},
+                                    "io": {"type": "object", "description": "可选返回契约：{max_chars: 输出上限字符数，超出截断}", "properties": {"max_chars": {"type": "integer", "description": "输出上限字符数"}}},
+                                    "budget": {
+                                        "type": "object",
+                                        "description": "可选预算：{timeout: 超时秒数(默认60), write: 是否写操作(自动快照), idempotent: 是否幂等}",
+                                        "properties": {
+                                            "timeout": {"type": "number", "description": "超时秒数"},
+                                            "write": {"type": "boolean", "description": "是否写操作"},
+                                            "idempotent": {"type": "boolean", "description": "是否幂等"},
+                                        },
+                                    },
+                                    "examples": {
+                                        "type": "array",
+                                        "description": "可选：调用金样，用于装载自检",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "args": {"type": "object", "description": "调用参数示例"},
+                                                "expect": {"type": "string", "description": "预期结果描述，如「非错误」"},
+                                            },
+                                        },
+                                    },
                                 },
-                                "required": ["name", "description", "exec", "perms", "groups"],
+                                "required": ["name", "description", "parameters", "exec", "perms", "groups"],
                             },
                         },
                     },
@@ -1616,8 +1641,8 @@ def usage_report(days=7):
             },
         },
     groups=['🔧 系统与基础'],
-    phrases='创建一项新能力',
-    preactivate=(('创建能力', '加个能力', '做个工具', '增加功能'),),
+    phrases='创建能力包/创建插件/实现功能/新增功能/扩展功能/扩展能力/新增工具/自定义工具/做个工具/写个插件/写个技能',
+    preactivate=(('扩展能力', '实现功能', '新增功能', '扩展功能', '开发功能', '加个功能', '增加功能', '加个能力', '做个工具', '新增工具', '自定义工具', '创建能力', '能力包', '创建插件', '加个插件', '写个技能', '做一个插件'),),
 )
 def create_capability(name, capabilities=None, description=""):
     """写一个能力包 manifest 到 data/capabilities/ 并立即装载（v3.18 起取代 create_plugin）。
@@ -1626,18 +1651,38 @@ def create_capability(name, capabilities=None, description=""):
     权限强制与健康度；卸载是温和失效，不需要改写任何 JSON 数据文件。
 
     校验失败直接返回错误（不装半个包）；成功后下一次工具调用即可见。
+    为降低模型漏填可选字段的成本：parameters 缺失补空 object schema；groups 传字符串或缺失时
+    归一成数组（缺失归入内置的「🧩 扩展能力」组，保证装载后在能力地图可见）。
     """
     name = str(name or "").strip()
     if not name:
         return "错误：name 必填（能力包名称）"
-    caps = capabilities if isinstance(capabilities, list) else [capabilities]
-    caps = [c for c in caps if isinstance(c, dict)]
-    if not caps:
+    raw_caps = capabilities if isinstance(capabilities, list) else [capabilities]
+    raw_caps = [c for c in raw_caps if isinstance(c, dict)]
+    if not raw_caps:
         return "错误：capabilities 至少需要一项能力"
     try:
         import capability as cap_mod
     except Exception as e:  # noqa: BLE001
         return f"错误：能力主干不可用（{type(e).__name__}: {e}）"
+    caps = []
+    for item in raw_caps:
+        cap = dict(item)
+        params = cap.get("parameters")
+        if not isinstance(params, dict):
+            cap["parameters"] = {"type": "object", "properties": {}}
+        else:
+            params = dict(params)
+            params.setdefault("type", "object")
+            cap["parameters"] = params
+        groups = cap.get("groups")
+        if isinstance(groups, str):
+            groups = [groups.strip()] if groups.strip() else []
+        if groups:
+            cap["groups"] = list(groups) if isinstance(groups, (list, tuple)) else groups
+        else:
+            cap["groups"] = [cap_mod.LEGACY_GROUP]
+        caps.append(cap)
     base = cap_mod.user_dir()
     if not base:
         return "错误：能力目录未初始化（服务尚未完成启动）"
@@ -1649,7 +1694,9 @@ def create_capability(name, capabilities=None, description=""):
     }
     ok, errs = cap_mod.validate_manifest(manifest)
     if not ok:
-        return "错误：能力包校验失败：" + "\n" + "- " + "\n- ".join(errs)
+        return ("错误：能力包校验失败：" + "\n" + "- " + "\n- ".join(errs) + "\n"
+                "提示：name 以 p_ 开头；exec 与 perms 必须匹配（builtin_ref 需 perms.tools 含目标工具；"
+                "http 需 perms.net=true；python 需 perms.python=true；cli 需 perms.cli 列命令）。")
     try:
         os.makedirs(base, exist_ok=True)
         path = os.path.join(base, cap_mod.slugify(name) + ".json")

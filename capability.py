@@ -41,9 +41,9 @@ smart_tools 的能力地图里看不到它）、没有预激活、没有钩子�
 
 ## 与旧插件格式的关系
 
-`.wtplugin` v2（`contents.tools` 的 HTTP 工具）仍可安装，但它们走的是旧旁路。
-`adapt_legacy()` 提供单向桥：把 v2 的 tools 条目转成 v3 能力声明，迁移期用它把
-存量插件搬上主干，搬完即可删除旧字段。
+旧 `.wtplugin` 的安装入口与在线插件市场已在 v3.18 移除，不再有运行期旧插件旁路；
+`adapt_legacy()` 仅作为迁移期一次性转换函数保留：把 v2 的 `contents.tools` 转成
+v3 能力声明，由调用方自行保存/安装到 `data/capabilities/` 后再走正常装载流程。
 """
 from __future__ import annotations
 
@@ -236,7 +236,7 @@ def validate_manifest(manifest) -> tuple:
         if etype == "http" and not perms["net"]:
             errs.append(f"{tag}.perms.net 必须为 true（http 执行体要出网）")
         if etype == "python" and not perms["python"]:
-            errs.append(f"{tag}.perms.python 必须为 true（python 执行体等价本机执行，")
+            errs.append(f"{tag}.perms.python 必须为 true（python 执行体等价本机执行）")
         if etype == "cli" and not perms["cli"]:
             errs.append(f"{tag}.perms.cli 必须声明允许的命令名")
         if etype == "builtin_ref":
