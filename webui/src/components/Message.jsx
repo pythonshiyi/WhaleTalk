@@ -485,7 +485,7 @@ export function StepGroup({ steps, start = 0, streaming, onFocusActivity, showMo
 }
 
 // ── 产物（从工具参数/结果/正文中提取，回合内联）──────────
-function Artifacts({ paths }) {
+function Artifacts({ paths, onPreview }) {
   if (!paths || !paths.length) return null;
   return (
     <div className="ta-wrap">
@@ -498,6 +498,7 @@ function Artifacts({ paths }) {
               <span className="ta-ic"><Icon name={k.icon} size={14} /></span>
               <span className="ta-meta"><span className="ta-name">{baseName(p)}</span><span className="ta-tag">{k.tag}</span></span>
               <span className="ta-ops">
+                {onPreview && <button className="msg-op" title="在页内预览（图片 / 文本）" onClick={() => onPreview(p)}>预览</button>}
                 <button className="msg-op" title="打开" onClick={() => api.openFile(p).catch(() => {})}>打开</button>
                 <button className="msg-op" title="定位到文件夹" onClick={() => api.openDir(p).catch(() => {})}>定位</button>
               </span>
@@ -517,8 +518,9 @@ function SegNote({ n }) {
 }
 
 // ── 悬停操作条 ────────────────────────────────────────
-function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQuote, onFork, onEdit, onRegenerate, onContinue, onFocusActivity, onPlanControl, onCompactRetry, onNewChat, onGoSettings }) {
+function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQuote, onFork, onEdit, onRegenerate, onContinue, onFocusActivity, onPlanControl, onCompactRetry, onNewChat, onGoSettings, onExport, onPreview }) {
   const [copied, setCopied] = React.useState(false);
+  const [diagMsg, setDiagMsg] = React.useState("");
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(unwrapLongText(msg.text || ""));
@@ -655,7 +657,7 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
           <div className="msg-retry-tip" role="status">{retryTipText(msg.retryInfo)}</div>
         )}
         {msg.streaming && <span className="caret" />}
-        {!msg.streaming && <Artifacts paths={artifacts} />}
+        {!msg.streaming && <Artifacts paths={artifacts} onPreview={onPreview} />}
 
         {msg.error && (
           <div className={`msg-error msg-error-${errKind || "generic"}`} role="alert">
@@ -679,6 +681,30 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
                   ))}
                 </div>
               )}
+              <div className="me-actions me-diag-actions">
+                <button
+                  type="button"
+                  className="me-retry"
+                  onClick={async () => {
+                    const text = `鲸语 WhaleTalk 诊断信息\n时间：${new Date().toLocaleString()}\n错误类型：${msg.errorCode || errKind || "error"}\n错误：${msg.error || ""}\n已自动重试：${msg.errorRetried || 0} 次\n本轮工具：${(msg.tools || []).map((t) => t.tool).join(", ") || "无"}\n用量：↑${msg.usage?.prompt || 0} / ↓${msg.usage?.completion || 0} tokens`;
+                    try {
+                      await navigator.clipboard.writeText(text);
+                      setDiagMsg("已复制脱敏诊断信息");
+                    } catch (e) { setDiagMsg("复制失败（剪贴板不可用）"); }
+                    setTimeout(() => setDiagMsg(""), 2800);
+                  }}
+                >复制脱敏诊断</button>
+                <button
+                  type="button"
+                  className="me-retry"
+                  onClick={async () => {
+                    const r = await api.exportDiagnostics().catch(() => null);
+                    setDiagMsg(r && r.ok ? `诊断包已导出${r.path ? "：" + r.path : ""}` : "诊断包导出失败");
+                    setTimeout(() => setDiagMsg(""), 5000);
+                  }}
+                >导出诊断包</button>
+                {diagMsg && <span className="me-diag-msg" role="status">{diagMsg}</span>}
+              </div>
             </div>
           </div>
         )}
@@ -724,6 +750,11 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
             <button className="msg-op" title="复制回复" aria-label="复制" onClick={copy}>
               <Icon name={copied ? "check" : "copy"} size={14} />
             </button>
+            {onExport && (
+              <button className="msg-op" title="导出此条为 Markdown" aria-label="导出 Markdown" onClick={() => onExport()}>
+                <Icon name="download" size={14} />
+              </button>
+            )}
             <button className="msg-op" title={err ? ("朗读失败：" + err) : loading ? "正在合成语音…" : speaking ? "停止朗读" : "朗读回复（服务端合成，跟随语音设置）"} aria-label="朗读" style={err ? { color: "var(--danger-text)" } : undefined} onClick={toggleSpeak}>
               <Icon name={err ? "warning" : speaking ? "stop" : "volume"} size={14} />
             </button>

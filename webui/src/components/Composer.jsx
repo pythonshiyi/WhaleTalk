@@ -13,7 +13,6 @@ const SLASH_COMMANDS = [
   { cmd: "/clear", desc: "清空输入" },
 ];
 
-const DRAFT_KEY = "whaletalk.draft";
 const HIST_KEY = "whaletalk.input.history";
 
 function todayStr() {
@@ -34,8 +33,9 @@ function fmtSize(n) {
 const MAX_UPLOAD_BYTES = 48 * 1024 * 1024;
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|ico|avif|svg)$/i;
 
-const ComposerInner = React.forwardRef(function Composer({ busy, onSend, onStop, isTask = true }, ref) {
+const ComposerInner = React.forwardRef(function Composer({ busy, onSend, onStop, isTask = true, draftKey = "__new__" }, ref) {
   const [text, setText] = React.useState("");
+  const [draftRestored, setDraftRestored] = React.useState(false);
   const [cmdOpen, setCmdOpen] = React.useState(false);   // 统一命令菜单（指令/命令/插件）
   const [slashQuery, setSlashQuery] = React.useState("");  // 输入 /xxx 时的命令过滤词
   const [focused, setFocused] = React.useState(false);
@@ -69,6 +69,26 @@ const ComposerInner = React.forwardRef(function Composer({ busy, onSend, onStop,
   }, [busy]);
 
   React.useEffect(() => { attachmentsRef.current = attachments; }, [attachments]);
+
+  // ── 草稿自动保存 / 按会话恢复（刷新、崩溃、切会话不丢输入）──
+  const draftKeyRef = React.useRef(draftKey);
+  React.useEffect(() => {
+    draftKeyRef.current = draftKey;
+    let saved = "";
+    try { saved = localStorage.getItem("whaletalk.draft." + draftKey) || ""; } catch (e) { silentWarn(e, "Composer"); }
+    setText(saved);
+    setDraftRestored(!!saved);
+    if (!saved) return undefined;
+    const t = setTimeout(() => setDraftRestored(false), 3500);
+    return () => clearTimeout(t);
+  }, [draftKey]);
+  React.useEffect(() => {
+    try {
+      const k = "whaletalk.draft." + draftKeyRef.current;
+      if (text && text.trim()) localStorage.setItem(k, text);
+      else localStorage.removeItem(k);
+    } catch (e) { silentWarn(e, "Composer"); }
+  }, [text]);
 
   // 命令 / 目录菜单：点击外部或 Esc 关闭（此前缺失，菜单会一直挂着）
   React.useEffect(() => {
@@ -178,27 +198,6 @@ const ComposerInner = React.forwardRef(function Composer({ busy, onSend, onStop,
   // 键盘导航：斜杠菜单高亮项（空菜单/查询变化时归零）
   const [slashIdx, setSlashIdx] = React.useState(0);
   React.useEffect(() => { setSlashIdx(0); }, [slashQuery, cmdOpen]);
-
-  // ── 草稿持久化（对齐原程序：停止输入后保存，启动恢复）──
-  React.useEffect(() => {
-    try {
-      const draft = localStorage.getItem(DRAFT_KEY);
-      if (draft && draft.trim()) setText(draft);
-    } catch (e) { silentWarn(e, "Composer"); }
-  }, []);
-
-  const draftTimer = React.useRef(null);
-  React.useEffect(() => {
-    clearTimeout(draftTimer.current);
-    if (text) {
-      draftTimer.current = setTimeout(() => {
-        try {
-          localStorage.setItem(DRAFT_KEY, text);
-        } catch (e) { silentWarn(e, "Composer"); }
-      }, 1200);
-    }
-    return () => clearTimeout(draftTimer.current);
-  }, [text]);
 
   // ── 输入历史（Alt+Up/Down，对齐原程序 200 条）──
   React.useEffect(() => {
@@ -629,9 +628,12 @@ const ComposerInner = React.forwardRef(function Composer({ busy, onSend, onStop,
           onBlur={() => setFocused(false)}
           rows={1}
         />
+        {draftRestored && (
+          <span className="composer-draft-hint" role="status">已恢复草稿</span>
+        )}
         {tokens > 0 && !busy && (
-          <span className="composer-tok" title="估算 token 数（输入消耗参考）">
-            {tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tok
+          <span className="composer-tok" title="估算 token 数与输入成本粗估（按约 ¥2/百万输入 tokens，仅输入部分；实际以账单为准）">
+            {tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tok · 约 ¥{(tokens / 1_000_000 * 2) < 0.0001 ? "<0.0001" : (tokens / 1_000_000 * 2).toFixed(4)}
           </span>
         )}
         {busy ? (

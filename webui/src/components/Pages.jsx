@@ -478,6 +478,8 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
   const [checkpoint, setCheckpoint] = React.useState(null);
   const [deps, setDeps] = React.useState([]);
   const [backups, setBackups] = React.useState([]);
+  const [budget, setBudget] = React.useState(0);
+  const [showAllArtifacts, setShowAllArtifacts] = React.useState(false);
   const [prompts, setPrompts] = React.useState([]);
   const [templates, setTemplates] = React.useState({});
   const [updatedAt, setUpdatedAt] = React.useState("");
@@ -490,9 +492,11 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
 
   // 全量刷新：态势走 /v1/situation 单一事实源（人+AI 同源），快捷行动资产单独拉，30s 轮询
   const refresh = React.useCallback(async () => {
-    const [sit, pm, tk] = await Promise.all([
-      api.getSituation().catch(() => null), api.getPrompts().catch(() => null), api.getTasks().catch(() => null),
+    const [sit, pm, tk, st2] = await Promise.all([
+      api.getSituation().catch(() => null), api.getPrompts().catch(() => null),
+      api.getTasks().catch(() => null), api.getStatus().catch(() => null),
     ]);
+    if (st2) setBudget(Number(st2.monthly_budget) || 0);
     if (sit) {
       setStatus({
         monthly_cost: (sit.usage && sit.usage.month_cost) || 0,
@@ -531,11 +535,12 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
     const p = String(f || "");
     return { path: p, name: p.split(/[\\/]/).pop() || "未命名文件" };
   }).filter((f) => f.path);
-  // 最近产物只展示用户交付物：工具链/依赖二进制（.exe/.dll 等，例如 pyftmerge.exe）不算产物
+  // 最近产物默认只展示用户交付物：工具链/依赖二进制（.exe/.dll 等，例如 pyftmerge.exe）不算产物
   const isToolArtifact = (f) => /\.(exe|dll|pyd|pyc|sys|msi)$/i.test(f.name || "")
     || /(^|[\\/])(site-packages|node_modules|\.venv|venv)([\\/]|$)/i.test(f.path || "");
-  const recentFiles = recentFilesAll.filter((f) => !isToolArtifact(f));
-  const hiddenArtifacts = recentFilesAll.length - recentFiles.length;
+  const deliverableFiles = recentFilesAll.filter((f) => !isToolArtifact(f));
+  const hiddenArtifacts = recentFilesAll.length - deliverableFiles.length;
+  const recentFiles = showAllArtifacts ? recentFilesAll : deliverableFiles;
   // 快捷行动：高频（use_count）优先，不足用零次使用的补齐
   const used = (prompts || []).filter((p) => p.enabled !== false && p.use_count > 0)
     .sort((a, b) => (b.use_count || 0) - (a.use_count || 0));
@@ -622,11 +627,16 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
             <span>后台进程</span>
           </div>
         </div>
-        <div className="wb-hero-item" title="本月累计成本">
+        <div className="wb-hero-item" title={budget > 0 ? `本月累计成本 · 预算 ¥${budget}（达预算可拦截发送）` : "本月累计成本"}>
           <span className="wb-hero-ic">💰</span>
           <div className="wb-hero-txt">
             <b>¥{status ? status.monthly_cost || 0 : "…"}</b>
-            <span>本月成本</span>
+            <span>本月成本{budget > 0 ? ` · 预算 ¥${budget}` : ""}</span>
+            {budget > 0 && (
+              <span className="wb-budget-bar" aria-hidden="true">
+                <i style={{ width: `${Math.min(100, Math.round(((status?.monthly_cost || 0) / budget) * 100))}%` }} />
+              </span>
+            )}
           </div>
         </div>
         <div className="wb-hero-item" title="累计缓存命中 token">
@@ -718,7 +728,7 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
                 <button className="confirm-btn confirm-primary" onClick={resumeCheckpoint}>▶ 恢复任务</button>
               </div>
             ) : (
-              <div className="empty-tip">无进行中的任务检查点</div>
+              <EmptyState icon="clock" title="没有进行中的任务" hint="长任务每 8 步自动打点；中断或异常后，检查点会出现在这里，可一键恢复。" compact />
             )}
             {Object.keys(procs || {}).length > 0 && (
               <div className="wb-proc-list">
@@ -758,12 +768,21 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
                 </span>
               </div>
             ))}
-            {sessions.length === 0 && <div className="empty-tip">暂无历史会话</div>}
+            {sessions.length === 0 && (
+              <EmptyState icon="message" title="还没有历史会话" hint="在「会话」页发出第一条消息后，最近会话会出现在这里，点一下即可继续。" compact />
+            )}
           </div>
         </div>
 
         <div className="wb-card">
-          <div className="wb-card-title"><Icon name="package" size={14} /> 最近产物（{recentFiles.length}）</div>
+          <div className="wb-card-title">
+            <Icon name="package" size={14} /> 最近产物（{deliverableFiles.length}{showAllArtifacts && hiddenArtifacts ? ` + ${hiddenArtifacts} 工具产物` : ""}）
+            {hiddenArtifacts > 0 && (
+              <button className="msg-op wb-art-toggle" onClick={() => setShowAllArtifacts((v) => !v)}>
+                {showAllArtifacts ? "仅看交付物" : `显示全部（含 ${hiddenArtifacts} 工具产物）`}
+              </button>
+            )}
+          </div>
           <div className="wb-file-list">
             {recentFiles.slice(0, 6).map((f) => (
               <div className="wb-file-item" key={f.path}>
@@ -775,10 +794,12 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
                 </div>
               </div>
             ))}
-            {recentFiles.length === 0 && <EmptyState icon="package" title="还没有产物" hint="AI 生成的文件会出现在这里。" compact />}
-            {hiddenArtifacts > 0 && (
+            {recentFiles.length === 0 && (
+              <EmptyState icon="package" title="还没有产物" hint={deliverableFiles.length === 0 && hiddenArtifacts > 0 ? "最近只有工具/依赖产物（已隐藏）；AI 生成的文件会出现在这里。" : "AI 生成的文件会出现在这里。"} compact />
+            )}
+            {!showAllArtifacts && hiddenArtifacts > 0 && (
               <div className="wb-file-note" title="已过滤 .exe/.dll 等工具链文件与依赖目录（如 pyftmerge.exe / py7zr.exe）">
-                已隐藏 {hiddenArtifacts} 个工具/依赖产物（.exe 等，非交付物）
+                已隐藏 {hiddenArtifacts} 个工具/依赖产物（.exe 等，非交付物）· 可点右上角「显示全部」
               </div>
             )}
           </div>

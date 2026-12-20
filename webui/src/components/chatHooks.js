@@ -40,7 +40,7 @@ export function useBackendChat({
   chatMode, webSearch, quietMode, personaId,
   onFinished, stopSignalRef, onPrompt, setGenState,
   continueRef, sessionIdRef, gwSessionRef, streamIdRef, costConfirmedRef, onSession, setGenTps, toast,
-  retryInfoRef, compactNextRef,
+  retryInfoRef, compactNextRef, autoAllowRef,
 }) {
 
   const updateMsgs = (fn) => {
@@ -403,7 +403,14 @@ export function useBackendChat({
               if (alive && !stopRef.current) onPrompt && onPrompt({ ...ev, type: "ask" });
             },
             onApprovalRequest: (ev) => {
-              if (alive && !stopRef.current) onPrompt && onPrompt({ ...ev, type: "approval" });
+              if (!(alive && !stopRef.current)) return;
+              // 本会话已记住允许的工具：直接回传允许，不再弹审批卡（按会话生效，切换会话即清空）
+              const nm = String((ev && ev.name) || "");
+              if (nm && autoAllowRef && autoAllowRef.current && autoAllowRef.current.has(nm)) {
+                api.respond({ id: ev.id, allow: true, reason: "本会话已记住允许该工具" }).catch(() => {});
+                return;
+              }
+              onPrompt && onPrompt({ ...ev, type: "approval" });
             },
             onPlanRequest: (ev) => {
               if (alive && !stopRef.current) {

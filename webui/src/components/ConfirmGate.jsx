@@ -18,11 +18,46 @@ import { Icon } from "./icons.jsx";
 
 const ASK_TIMEOUT_S = 180;   // 与后端 ASK_TIMEOUT 对齐（仅展示用倒计时）
 
+// 谨慎模式下审批卡：把参数格式化为逐行键值，高风险键（命令/路径/URL/代码/SQL）高亮展示
+const HIGH_RISK_TOOLS = new Set([
+  "run_python", "run_command", "pip_install", "write_file", "edit_file", "delete_file",
+  "batch_rename", "restore_snapshot", "database_execute", "send_email", "publish_draft",
+  "self_evolve", "create_capability", "start_process", "stop_process",
+  "rpa_click", "rpa_type", "rpa_hotkey", "rpa_control", "rpa_uia", "rpa_flow",
+  "screen_find_click", "vision_loop",
+]);
+const HIGH_RISK_KEYS = new Set(["command", "cmd", "cmdline", "path", "file", "file_path",
+  "src", "dst", "dest", "url", "code", "script", "query", "sql", "args", "argv"]);
+
+function formatConfirmArgs(raw) {
+  const s = String(raw || "").slice(0, 1600);
+  try {
+    const obj = JSON.parse(s);
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      const rows = Object.entries(obj);
+      if (rows.length) {
+        return rows.map(([k, v]) => {
+          const val = typeof v === "string" ? v : JSON.stringify(v);
+          const hi = HIGH_RISK_KEYS.has(String(k).toLowerCase());
+          return (
+            <div key={k} className={`ca-row ${hi ? "ca-row-hi" : ""}`}>
+              <span className="ca-k">{k}</span>
+              <span className="ca-v">{String(val).slice(0, 900)}</span>
+            </div>
+          );
+        });
+      }
+    }
+  } catch { /* 非 JSON：原样展示 */ }
+  return <div className="ca-raw">{s}</div>;
+}
+
 export default function ConfirmGate({ req, onRespond }) {
   const [answer, setAnswer] = React.useState("");
   const [sel, setSel] = React.useState([]); // 多选已勾选项（字符串数组）
   const [seconds, setSeconds] = React.useState(ASK_TIMEOUT_S);
   const [planSteps, setPlanSteps] = React.useState([]); // ③b 计划步骤（可编辑 args）
+  const [remember, setRemember] = React.useState(false);
 
   // 切换请求时重置
   React.useEffect(() => {
@@ -30,6 +65,7 @@ export default function ConfirmGate({ req, onRespond }) {
     setAnswer("");
     setSel([]);
     setSeconds(ASK_TIMEOUT_S);
+    setRemember(false);
     setPlanSteps(Array.isArray(req.steps)
       ? req.steps.map((s) => ({
           name: String((s && s.name) || ""),
@@ -228,15 +264,27 @@ export default function ConfirmGate({ req, onRespond }) {
             <div className="confirm-prompt">
               请求调用工具 <b className="confirm-tool">{req.name || "(未知工具)"}</b>
             </div>
+            <div className={`confirm-risk-hint ${HIGH_RISK_TOOLS.has(String(req.name || "")) ? "is-high" : ""}`}>
+              {HIGH_RISK_TOOLS.has(String(req.name || ""))
+                ? "⚠ 高危操作：会执行本机命令 / 写入或删除文件 / 外发内容 / 修改应用自身，请核对下方参数后再允许。"
+                : "该操作在权限范围内，确认后执行（可点 ✕ 或遮罩关闭以拒绝）。"}
+            </div>
             {req.args ? (
               <div className="confirm-args">
-                {typeof req.args === "string" ? req.args.slice(0, 300) : JSON.stringify(req.args || {}, null, 2)}
+                {typeof req.args === "string" ? formatConfirmArgs(req.args) : JSON.stringify(req.args || {}, null, 2)}
               </div>
             ) : null}
-            <div className="confirm-note">该操作在权限范围内，确认后执行（可点 ✕ 或遮罩关闭以拒绝）。</div>
+            <label className="confirm-remember">
+              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+              <span>本会话内记住允许「{req.name || "该工具"}」（后续同类调用不再逐次询问；重启/新会话后失效）</span>
+            </label>
             <div className="confirm-foot">
               <button className="confirm-btn" onClick={dismiss}>拒绝</button>
-              <button className="confirm-btn confirm-primary" onClick={() => finish({ id: req.id, allow: true, reason: "用户允许" })}>
+              <button className="confirm-btn confirm-primary" onClick={() => finish({
+                id: req.id, allow: true,
+                reason: remember ? "用户允许（本会话记住）" : "用户允许",
+                remember: remember ? String(req.name || "") : "",
+              })}>
                 允许
               </button>
             </div>

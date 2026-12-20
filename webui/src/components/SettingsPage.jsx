@@ -4,6 +4,7 @@ import * as api from "../api.js";
 import { enqueueSpeak, invalidateVoiceConfig, playTestTone, enableVoiceInterrupt, disableVoiceInterrupt } from "../ttsUtil.js";
 import { SkeletonCard, SkeletonList } from "./Skeleton.jsx";
 import { confirmDialog } from "../dialog.js";
+import { ACCENTS, getAccentId, setAccentId } from "../accent.js";
 import { Icon } from "./icons.jsx";
 import ChannelsPage from "./ChannelsPage.jsx";
 import PermissionsPage from "./PermissionsPage.jsx";
@@ -51,6 +52,7 @@ const PROVIDER_PRESETS = [
 ];
 
 const THEMES = [
+  { id: "auto", name: "跟随系统", desc: "自动适配系统浅色 / 深色", preview: ["#05070e", "#edf2f9", "#38bdf8"] },
   { id: "starfield", name: "星空黑", desc: "极黑冷底 · 亮青点缀", preview: ["#05070e", "#111827", "#38bdf8"] },
   { id: "deepsea", name: "深海蓝", desc: "深蓝底 · 亮湖蓝", preview: ["#02101f", "#082542", "#22c8ff"] },
   { id: "arctic", name: "北极冰", desc: "冰白底 · 深海蓝文字", preview: ["#edf2f9", "#ffffff", "#0284c7"] },
@@ -1049,6 +1051,7 @@ function AuditBlock() {
 export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, onOpenSession, quietMode, onToggleQuiet, tab: tabProp, onTab, focusField, onFocusDone }) {
   const { theme, setTheme } = React.useContext(ThemeContext);
   const { density, setDensity, fontSize, setFontSize } = React.useContext(DisplayContext);
+  const [accent, setAccent] = React.useState(() => getAccentId());
   const [mode, setMode] = React.useState(() => {
     try {
       return localStorage.getItem("whaletalk.settingmode") || "simple";
@@ -1058,9 +1061,20 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
   });
   const [tabState, setTabState] = React.useState("model");
   const tab = tabProp ?? tabState;
+  const [recentTabs, setRecentTabs] = React.useState(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("whaletalk.settings.recent") || "[]");
+      return Array.isArray(raw) ? raw.filter((x) => typeof x === "string").slice(0, 4) : [];
+    } catch { return []; }
+  });
   const setTab = React.useCallback((next) => {
     setTabState(next);
     onTab?.(next);
+    setRecentTabs((prev) => {
+      const r = [next, ...prev.filter((x) => x !== next)].slice(0, 4);
+      try { localStorage.setItem("whaletalk.settings.recent", JSON.stringify(r)); } catch { /* ignore */ }
+      return r;
+    });
   }, [onTab]);
   const [search, setSearch] = React.useState("");
   const searchRef = React.useRef(null);
@@ -1369,6 +1383,22 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
         <div className="svc-wrap">
           {searchBar}
           {simpleSearchHint}
+          {recentTabs.length > 0 && (
+            <>
+              <div className="svc-title">🕘 最近使用</div>
+              <div className="set-quick-grid">
+                {recentTabs.map((id) => {
+                  const t = TAB_INDEX.find((x) => x.id === id);
+                  if (!t) return null;
+                  return (
+                    <button key={id} className="preset-card" onClick={() => openTab(id)}>
+                      <b>{t.label}</b><span>直接进入该分类</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
           <div className="svc-title">🧭 常用设置直达</div>
           <div className="set-card">
             <div className="svc-title" style={{ fontSize: "var(--fs-xs)", opacity: .7, marginBottom: 8 }}>高频入口（点开自动切到高级模式对应分类）</div>
@@ -1682,6 +1712,38 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
                     {[10, 11, 12, 13, 14, 15, 16, 17, 18].map((n) => <option key={n} value={n}>{n}px</option>)}
                   </select>
                 </Row>
+                <Row label="🎨 强调色" desc="全局按钮 / 高亮 / 选中态的主色（默认跟随主题）">
+                  <div className="accent-swatches" role="group" aria-label="强调色">
+                    {ACCENTS.map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        className={`accent-swatch ${accent === a.id ? "is-on" : ""}`}
+                        style={{ background: a.color || "linear-gradient(135deg, var(--brand), var(--brand-strong))" }}
+                        title={a.name}
+                        aria-label={`强调色：${a.name}`}
+                        aria-pressed={accent === a.id}
+                        onClick={() => { setAccent(setAccentId(a.id)); setTip(`已切换强调色：${a.name}`); setTimeout(() => setTip(""), 1500); }}
+                      >{accent === a.id ? "✓" : ""}</button>
+                    ))}
+                  </div>
+                </Row>
+                {typeof window !== "undefined" && window.__wtInstallPrompt && (
+                  <Row label="📲 安装到桌面" desc="以独立应用窗口（PWA）运行鲸语，无需浏览器标签页">
+                    <button
+                      className="confirm-btn"
+                      onClick={async () => {
+                        try {
+                          const ev = window.__wtInstallPrompt;
+                          if (ev && ev.prompt) await ev.prompt();
+                          window.__wtInstallPrompt = null;
+                          setTip("已发起安装（若未弹出，请使用浏览器地址栏的安装图标）");
+                          setTimeout(() => setTip(""), 3500);
+                        } catch (e) { silentWarn(e, "SettingsPage"); }
+                      }}
+                    >安装到桌面</button>
+                  </Row>
+                )}
               </>
               </div>
             )}

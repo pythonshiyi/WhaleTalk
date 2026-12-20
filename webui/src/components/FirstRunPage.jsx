@@ -38,6 +38,10 @@ export default function FirstRunPage({ onDone }) {
   const [gwModel, setGwModel] = React.useState("");
   const gwBaseTrim = gwBase.trim();
   const isLocalGw = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(gwBaseTrim);
+  // 就绪页：使用场景偏好（直接套用配置）+ 从备份恢复（换机/重装场景）
+  const [readyPreset, setReadyPreset] = React.useState("");
+  const [backups, setBackups] = React.useState([]);
+  const [restoreAsk, setRestoreAsk] = React.useState(false);
 
   // prompt 仅接受字符串：兼容既有 onClick={finish} 传入事件对象的写法
   const finish = React.useCallback(async (prompt) => {
@@ -187,6 +191,33 @@ export default function FirstRunPage({ onDone }) {
   };
 
   const coreMiss = (data?.core || []).filter((c) => !c.ok);
+
+  // 就绪步骤：读取历史备份列表（用于「从备份恢复」入口）
+  React.useEffect(() => {
+    if (step !== "ready") return undefined;
+    let alive = true;
+    api.listBackups().then((d) => { if (alive) setBackups((d && d.backups) || []); }).catch(() => {});
+    return () => { alive = false; };
+  }, [step]);
+
+  const applyReadyPreset = async (p) => {
+    try {
+      const d = await api.saveConfig(p.cfg).catch(() => null);
+      if (d && d.ok) setReadyPreset(p.id);
+    } catch (e) { silentWarn(e, "FirstRunPage"); }
+  };
+  const restoreLatestBackup = async () => {
+    const b = backups[0];
+    if (!b || !b.name) return;
+    if (!restoreAsk) { setRestoreAsk(true); return; }
+    try {
+      await api.restoreBackup(b.name, "data");
+      setAutoErr("✅ 已从备份恢复数据与配置，正在刷新…");
+      setTimeout(() => { try { window.location.reload(); } catch (e) { /* ignore */ } }, 900);
+    } catch (e) {
+      setAutoErr("恢复失败：" + ((e && e.message) || "未知错误"));
+    }
+  };
   const coreOk = (data?.core || []).filter((c) => c.ok);
   const heavy = data?.heavy || [];
   const hasSavedKey = !!(cfgKey && cfgKey.has_key);
@@ -565,6 +596,25 @@ export default function FirstRunPage({ onDone }) {
                   ? `✅ 已配置 API Key${cfgKey.key_hint ? `（${cfgKey.key_hint}）` : ""}`
                   : "⚠️ 已跳过 API Key 配置——进入后请到「设置 → 模型与网关」填写，否则无法对话。"}
             </div>
+            <div style={groupTitle}>🎛 使用偏好（可选，点击立即应用）</div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+              {[
+                { id: "balanced", name: "🎯 均衡", desc: "高思考 · 推荐", cfg: { thinking: "high" } },
+                { id: "save", name: "💰 省钱", desc: "低思考 · token 最省", cfg: { thinking: "low" } },
+                { id: "power", name: "🚀 性能", desc: "最大思考", cfg: { thinking: "max" } },
+                { id: "creative", name: "✍️ 创作", desc: "无思考 · 高温度", cfg: { thinking: "none", custom_temperature: 1.3, custom_top_p: 0.95 } },
+              ].map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`ab-tab ${readyPreset === p.id ? "ab-tab-on" : ""}`}
+                  title={p.desc}
+                  onClick={() => applyReadyPreset(p)}
+                >
+                  {p.name}{readyPreset === p.id ? " ✓" : ""}
+                </button>
+              ))}
+            </div>
             <div style={groupTitle}>✨ 试试这些（点击后填入输入框，可先修改再发送）</div>
             {READY_SAMPLES.map((s) => (
               <button
@@ -577,6 +627,19 @@ export default function FirstRunPage({ onDone }) {
                 💬 {s}
               </button>
             ))}
+            {backups.length > 0 && (
+              <div style={{ marginTop: 12, padding: "10px 14px", borderRadius: 10, background: "var(--bg-1)", border: "1px solid var(--border)", fontSize: "var(--fs-xs)", color: "var(--text-2)", lineHeight: 1.6 }}>
+                📦 检测到 {backups.length} 个历史备份（最新：{backups[0].name}）。
+                <button
+                  type="button"
+                  className="msg-op"
+                  style={{ marginLeft: 8, color: restoreAsk ? "var(--danger-text)" : undefined }}
+                  onClick={restoreLatestBackup}
+                >
+                  {restoreAsk ? "再次点击确认：恢复会覆盖当前数据与配置" : "从最近备份恢复数据与配置"}
+                </button>
+              </div>
+            )}
             {autoErr && (
               <div role="alert" style={{ padding: "10px 14px", borderRadius: 10, background: "var(--danger-soft)", color: "var(--danger-text)", fontSize: "var(--fs-sm)", marginTop: 10 }}>
                 {autoErr}

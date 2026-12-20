@@ -184,6 +184,53 @@ def main():
                 browser.close()
                 return 1
             print(f"PASS: 阶段时间线持久化（{len(stg)} 个阶段）")
+            # v3.33 UX：会话内搜索（Ctrl+F）+ 上/下条 + Esc 关闭
+            page.keyboard.press("Control+f")
+            page.wait_for_selector(".chat-search-bar", timeout=5000)
+            page.fill(".csb-input", "冒烟")
+            page.wait_for_timeout(450)
+            hit_txt = page.locator(".csb-count").inner_text().strip()
+            if "/" not in hit_txt:
+                print(f"FAIL: 会话内搜索未命中（count={hit_txt!r}）")
+                browser.close()
+                return 1
+            page.locator(".chat-search-bar .msg-op").nth(1).click()
+            page.wait_for_timeout(300)
+            if page.locator(".msg-wrap-search-active").count() < 1:
+                print("FAIL: 会话内搜索下一条未高亮当前命中")
+                browser.close()
+                return 1
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
+            if page.locator(".chat-search-bar").count() != 0:
+                print("FAIL: 会话内搜索 Esc 未关闭")
+                browser.close()
+                return 1
+            print(f"PASS: 会话内搜索命中 {hit_txt} + 高亮 + Esc 关闭")
+            # v3.33 UX：? 快捷键面板
+            page.keyboard.press("?")
+            page.wait_for_selector(".shortcuts-card", timeout=4000)
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(250)
+            if page.locator(".shortcuts-card").count() != 0:
+                print("FAIL: 快捷键面板 Esc 未关闭")
+                browser.close()
+                return 1
+            print("PASS: 快捷键面板 ? 打开 / Esc 关闭")
+            # v3.33 UX：侧栏折叠/展开（按钮 + Ctrl+B）
+            page.locator(".sb-collapse").click()
+            page.wait_for_timeout(300)
+            if page.locator(".sidebar.sidebar-collapsed").count() != 1:
+                print("FAIL: 侧栏折叠未生效")
+                browser.close()
+                return 1
+            page.keyboard.press("Control+b")
+            page.wait_for_timeout(300)
+            if page.locator(".sidebar.sidebar-collapsed").count() != 0:
+                print("FAIL: Ctrl+B 未展开侧栏")
+                browser.close()
+                return 1
+            print("PASS: 侧栏折叠 / Ctrl+B 展开正常")
             # 命令面板 3.0：拼音匹配动作 -> 切换主题 -> 新建对话
             page.keyboard.press("Control+k")
             page.wait_for_selector(".cmdk-input", timeout=5000)
@@ -220,9 +267,10 @@ def main():
                 return 1
             page.keyboard.press("Control+k")
             page.wait_for_selector(".cmdk-input", timeout=5000)
+            page.wait_for_timeout(250)
             recent_txt = page.inner_text(".cmdk-body")
             if "最近使用" not in recent_txt or "新建对话" not in recent_txt:
-                print("FAIL: 命令面板未记录/展示最近使用")
+                print(f"FAIL: 命令面板未记录/展示最近使用（body={recent_txt[:160]!r}）")
                 browser.close()
                 return 1
             page.keyboard.press("Escape")

@@ -27,6 +27,10 @@ import { intentToRequest, readIntent } from "../intent.js";
 import { silentWarn } from "../quiet.js";
 import { createChatStore, useChatBusy, useChatMsgs, useChatGenState, useChatGenTps } from "../chatStore.js";
 import { confirmDialog } from "../dialog.js";
+import { findMessageMatches, messageSearchText, stepMatch } from "../chatSearch.js";
+import { downloadText, messageToMarkdown, safeFileName, sessionToMarkdown } from "../chatExport.js";
+import FilePreviewModal from "./FilePreviewModal.jsx";
+import GettingStarted from "./GettingStarted.jsx";
 import {
   mq, PRODUCT_PATH_KEYS, toSavedStages, toSaveMessages, newGwSessionId, newStreamId,
   computeLiveActivity, computeLiveProducts, computeSessionStats,
@@ -129,12 +133,63 @@ function LiveStarPanel({ store, ...props }) {
 }
 
 // 消息列表 + 滚动/虚拟化窗口：唯一订阅 msgs 的大区域；ChatPage 根组件不再随流式刷新重渲染。
+// 会话内搜索条（Ctrl+F）：订阅 msgs 计算命中，上/下条循环跳转并高亮当前消息。
+// 复用 ChatMessages 的虚拟窗口定位（跨窗口会自动展开窗口再滚动）。
+function ChatSearchBar({ store, query, onQuery, activeIdx, onResult, onJump, onClose }) {
+  const msgs = useChatMsgs(store);
+  const matches = React.useMemo(() => findMessageMatches(msgs, query), [msgs, query]);
+  const lastQ = React.useRef("");
+  const inputRef = React.useRef(null);
+  React.useEffect(() => {
+    if (inputRef.current) inputRef.current.focus();
+  }, []);
+  React.useEffect(() => {
+    if (lastQ.current === query) return;
+    lastQ.current = query;
+    if (!String(query || "").trim()) { onResult(-1, 0); return; }
+    if (matches.length) {
+      onResult(matches[0], matches.length);
+      onJump(matches[0]);
+    } else {
+      onResult(-1, 0);
+    }
+  }, [query, matches, onResult, onJump]);
+  const pos = matches.indexOf(activeIdx);
+  const go = (dir) => {
+    const next = stepMatch(matches, activeIdx, dir);
+    if (next >= 0) { onResult(next, matches.length); onJump(next); }
+  };
+  return (
+    <div className="chat-search-bar" role="search" aria-label="会话内搜索">
+      <input
+        ref={inputRef}
+        className="csb-input"
+        value={query}
+        placeholder="在当前会话中搜索消息…（Enter 下一条 · Shift+Enter 上一条 · Esc 关闭）"
+        aria-label="搜索当前会话"
+        onChange={(e) => onQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") { e.preventDefault(); go(e.shiftKey ? -1 : 1); }
+          else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
+        }}
+      />
+      <span className="csb-count" role="status" aria-live="polite">
+        {query.trim() ? (matches.length ? `${pos >= 0 ? pos + 1 : "–"}/${matches.length}` : "无匹配") : ""}
+      </span>
+      <button className="msg-op" title="上一条 (Shift+Enter)" aria-label="上一条匹配" disabled={!matches.length} onClick={() => go(-1)}>↑</button>
+      <button className="msg-op" title="下一条 (Enter)" aria-label="下一条匹配" disabled={!matches.length} onClick={() => go(1)}>↓</button>
+      <button className="msg-op" title="关闭搜索 (Esc)" aria-label="关闭搜索" onClick={onClose}>✕</button>
+    </div>
+  );
+}
+
 const ChatMessages = React.forwardRef(function ChatMessages({
   store, density, fontSize, isTask, activePersona, activeId, multiSel,
   toggleSelect, toggleMulti, multiDelete, multiExport, multiStar, openMsgMenu,
   onSend, onStarMsg, onPinMsg, onQuoteMsg, onForkMsg, onEditMsg, onRegenerate,
-  onCompactRetry, onStartNewChat, onGoSettings, onContinue, focusActivity,
-  handlePlanControl, openTrace, composerH,
+  onCompactRetry, onStartNewChat, onGoSettings, onGoCreate, onContinue, focusActivity,
+  handlePlanControl, openTrace, composerH, searchQ = "", searchActiveIdx = -1,
+  onExportMsg, onPreview,
 }, ref) {
   const msgs = useChatMsgs(store);
   const VIRT_WINDOW = 60;       // 贴底时保留的尾部窗口
@@ -359,6 +414,11 @@ const ChatMessages = React.forwardRef(function ChatMessages({
             {!isTask && activePersona?.greeting ? (
               <div className="persona-empty-greeting">“{activePersona.greeting}”</div>
             ) : null}
+            <GettingStarted
+              activePersona={activePersona}
+              onGoSettings={onGoSettings}
+              onGoCreate={onGoCreate}
+            />
             <div className="empty-suggest">
               {(isTask
                 ? ["帮我调研一个主题并输出报告", "把这个文件夹整理成Markdown索引", "分析这张图片的内容", "帮我定时巡检一个网站"]
@@ -389,11 +449,14 @@ const ChatMessages = React.forwardRef(function ChatMessages({
         )}
         {msgs.slice(win.start, win.end).map((m, i) => {
           const gi = win.start + i;
+          const sq = String(searchQ || "").trim().toLowerCase();
+          const isHit = !!sq && messageSearchText(m).toLowerCase().includes(sq);
+          const isActiveHit = isHit && gi === searchActiveIdx;
           return (
             <div
               key={gi}
               data-msg-idx={gi}
-              className={`msg-wrap ${multiSel && multiSel.has(gi) ? "msg-wrap-selected" : ""}`}
+              className={`msg-wrap ${multiSel && multiSel.has(gi) ? "msg-wrap-selected" : ""}${isHit ? " msg-wrap-search" : ""}${isActiveHit ? " msg-wrap-search-active" : ""}`}
               role={multiSel ? "checkbox" : undefined}
               aria-checked={multiSel ? multiSel.has(gi) : undefined}
               tabIndex={multiSel ? 0 : undefined}
@@ -424,6 +487,8 @@ const ChatMessages = React.forwardRef(function ChatMessages({
                 onContinue={m.role === "assistant" && !m.streaming ? () => onContinue(gi) : undefined}
                 onFocusActivity={focusActivity}
                 onPlanControl={handlePlanControl}
+                onExport={onExportMsg ? () => onExportMsg(gi) : undefined}
+                onPreview={onPreview}
               />
             </div>
           );
@@ -457,7 +522,7 @@ const ChatMessages = React.forwardRef(function ChatMessages({
   );
 });
 
-export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onApplyDone, openSessionId, onOpenSessionDone, openPersonaId, onOpenPersonaDone, quietMode, onToggleQuiet, active = true }) {
+export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, applyPrompt, onApplyDone, openSessionId, onOpenSessionDone, openPersonaId, onOpenPersonaDone, quietMode, onToggleQuiet, active = true }) {
   const { mode, switchMode } = React.useContext(ModeContext);
   // 组件内统一用 chatMode 指代当前工作模式（"task" | "dialog"），与 useBackendChat
   // 的入参同名，避免组件层引用到一个不存在的变量（chatMode）而抛 ReferenceError。
@@ -478,6 +543,14 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   const busy = useChatBusy(chatStore);
   const chatViewRef = React.useRef(null);
   const [activeId, setActiveId] = React.useState(null);
+  // 会话内搜索（Ctrl+F）与产物内联预览状态
+  const [searchOpen, setSearchOpen] = React.useState(false);
+  const [searchQ, setSearchQ] = React.useState("");
+  const [searchResult, setSearchResult] = React.useState({ idx: -1, count: 0 });
+  const [previewPath, setPreviewPath] = React.useState(null);
+  const jumpMsgRef = React.useRef(-1); // j/k 消息跳转游标
+  const openPreview = React.useCallback((p) => setPreviewPath(String(p || "")), []);
+  React.useEffect(() => { autoAllowRef.current.clear(); jumpMsgRef.current = -1; }, [activeId]);
   // 角色卡：清单用于头部选择器；personaId 为当前会话绑定（空 = 普通对话）。
   const [personas, setPersonas] = React.useState([]);
   const [personaId, setPersonaId] = React.useState(() => {
@@ -746,6 +819,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   // 最近一次网关自动重试进度（retry 事件）与「压缩上下文并重试」标记
   const retryInfoRef = React.useRef(null);
   const compactNextRef = React.useRef(false);
+  const autoAllowRef = React.useRef(new Set()); // 本会话内「记住允许」的工具名（切换会话清空）
   // 是否已配置 API Key：发送前据此引导（未配置时不再等后端返回错误）
   const [hasKey, setHasKey] = React.useState(null);
   React.useEffect(() => {
@@ -896,6 +970,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
     toast,
     retryInfoRef,
     compactNextRef,
+    autoAllowRef,
   });
 
   // 会话保存：每次 render 同步到 ref，保证 useBackendChat 用的是最新闭包
@@ -1009,6 +1084,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
     // busy 一律拦截：busy 期间即使带 resendIdxRef 也会覆盖 pendingRef 且 effect 不重跑（新流不会启动），
     // 导致当前流结束后保存时 userText 错乱。编辑重发需等当前生成结束后再操作。
     if (busy) return;
+    try { localStorage.setItem("whaletalk.firstMsgSent", "1"); } catch (e) { silentWarn(e, "ChatPage"); }
     // 正常发送绝不是续写：显式复位，杜绝残留的 continue 标记把本次当成续写。
     continueRef.current = { active: false, idx: -1 };
     // 新消息 → 永久停止正在进行的朗读/自动朗读（真人对话：我开口，AI 就不该继续念）
@@ -1781,6 +1857,64 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
   const composerOnSend = React.useCallback((...args) => composerCbRef.current.onSend?.(...args), []);
   const composerOnStop = React.useCallback((...args) => composerCbRef.current.onStop?.(...args), []);
 
+  // 导出：单条消息 / 整段会话为 Markdown（downloadText 触发浏览器下载）
+  const exportMessage = React.useCallback((gi) => {
+    const m = chatStore.getMsgs()[gi];
+    if (!m) return;
+    const name = safeFileName(`whaletalk-msg-${gi + 1}`, ".md");
+    downloadText(name, messageToMarkdown(m));
+    toast(`已导出 ${name}`);
+  }, [chatStore, toast]);
+  const exportSession = React.useCallback(() => {
+    const list = chatStore.getMsgs();
+    if (!list.length) { toast("当前会话还没有可导出的消息"); return; }
+    const title = activeSession?.title || "会话记录";
+    const name = safeFileName(`whaletalk-${title}`, ".md");
+    downloadText(name, sessionToMarkdown(list, title));
+    toast(`已导出 ${name}`);
+  }, [chatStore, toast, activeSession]);
+
+  // Ctrl+F：会话内搜索（仅会话页激活时接管，避免抢其它页面/浏览器查找）；Esc 关闭
+  React.useEffect(() => {
+    const onSearchKey = (e) => {
+      const k = String(e.key || "").toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && k === "f" && active) {
+        e.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
+      if (e.key === "Escape" && active && searchOpen) {
+        setSearchOpen(false);
+        setSearchQ("");
+        setSearchResult({ idx: -1, count: 0 });
+      }
+    };
+    window.addEventListener("keydown", onSearchKey);
+    return () => window.removeEventListener("keydown", onSearchKey);
+  }, [active, searchOpen]);
+
+  // j / k：在消息间按条跳转（输入中不触发；与 vim 习惯一致）
+  React.useEffect(() => {
+    const onNavKey = (e) => {
+      if (!active || e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = String(e.key || "");
+      if (k !== "j" && k !== "k") return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target && e.target.isContentEditable)) return;
+      const total = chatStore.getMsgs().length;
+      if (!total) return;
+      e.preventDefault();
+      const dir = k === "j" ? 1 : -1;
+      const cur = jumpMsgRef.current;
+      const next = cur < 0 ? (dir > 0 ? 0 : total - 1) : Math.min(total - 1, Math.max(0, cur + dir));
+      jumpMsgRef.current = next;
+      if (chatViewRef.current) chatViewRef.current.gotoMessage(next);
+      toast(`定位到第 ${next + 1} / ${total} 条消息`);
+    };
+    window.addEventListener("keydown", onNavKey);
+    return () => window.removeEventListener("keydown", onNavKey);
+  }, [active, chatStore, toast]);
+
   const slCbRef = React.useRef({});
   slCbRef.current = {
     onPick: onPickSession,
@@ -1943,6 +2077,20 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
                       <span className={`web-dot ${quietMode ? "web-dot-on" : ""}`} />
                       <span className="web-label">纯净</span>
                     </button>
+                    <button
+                      className="web-switch"
+                      onClick={() => setSearchOpen(true)}
+                      title="当前会话内搜索消息（快捷键 Ctrl+F）"
+                    >
+                      <span className="web-label">🔍 搜索会话 (Ctrl+F)</span>
+                    </button>
+                    <button
+                      className="web-switch"
+                      onClick={exportSession}
+                      title="把当前会话导出为 Markdown 文件（.md）"
+                    >
+                      <span className="web-label">⬇ 导出会话 MD</span>
+                    </button>
                   </div>
                 </details>
               </div>
@@ -2021,6 +2169,19 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
             </div>
           )}
 
+          {searchOpen && (
+            <ChatSearchBar
+              store={chatStore}
+              query={searchQ}
+              onQuery={setSearchQ}
+              activeIdx={searchResult.idx}
+              onResult={(idx, count) => setSearchResult((prev) => (
+                prev.idx === idx && prev.count === count ? prev : { idx, count }
+              ))}
+              onJump={(idx) => chatViewRef.current && chatViewRef.current.gotoMessage(idx)}
+              onClose={() => { setSearchOpen(false); setSearchQ(""); setSearchResult({ idx: -1, count: 0 }); }}
+            />
+          )}
           <ChatMessages
             ref={chatViewRef}
             store={chatStore}
@@ -2046,15 +2207,20 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
             onCompactRetry={onCompactRetry}
             onStartNewChat={onStartNewChat}
             onGoSettings={onGoSettings}
+            onGoCreate={onGoCreate}
             onContinue={onContinue}
             focusActivity={focusActivity}
             handlePlanControl={handlePlanControl}
             openTrace={openTrace}
             composerH={composerH}
+            searchQ={searchQ}
+            searchActiveIdx={searchResult.idx}
+            onExportMsg={exportMessage}
+            onPreview={openPreview}
           />
 
           <div className="composer-dock" ref={composerDockRef}>
-            <Composer ref={composerRef} busy={busy} onSend={composerOnSend} onStop={composerOnStop} isTask={isTask} />
+            <Composer ref={composerRef} busy={busy} onSend={composerOnSend} onStop={composerOnStop} isTask={isTask} draftKey={activeId || "__new__"} />
           </div>
         </div>
 
@@ -2068,18 +2234,19 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
           <LiveAuxPanel store={chatStore} onClose={() => setAuxOpen(false)} onInjectFile={onInjectFile} onGoSettings={onGoSettings}
             sessionId={activeId}
             tab={auxTab} onTabChange={setAuxTab} onPopout={() => setAuxPop(true)}
-            focusTurn={traceTurn} />
+            focusTurn={traceTurn} onPreview={openPreview} />
         )}
         {auxOpen && auxPop && popoutEl && createPortal(
           <LiveAuxPanel store={chatStore} onClose={() => { setAuxPop(false); setAuxOpen(false); }} onInjectFile={onInjectFile} onGoSettings={onGoSettings}
             sessionId={activeId}
             tab={auxTab} onTabChange={setAuxTab} onPopout={() => setAuxPop(false)} inPopout
-            focusTurn={traceTurn} />,
+            focusTurn={traceTurn} onPreview={openPreview} />,
           popoutEl
         )}
       </div>
 
       <ContextMenu menu={msgMenu.menu} onClose={msgMenu.close} />
+      <FilePreviewModal path={previewPath} onClose={() => setPreviewPath(null)} />
 
       <LiveStatusBar store={chatStore} mode={mode} onSwitchMode={switchMode} />
 
@@ -2098,7 +2265,9 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
             return;
           }
           try {
-            await api.respond(payload);
+            const { remember, ...rest } = payload || {};
+            if (remember) autoAllowRef.current.add(String(remember));
+            await api.respond(rest);
           } catch (e) { silentWarn(e, "ChatPage"); }
         }}
       />

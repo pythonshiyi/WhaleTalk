@@ -111,16 +111,14 @@ export default function StatusBar({ mode, onSwitchMode, generating, generatingTe
         >
           <span className="st-live-dot" />
         </span>
-        <button
-          type="button"
+        <span
           className={`st-mode ${isTask ? "st-mode-task" : "st-mode-dialog"}`}
-          onClick={() => onSwitchMode && onSwitchMode(isTask ? "dialog" : "task")}
-          title={isTask ? "任务模式 · 点击切换为对话" : "对话模式 · 点击切换为任务"}
-          aria-label="切换工作模式"
+          title={isTask ? "任务模式（在会话顶栏切换）" : "对话模式（在会话顶栏切换）"}
+          aria-label={isTask ? "当前任务模式" : "当前对话模式"}
         >
           <Icon name={isTask ? "zap" : "message"} size={11} />
           {isTask ? "任务" : "对话"}
-        </button>
+        </span>
         {status?.privacy && (
           <span className="st-chip st-chip-mute" title="隐私模式已开启（不写入快照/会话/记忆/统计）">
             <Icon name="lock" size={11} /> 隐私

@@ -1325,7 +1325,7 @@ const dlvTypeOf = (name) => DLV_TYPE_BY_EXT[extOf(name)] || "other";
 const dlvMetaOf = (t) => DLV_TYPES.find((x) => x.id === t) || DLV_TYPES[DLV_TYPES.length - 1];
 const dlvNorm = (p) => String(p || "").replace(/\\/g, "/").toLowerCase();
 
-export function DeliverablesSection({ products, items, onGoFiles, onInject }) {
+export function DeliverablesSection({ products, items, onGoFiles, onInject, onPreview }) {
   const [groupBy, setGroupBy] = React.useState("type");
   const [typeFilter, setTypeFilter] = React.useState("all");
   const [hideCode, setHideCode] = React.useState(true);
@@ -1381,6 +1381,7 @@ export function DeliverablesSection({ products, items, onGoFiles, onInject }) {
           <span className="dlv-meta">{[mt.label, d.size_label || "", d.mtime_label || ""].filter(Boolean).join(" · ")}</span>
         </span>
         <span className="dlv-ops">
+          {onPreview && <MiniBtn icon="eye" label="预览" onClick={() => onPreview(d.path)} />}
           <MiniBtn icon="external" label="打开" onClick={() => api.openFile(d.path).catch(() => {})} />
           <MiniBtn icon="folder-open" label="定位" onClick={() => api.openDir(d.path).catch(() => {})} />
           <MiniBtn icon="copy" label="复制路径" onClick={() => copyText(d.path).catch(() => {})} />
@@ -1456,7 +1457,7 @@ export function DeliverablesSection({ products, items, onGoFiles, onInject }) {
 }
 
 
-function ActivityTab({ activity, products, onGoFiles, onInject, active, sessionId }) {
+function ActivityTab({ activity, products, onGoFiles, onInject, active, sessionId, onPreview }) {
   const [fullResult, setFullResult] = React.useState({});
   const [copied, setCopied] = React.useState("");
   const [expanded, setExpanded] = React.useState(null);
@@ -1536,7 +1537,7 @@ function ActivityTab({ activity, products, onGoFiles, onInject, active, sessionI
 
   return (
     <div className="aux-tab">
-      <DeliverablesSection products={prodList} items={dlvItems} onGoFiles={onGoFiles} onInject={onInject} />
+      <DeliverablesSection products={prodList} items={dlvItems} onGoFiles={onGoFiles} onInject={onInject} onPreview={onPreview} />
 
       {hasEvents && (
         <section className="act-events">
@@ -1711,7 +1712,7 @@ const TABS = [
   { id: "procs", icon: "terminal", label: "进程" },
 ];
 
-export default function AuxPanel({ onClose, onInjectFile, activity, products, sessionId, tab, onTabChange, onPopout, inPopout, focusTurn = -1, onGoSettings }) {
+export default function AuxPanel({ onClose, onInjectFile, activity, products, sessionId, tab, onTabChange, onPopout, inPopout, focusTurn = -1, onGoSettings, onPreview }) {
   const isControlled = tab != null && typeof onTabChange === "function";
   const [internalTab, setInternalTab] = React.useState("params");
   const curTab = isControlled ? tab : internalTab;
@@ -1845,7 +1846,7 @@ export default function AuxPanel({ onClose, onInjectFile, activity, products, se
           <TracePanel activity={activity} focusTurn={focusTurn} active={curTab === "trace"} />
         </div>
         <div role="tabpanel" id="auxpane-activity" aria-labelledby="auxtab-activity" className="aux-pane" hidden={curTab !== "activity"}>
-          <ActivityTab activity={activity} products={products || []} onGoFiles={() => selectTab("files")} onInject={onInjectFile} active={curTab === "activity"} sessionId={sid} />
+          <ActivityTab activity={activity} products={products || []} onGoFiles={() => selectTab("files")} onInject={onInjectFile} active={curTab === "activity"} sessionId={sid} onPreview={onPreview} />
         </div>
         <div role="tabpanel" id="auxpane-params" aria-labelledby="auxtab-params" className="aux-pane" hidden={curTab !== "params"}>
           <ParamsTab active={curTab === "params"} />

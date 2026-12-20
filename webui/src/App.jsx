@@ -3,6 +3,8 @@ import { flushSync } from "react-dom";
 import Sidebar from "./components/Sidebar.jsx";
 import FirstRunPage from "./components/FirstRunPage.jsx";
 import ChatPage, { BackendBanner } from "./components/ChatPage.jsx";
+import ShortcutsHelp from "./components/ShortcutsHelp.jsx";
+import { applyAccent, getAccentId } from "./accent.js";
 import DepsBanner from "./components/DepsBanner.jsx";
 import InstallBanner from "./components/InstallBanner.jsx";
 import CommandPalette from "./components/CommandPalette.jsx";
@@ -132,13 +134,56 @@ export default function App() {
   // 体验：全局命令面板与会话页的浮层互斥，避免遮罩叠加后点击无响应
   useOverlayExclusive("global-cmd", cmdOpen, () => setCmdOpen(false));
   const [runningJobs, setRunningJobs] = React.useState([]);
+  const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = React.useState(() => {
+    try { return localStorage.getItem("whaletalk.sidebar.collapsed") === "1"; } catch { return false; }
+  });
+  React.useEffect(() => {
+    try { localStorage.setItem("whaletalk.sidebar.collapsed", sidebarCollapsed ? "1" : "0"); } catch (e) { silentWarn(e, "App"); }
+  }, [sidebarCollapsed]);
 
   React.useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
+    // 主题：支持 "auto" 跟随系统浅色/深色；其它值直接对应 data-theme
+    const resolve = () => {
+      if (theme !== "auto") return theme;
+      try {
+        const light = typeof window.matchMedia === "function"
+          && window.matchMedia("(prefers-color-scheme: light)").matches;
+        return light ? "arctic" : "starfield";
+      } catch (e) { return "starfield"; }
+    };
+    document.documentElement.setAttribute("data-theme", resolve());
     try {
       localStorage.setItem(THEME_KEY, theme);
     } catch (e) { silentWarn(e, "App"); }
+    if (theme !== "auto" || typeof window.matchMedia !== "function") return undefined;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const onMq = () => document.documentElement.setAttribute("data-theme", resolve());
+    if (mq.addEventListener) mq.addEventListener("change", onMq);
+    else if (mq.addListener) mq.addListener(onMq);
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener("change", onMq);
+      else if (mq.removeListener) mq.removeListener(onMq);
+    };
   }, [theme]);
+
+  // 自定义强调色：首次挂载应用已保存色板；设置页改色通过 window 事件即时生效（无需刷新）
+  React.useEffect(() => {
+    applyAccent(getAccentId());
+    const onAccent = (e) => applyAccent((e && e.detail) || getAccentId());
+    window.addEventListener("whaletalk:accent", onAccent);
+    return () => window.removeEventListener("whaletalk:accent", onAccent);
+  }, []);
+
+  // PWA：捕获 beforeinstallprompt（设置页「安装到桌面」按钮按需触发；不支持的环境按钮隐藏）
+  React.useEffect(() => {
+    const onPrompt = (e) => {
+      e.preventDefault();
+      try { window.__wtInstallPrompt = e; } catch (err) { /* ignore */ }
+    };
+    window.addEventListener("beforeinstallprompt", onPrompt);
+    return () => window.removeEventListener("beforeinstallprompt", onPrompt);
+  }, []);
 
   React.useEffect(() => {
     try {
@@ -296,6 +341,18 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && key === "k") {
         e.preventDefault();
         setCmdOpen((v) => !v);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && key === "b") {
+        e.preventDefault();
+        setSidebarCollapsed((v) => !v);
+        return;
+      }
+      const tag = (e.target && e.target.tagName) || "";
+      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!(e.target && e.target.isContentEditable);
+      if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "?" || (e.shiftKey && key === "/"))) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -330,8 +387,10 @@ export default function App() {
           <FlashProvider>
             <ToastProvider>
               <DialogHost />
+              <ShortcutsHelp open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
               <div className="app">
-                <Sidebar page={page} onPage={goPage} onNavigate={navigate} runningCount={runningJobs.length} />
+                <Sidebar page={page} onPage={goPage} onNavigate={navigate} runningCount={runningJobs.length}
+                  collapsed={sidebarCollapsed} onToggleCollapse={() => setSidebarCollapsed((v) => !v)} />
                 <main className="app-main">
                   <BackendBanner />
                   <InstallBanner />
@@ -369,6 +428,7 @@ export default function App() {
                       <ChatPage
                         onGoWorkbench={() => runPageChange("workbench")}
                         onGoSettings={goSettings}
+                        onGoCreate={() => { runPageChange("create", () => { setCreateTab("personas"); }); }}
                         applyPrompt={applyPrompt}
                         onApplyDone={() => setApplyPrompt(null)}
                         openSessionId={openSessionId}
