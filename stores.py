@@ -4,7 +4,6 @@
 经验库（成功模式/失败记忆/任务日志）已整体移除。
 """
 import functools
-import hashlib
 import json
 import logging
 import os

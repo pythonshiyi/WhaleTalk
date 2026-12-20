@@ -105,8 +105,6 @@ class _JobH(api_server._Handler):
 
 
 def _stub_pipeline(monkeypatch):
-    monkeypatch.setattr(api_server._Handler, "_client_from_cfg",
-                        lambda self, body: (_MemoClient(), {}))
     monkeypatch.setattr(api_server._Handler, "_budget_block", lambda self, cfg: None)
     monkeypatch.setattr(api_server._Handler, "_chat_kwargs", lambda self, body, cfg: {})
     monkeypatch.setattr(api_server._Handler, "_quiet_mode", lambda self, body, cfg: False)

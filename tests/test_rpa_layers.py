@@ -6,7 +6,6 @@
 import sys
 import types
 
-import pytest
 from PIL import Image
 
 import deepseek_client as dc

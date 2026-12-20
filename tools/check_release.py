@@ -51,6 +51,9 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 HEADING_VERSION = re.compile(r"^##\s+(?:\[)?v?(\d+\.\d+\.\d+)(?:\])?")
 HEADING_UNRELEASED = re.compile(r"^##\s*未发版")
 UNRELEASED_DATED = re.compile(r"^##\s*未发版（(\d{4}-\d{2}-\d{2})）")
+# 未发版小节内的子标题不得出现 vX.Y(.Z) 版本号：未发布改动不是版本，不得伪装成已发版
+SUBHEADING_RE = re.compile(r"^#{3,6}\s")
+SUBHEADING_VERSION_RE = re.compile(r"(?<![0-9A-Za-z.])v\d+\.\d+(?:\.\d+)?(?![0-9A-Za-z])")
 
 
 def read_version() -> str:
@@ -99,9 +102,32 @@ def unreleased_sections(text: str) -> list[tuple[int, str, str | None]]:
     return out
 
 
-def unreleased_discipline_errors(text: str, today: _dt.date) -> list[str]:
-    """未发版纪律：带日期、数量上限、积压时长上限。"""
+def unreleased_heading_version_errors(text: str) -> list[str]:
+    """「未发版」小节内的子标题不得带 vX.Y(.Z) 版本号。
+
+    历史问题：未发版小节里写着「### 第 4 轮 B 起步（v3.36）」……（v3.30），
+    实际 VERSION 仍是 3.29.0，文档读者会把未发布内容误当成已发布版本。
+    """
     errors: list[str] = []
+    in_unreleased = False
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if line.startswith("## "):
+            in_unreleased = bool(HEADING_UNRELEASED.match(line))
+            continue
+        if not in_unreleased or not SUBHEADING_RE.match(line):
+            continue
+        m = SUBHEADING_VERSION_RE.search(line)
+        if m:
+            errors.append(
+                f"CHANGELOG 第 {lineno} 行：未发版小节的子标题出现版本号 {m.group(0)}"
+                f"（未发布内容不得标成版本号，请改写为「第 N 轮/代号」）：{line.strip()[:60]}"
+            )
+    return errors
+
+
+def unreleased_discipline_errors(text: str, today: _dt.date) -> list[str]:
+    """未发版纪律：带日期、数量上限、积压时长上限、子标题不得带版本号。"""
+    errors: list[str] = unreleased_heading_version_errors(text)
     sections = unreleased_sections(text)
     if not sections:
         return errors

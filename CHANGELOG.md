@@ -2,9 +2,18 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
-## 未发版（2026-12-17）—— 🔑 首启 Key 向导 + 🧯 错误分级与一键处置
+## v3.30.0（2026-12-20）—— 🧹 P0 清债 · 🔑 首启 Key 向导 · 🧯 错误分级 · 运行时可观测性
 
-### 🧱 第 4 轮 B 起步：显式 Runtime + SQLite(WAL) 存储 + api/jobs 领域迁出（v3.36）
+### 🧹 P0 清债：清理经验库移除残留 + 统一发布口径（2026-12-20）
+
+- **删除经验库移除后的破损死代码**：`task_plan.py` 中 `_jaccard` / `_path_basename` / `_collect_slot_values` / `_templatize_arg` / `extract_slots` 五个无调用方的遗留函数（引用已删除的 `SLOT_VALUE_MAX`、`_template_value_kind`，触发 ruff `F821`，导致 CI 关键 lint 在 HEAD 失败）连同 160 余行残留代码与空行一并清理（净删 163 行）。
+- **失效测试桩**：`tests/test_p0_fixes.py` 的 `_stub_pipeline` 中引用未定义 `_MemoClient` 的 `_client_from_cfg` 替换行（随即被调用方覆盖、从未执行）删除。
+- **重复字典键**：`api_server._TOOL_DOMAIN` 中 `subagent_run` / `team_run` 同时出现在「开发与测试」与「AI 与智能」，按 `TOOL_GROUPS`（💻 编程与执行）保留「开发与测试」唯一条目。
+- **静态检查全绿**：修复余下 5 处 ruff 问题（`deepseek_client.py` 空白、`setattr` 常量属性 → 直接赋值；`stores.py` 未用导入；`tests/test_rpa_layers.py` 未用导入）后 `ruff check .` 0 error。
+- **发布口径收口**：v3.29.0 之后积压的改动（原「未发版（2026-12-17）」及第 3/4 轮功能批次、self-evolve 合入的「专业作词人」角色）统一归并为 **v3.30.0**；删除未发版小节内的 `v3.30`–`v3.36` 子标题版本号。
+- **门禁加固**：`tools/check_release.py --check` 新增 error 级规则——「未发版」小节内的子标题不得出现 `vX.Y` 版本号；新增回归用例；同步 README / MODULES / AI 指南 / SECURITY 的版本与计数引用。
+
+### 🧱 第 4 轮 B 起步：显式 Runtime + SQLite(WAL) 存储 + api/jobs 领域迁出
 
 - **显式 Runtime**：新增 `runtime.py`（`Runtime` 不可变 dataclass + `configure_runtime/get_runtime/reset_runtime`），统一解析 base/data/config 与 sessions/jobs/workspace/logs/undo/uploads/archives/task_plans/stream_jobs/storage_db 路径；`api_server` 启动时配置 `RUNTIME` 并从中取 `DATA_DIR/CONFIG_PATH`，测试可显式隔离 Runtime。
 - **SQLite WAL 存储层**：新增 `storage.py`（`jobs` + `meta` 表、WAL/NORMAL/5s busy_timeout、按操作连接、异常绝不外抛）；`jobs.append_record` 成功写 JSONL 后双写 SQLite（失败不影响主链路），`jobs.get_job/list_jobs` 在 JSONL 无结果时回落 SQLite；`api_server.start_server` 初始化 `DATA_DIR/whaletalk.db` 并幂等迁移历史 `jobs/*.jsonl`。
@@ -12,7 +21,7 @@
 - 回归：新增 `tests/test_runtime_storage.py`（Runtime 路径/环境变量隔离、WAL/CRUD/迁移幂等、api.jobs 列表/详情/trace/404/running）；`tests/test_silent_except_gate.py`、`tests/test_api_routes.py`、`tests/test_jobs.py`、`tests/test_trace_persist.py` 与 E2E 冒烟全部通过。
 
 
-### 🗺 第 4 轮 A：可观测性闭环与工作流直达（v3.35）
+### 🗺 第 4 轮 A：可观测性闭环与工作流直达
 
 - **阶段时间线持久化**：`_save_session` / `_load_session_messages` 白名单新增 `stages`（phase + elapsed_ms + 60 字内文案，最多 96 条）；`ChatPage` 的 `toSavedStages` 随会话保存 `stageLog`，重开历史会话由 `pickSession` 恢复 `stageLog`，TracePanel 在刷新/重开后仍能回放阶段瀑布；仅有阶段日志（无工具）的轮次也进入轨迹面板，`total_ms` 提供末段时长。
 - **作业执行轨迹 API**：`jobs.fold_stages(events)` 从作业事件流提取阶段时间线，`build_record` 写入 `stages`；新增 `GET /v1/jobs/<id>/trace`（阶段 + 步骤 + 用量 + 状态），`api.js` 增加 `jobTrace(id)`。
@@ -22,7 +31,7 @@
 - 回归：新增 `tests/test_trace_persist.py`、`webui/tests/round4a.test.mjs`；前端 44/44 套件、typecheck、build、E2E 冒烟、相关 pytest 全部通过。
 
 
-### 🔭 全链路阶段可观测性（v3.34）：阶段时间线瀑布 + 作业耗时戳
+### 🔭 全链路阶段可观测性：阶段时间线瀑布 + 作业耗时戳
 
 - **后端**：`/v1/chat/stream` 的 `stage` 事件追加 `elapsed_ms`（距作业创建毫秒），不改变既有字段；作业阶段从连接 → 规划 → 思考 → 工具 → 输出均有精确时间点。
 - **前端**：`ChatPage` 的 `onStage` 维护 `stageLog`（最多 96 条，随流式消息驻留内存）；`computeLiveActivity` 把阶段日志附加到活动轮次。
@@ -30,7 +39,7 @@
 - 回归：新增 `webui/tests/stageTrace.test.mjs`；`tests/test_chat_jobs.py` 增加 `elapsed_ms` 断言；前端 43/43 套件、typecheck、build、E2E 冒烟全部通过。
 
 
-### 🧭 体验闭环二期：命令面板 3.0 / 执行瀑布 / 可访问性与控件精修（v3.33）
+### 🧭 体验闭环二期：命令面板 3.0 / 执行瀑布 / 可访问性与控件精修
 
 - **命令面板 3.0**：新增 `commandSearch.js`（直接子串 / 子序列模糊评分 / 命中片段拆分）；条目支持拼音别名（`py` 字段）；空查询展示「最近使用」（localStorage 记忆）、「快捷动作」（新建对话、切换主题、配置 API Key、调整预算、任务记录、指令库、资产）、页面与设置直达；命中片段 `<mark>` 高亮；完整键盘导航（↑↓/Home/End/Enter/Esc、IME 合成保护、活动项滚动可见）、`useFocusTrap` + combobox/listbox/option ARIA；`App.navigate` 支持 `newChat`（ChatPage `__new__` 复位新会话）与主题切换动作。
 - **执行瀑布（TracePanel）**：`traceModel.buildWaterfall(steps)` 纯函数按耗时比例生成阶段时间条（最小可见宽度/运行中呼吸/失败闪烁/悬浮提示/`role="img"` 说明），每轮工具执行直观展示耗时占比。
@@ -40,7 +49,7 @@
 - **回归**：新增 `webui/tests/commandSearch.test.mjs`、`webui/tests/round3Ux.test.mjs`；`tools/ui_smoke_e2e.py` 扩展验证 Ctrl+K 拼音匹配「zhuti」→ 切换主题 → 新建对话 → 最近使用记录。前端 42/42 套件、typecheck、build、E2E 冒烟全部通过。
 
 
-### ⚡ 优先级 1：流式状态下沉 + 增量 Markdown + 有界虚拟列表（v3.32）
+### ⚡ 优先级 1：流式状态下沉 + 增量 Markdown + 有界虚拟列表
 
 - **流式状态外部化**：新增 `webui/src/chatStore.js`（`createChatStore` + `useSyncExternalStore` 细粒度 hooks），`msgs / busy / genState / genTps` 从 `ChatPage` 根组件抽离；新增 `ChatMessages`、`LiveStatusBar`、`LiveAuxPanel`、`LiveContextPanel`、`LiveTimelinePanel`、`LiveStarPanel` 订阅子树，流式 token 刷新时根组件、顶栏、侧栏与各类弹层不再逐帧重渲染；`msgsRef` 与 store 同源（同步语义，保存/续写/兜底零延迟）。
 - **增量 Markdown 解析**：`mdParser.js` 新增 `createStreamingMarkdownParser()`——按空白行（避开围栏代码 / 列表 / 引用 / 表格 / 脚注 / details）计算安全边界，复用已完成前缀块，只重解析尾部未闭合块；`Markdown` 在流式时走增量、终态全量解析并重置增量状态，逐字符等价性测试通过；基准（24k 文档 / 260 帧）解析总耗时约降 48%（1.94×）。
@@ -49,7 +58,7 @@
 - 回归：`webui/tests/renderPerf.test.mjs` 扩充增量解析等价/前缀复用、`chatStore` 同步语义、有界窗口与 root 隔离断言；前端 40/40 套件、typecheck、build、E2E 冒烟、perf 基准全部通过。
 
 
-### 🧭 页面统一视觉 + View Transitions + 前端渲染性能（v3.31）
+### 🧭 页面统一视觉 + View Transitions + 前端渲染性能
 
 - **设置 / 工作台 / 创作 / 能力页统一视觉**：页面标题渐变 + 底部分隔光条；统一分段胶囊标签（`.ab-tabs/.ab-tab`）；卡片统一 16px 圆角、渐变表面、内高光与悬浮光晕过渡；区块标题统一发光竖条；设置导航玻璃卡 + 选中流光条；工作台总览条/快捷行动图标胶囊；角色卡头像悬浮弹性缩放与渐入；搜索/筛选控件统一圆角与聚焦反馈。
 - **页面切换过渡（View Transitions API）**：`App.jsx` 新增 `runPageChange()`（`document.startViewTransition` + `flushSync`），切页时页面区域 `view-transition-name: app-page` 做旧页淡出上移 + 新页上浮，侧栏/状态栏保持静止；不支持或 `prefers-reduced-motion` 时自动直接切换；空闲预取 `Pages` / `CreatePage` 懒加载 chunk；所有页面切换入口统一收敛到 `runPageChange`。
@@ -58,7 +67,7 @@
 - 回归：`webui/tests/renderPerf.test.mjs`；无头 Chromium E2E 验证 View Transition 4 次触发、会话打开/切换/发送正常、140 条长会话窗口加载与回到底部正常。
 
 
-### 🎨 UI 视觉与动效升级（v3.30 第一批：光感层次 · 微交互 · 沉浸空态）
+### 🎨 UI 视觉与动效升级（光感层次 · 微交互 · 沉浸空态）
 
 - **整体氛围**：对话区层叠极光背景（主题 token 自适应 6 套主题）；全局细圆滚动条与选区高亮；页面统一背景层次。
 - **侧栏 / 会话列表**：发光渐变 Logo 与悬浮回弹；导航选中态胶囊渐变 + 实体高光条；新建对话渐变 CTA；会话卡片选中左侧流光条、悬浮抬升与浅阴影；搜索聚焦光环。

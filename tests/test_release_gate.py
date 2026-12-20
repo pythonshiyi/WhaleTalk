@@ -206,6 +206,23 @@ def test_unreleased_without_date_fails(monkeypatch, tmp_path):
     assert _run(["--check", "--today", TODAY]) == 1
 
 
+def test_unreleased_subheading_with_version_label_fails(monkeypatch, tmp_path):
+    """未发版小节的子标题写 v3.36 之类版本号 → 必须报错（防未发布内容冒充版本）。"""
+    bad = _with_unreleased("未发版（2026-12-15）—— 新功能").replace(
+        "- 内容\n", "### 第 4 轮 B 起步（v3.36）\n\n- 内容\n", 1,
+    )
+    _install(monkeypatch, tmp_path, **{"CHANGELOG.md": bad})
+    assert _run(["--check", "--today", TODAY]) == 1
+
+
+def test_unreleased_subheading_without_version_passes(monkeypatch, tmp_path):
+    ok = _with_unreleased("未发版（2026-12-15）—— 新功能").replace(
+        "- 内容\n", "### 第 4 轮 B 起步：显式 Runtime\n\n- 内容\n", 1,
+    )
+    _install(monkeypatch, tmp_path, **{"CHANGELOG.md": ok})
+    assert _run(["--check", "--today", TODAY]) == 0
+
+
 def test_future_unreleased_date_fails(monkeypatch, tmp_path):
     _install(
         monkeypatch, tmp_path,
