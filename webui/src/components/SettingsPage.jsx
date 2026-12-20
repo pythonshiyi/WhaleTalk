@@ -17,8 +17,8 @@ const TAB_INDEX = [
   { id: "service", label: "🔌 外部服务", keys: "服务 外部 连接 webhook 工作流" },
   { id: "wechat", label: "📝 公众号写作", keys: "公众号 写作 字数 受众 风格 信源 选题 草稿" },
   { id: "channels", label: "🔌 接入通道", keys: "QQ Telegram 通道 接入 平台 机器人" },
-  { id: "persona", label: "🧠 系统人格与工具", keys: "人格 角色 工具 插件 提示词 能力" },
-  { id: "notice", label: "🔔 通知、安全与权限", keys: "通知 安全 权限 黑名单 审批 提示音 朗读 语音" },
+  { id: "persona", label: "🧠 角色预设与工具", keys: "角色 角色卡 角色预设 人格 系统提示词 工具 插件 提示词 能力 自定义角色" },
+  { id: "notice", label: "🔔 安全、权限与通知", keys: "通知 安全 权限 黑名单 审批 谨慎模式 零审批 提示音 朗读 语音" },
   { id: "look", label: "🎨 外观", keys: "外观 主题 密度 字号 字体 界面" },
   { id: "deps", label: "🔌 可选能力", keys: "可选能力 依赖 安装 组件 浏览器 语音转写 二维码 rar" },
   { id: "adv", label: "⚙ 高级", keys: "高级 备份 更新 清理 流程 检查点 知识库 审计 工具链" },
@@ -1046,7 +1046,7 @@ function AuditBlock() {
 }
 
 // ── 设置页主组件 ────────────────────────────────────
-export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession, quietMode, onToggleQuiet, tab: tabProp, onTab, focusField, onFocusDone }) {
+export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, onOpenSession, quietMode, onToggleQuiet, tab: tabProp, onTab, focusField, onFocusDone }) {
   const { theme, setTheme } = React.useContext(ThemeContext);
   const { density, setDensity, fontSize, setFontSize } = React.useContext(DisplayContext);
   const [mode, setMode] = React.useState(() => {
@@ -1302,18 +1302,59 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
     { id: "service", icon: "server", text: "外部服务" },
     { id: "wechat", icon: "pencil", text: "公众号写作" },
     { id: "channels", icon: "globe", text: "接入通道" },
-    { id: "persona", icon: "brain", text: "系统人格与工具" },
-    { id: "notice", icon: "shield", text: "通知、安全与权限" },
+    { id: "persona", icon: "brain", text: "角色预设与工具" },
+    { id: "notice", icon: "shield", text: "安全、权限与通知" },
     { id: "look", icon: "palette", text: "外观" },
     { id: "deps", icon: "package", text: "可选能力" },
     { id: "adv", icon: "settings", text: "高级" },
   ];
+  // 高级模式 9 个分类按用途分组展示（减少平铺噪音）；角色预设 / 安全权限在简单模式也有直达入口
+  const TAB_GROUPS = [
+    { label: "模型与连接", ids: ["model", "service"] },
+    { label: "内容与渠道", ids: ["wechat", "channels"] },
+    { label: "角色与工具", ids: ["persona"] },
+    { label: "安全与隐私", ids: ["notice"] },
+    { label: "外观与系统", ids: ["look", "deps", "adv"] },
+  ];
+  const TAB_BY_ID = Object.fromEntries(TABS.map((t) => [t.id, t]));
+  // 从搜索提示「前往某分类」跳转时清空搜索词：否则旧关键词会继续过滤目标分类，看起来像空白页
+  const openTab = (id) => {
+    setMode("advanced");
+    setSearch("");
+    try { localStorage.setItem("whaletalk.settingmode", "advanced"); } catch (e) { silentWarn(e, "SettingsPage"); }
+    setTab(id);
+  };
+  const searchBar = (
+    <div className="set-searchbar">
+      <input
+        ref={searchRef}
+        className="set-select set-combo"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        placeholder="🔍 搜索设置（如：角色、权限、谨慎模式、语音、备份…）"
+      />
+      {search && <button className="msg-op" aria-label="清空搜索" title="清空搜索" onClick={() => setSearch("")}>✕</button>}
+    </div>
+  );
+  const simpleMatchedTabs = q ? TAB_INDEX.filter((t) => t.keys.toLowerCase().includes(q)) : [];
+  const simpleSearchHint = q ? (
+    simpleMatchedTabs.length > 0 ? (
+      <div className="set-search-hint">
+        🔎 相关设置位于：
+        {simpleMatchedTabs.map((t) => (
+          <button key={t.id} className="msg-op" style={{ marginLeft: 8 }} onClick={() => openTab(t.id)}>前往 {t.label}</button>
+        ))}
+      </div>
+    ) : (
+      <div className="set-search-hint">没有匹配的设置项，换个关键词试试</div>
+    )
+  ) : null;
 
   return (
     <div className="page">
       <div className="page-head">
         <h1>设置</h1>
-        <p>简单模式一键预设 · 高级模式全参数自定义</p>
+        <p>简单模式一键预设 · 高级模式全参数自定义（角色预设与安全权限在两种模式都可直达）</p>
       </div>
       <div className="set-modebar">
         <button className={`ab-tab ${mode === "simple" ? "ab-tab-on" : ""}`} onClick={() => { setMode("simple"); try { localStorage.setItem("whaletalk.settingmode", "simple"); } catch (e) { silentWarn(e, "SettingsPage"); } }}>
@@ -1326,6 +1367,38 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
 
       {mode === "simple" ? (
         <div className="svc-wrap">
+          {searchBar}
+          {simpleSearchHint}
+          <div className="svc-title">🧭 常用设置直达</div>
+          <div className="set-card">
+            <div className="svc-title" style={{ fontSize: "var(--fs-xs)", opacity: .7, marginBottom: 8 }}>高频入口（点开自动切到高级模式对应分类）</div>
+            <div className="set-quick-grid">
+              <button className="preset-card" onClick={() => openTab("persona")}>
+                <b>🎭 角色预设与工具</b>
+                <span>系统提示词角色（专业作词人等）、工具开关</span>
+              </button>
+              <button className="preset-card" onClick={() => openTab("notice")}>
+                <b>🛡 安全与权限</b>
+                <span>谨慎模式（高危操作先问你）、黑名单、语音与通知</span>
+              </button>
+              <button className="preset-card" onClick={() => openTab("look")}>
+                <b>🎨 外观与主题</b>
+                <span>主题、消息密度、字号</span>
+              </button>
+              <button className="preset-card" onClick={() => openTab("deps")}>
+                <b>🔌 可选能力</b>
+                <span>Piper 本地语音、语音转写等按需安装</span>
+              </button>
+              <button className="preset-card" onClick={() => openTab("adv")}>
+                <b>⚙ 备份与高级</b>
+                <span>备份恢复、更新、清理与检查点</span>
+              </button>
+              <button className="preset-card" onClick={() => onGoPersona?.()}>
+                <b>🎭 角色卡（小鲸 / 阿岚…）</b>
+                <span>去「创作 → 角色卡」管理；仅对话模式生效</span>
+              </button>
+            </div>
+          </div>
           <div className="svc-title">⚡ 一键预设（按场景直接选）</div>
           <div className="preset-grid">
             {PRESETS.map((p) => (
@@ -1384,22 +1457,13 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
         </div>
       ) : (
         <>
-          <div className="set-searchbar">
-            <input
-              ref={searchRef}
-              className="set-select set-combo"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="🔍 搜索设置（如：依赖、大脑、语音、备份…）"
-            />
-            {search && <button className="msg-op" aria-label="清空搜索" title="清空搜索" onClick={() => setSearch("")}>✕</button>}
-          </div>
+          {searchBar}
           {q && (
             matchedOtherTabs.length > 0 ? (
               <div className="set-search-hint">
                 🔎 相关设置位于：
                 {matchedOtherTabs.map((t) => (
-                  <button key={t.id} className="msg-op" style={{ marginLeft: 8 }} onClick={() => setTab(t.id)}>前往 {t.label}</button>
+                  <button key={t.id} className="msg-op" style={{ marginLeft: 8 }} onClick={() => openTab(t.id)}>前往 {t.label}</button>
                 ))}
               </div>
             ) : (
@@ -1408,11 +1472,20 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
           )}
           <div className="set-layout">
             <div className="set-nav" role="tablist" aria-label="设置分类">
-              {TABS.map((t) => (
-                <button key={t.id} role="tab" aria-selected={tab === t.id} className={`set-nav-item ${tab === t.id ? "set-nav-item-on" : ""}`} onClick={() => setTab(t.id)}>
-                  <span className="set-nav-icon" aria-hidden="true"><Icon name={t.icon} size={16} /></span>
-                  <span>{t.text}</span>
-                </button>
+              {TAB_GROUPS.map((g) => (
+                <div className="set-nav-group" key={g.label}>
+                  <div className="set-nav-group-title">{g.label}</div>
+                  {g.ids.map((id) => {
+                    const t = TAB_BY_ID[id];
+                    if (!t) return null;
+                    return (
+                      <button key={t.id} role="tab" aria-selected={tab === t.id} className={`set-nav-item ${tab === t.id ? "set-nav-item-on" : ""}`} onClick={() => setTab(t.id)}>
+                        <span className="set-nav-icon" aria-hidden="true"><Icon name={t.icon} size={16} /></span>
+                        <span>{t.text}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               ))}
             </div>
             <div className="set-content">
@@ -1517,7 +1590,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
             {tab === "persona" && (
               <div className="set-card">
               <>
-                <Row label="🎭 角色" desc="切换即换系统提示词（影响前缀缓存）">
+                <Row label="🎭 角色预设（系统提示词）" desc="切换即换全局系统提示词（影响前缀缓存），任务模式也生效；角色卡（小鲸/阿岚/专业作词人等）仅对话模式生效，在「创作 → 角色卡」">
                   <select className="set-select" value={currentRole} onChange={(e) => {
                     const r = roles.find((x) => x.name === e.target.value);
                     if (r) saveField({ system_prompt: r.prompt });
@@ -1526,8 +1599,11 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
                     {cfg.system_prompt && !roles.some((r) => r.prompt === cfg.system_prompt) && <option value="自定义">自定义</option>}
                   </select>
                 </Row>
+                <Row label="💬 角色卡（仅对话模式）" desc="小鲸 / 阿岚 / 星野 / 专业作词人 —— 按会话绑定，带开场白与角色记忆">
+                  <button className="msg-op" onClick={() => onGoPersona?.()}>去「创作 → 角色卡」管理 →</button>
+                </Row>
                 <div className="svc-group" style={{ marginTop: 8 }}>
-                  <div className="svc-title">🛠 自定义角色管理</div>
+                  <div className="svc-title">🛠 自定义角色预设</div>
                   {roles.filter((r) => !["通用角色", "智能体", "翻译官", "代码评审专家", "面试官", "写作润色师", "专业作词人", "心理咨询伙伴", "周报助手"].includes(r.name)).map((r) => (
                     <div className="svc-prompt-row" key={roles.indexOf(r)}>
                       <input className="set-select set-combo" value={r.name} placeholder="角色名" onChange={(e) => setRoles(roles.map((x, j) => (j === roles.indexOf(r) ? { ...x, name: e.target.value } : x)))} />
@@ -1540,15 +1616,15 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
                     </div>
                   ))}
                   <div className="svc-actions">
-                    <button className="confirm-btn" onClick={() => setRoles([...roles, { name: "新角色", prompt: "", thinking: "high", desc: "", category: "我的" }])}>
-                      ＋ 新增角色
+                    <button className="confirm-btn" onClick={() => setRoles([...roles, { name: "新角色预设", prompt: "", thinking: "high", desc: "", category: "我的" }])}>
+                      ＋ 新增角色预设
                     </button>
                     <button className="confirm-btn confirm-primary" onClick={async () => {
                       const clean = roles.filter((r) => !["通用角色", "智能体", "翻译官", "代码评审专家", "面试官", "写作润色师", "专业作词人", "心理咨询伙伴", "周报助手"].includes(r.name));
                       const d = await api.saveRoles(clean).catch(() => null);
-                      if (d && d.ok) setTip("角色已保存");
+                      if (d && d.ok) setTip("角色预设已保存");
                     }}>
-                      💾 保存角色
+                      💾 保存角色预设
                     </button>
                   </div>
                 </div>
@@ -1574,7 +1650,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
                   <NumInput min={0} max={10000} step={50} field="monthly_budget" value={cfg.monthly_budget || 0} onChange={(v) => saveField({ monthly_budget: v })} />
                 </Row>
                 <Toggle on={!!cfg.block_on_budget} label="⛔ 达预算阻止发送" desc="超过预算后拦截发送" onClick={() => saveField({ block_on_budget: !cfg.block_on_budget })} />
-                <div className="svc-title" style={{ marginTop: 18 }}>🛡 权限与黑名单</div>
+                <div className="svc-title" style={{ marginTop: 18 }}>🛡 权限、黑名单与谨慎模式</div>
                 <PermissionsPage embedded />
               </>
               </div>

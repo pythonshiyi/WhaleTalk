@@ -345,9 +345,15 @@ def _status():
         }
     except Exception:
         pass
+    try:
+        import permissions as _perm_mod
+        _cautious = bool(_perm_mod.cautious_mode())
+    except Exception:
+        _cautious = False
     return {
         "mode": mode,
         "full_auto": full_auto,
+        "cautious_mode": _cautious,
         "pure_chat": pure_chat,
         "privacy": bool(cfg.get("privacy_mode")),
         "active_dir": active_dir,

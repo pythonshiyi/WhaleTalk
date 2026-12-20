@@ -191,3 +191,41 @@ def test_overlong_key_rejected_before_network(monkeypatch):
     code, payload = call({"api_key": "x" * 600})
     assert code == 200 and payload["ok"] is False and payload["code"] == "invalid_key"
     assert _FakeOpenAI.instances == [] and ctx["saved"] == []
+
+
+# ── 首启向导：第三方网关 / 本地 Ollama（UX 优化）──────────────────────
+
+def test_third_party_gateway_pings_and_saves_base_and_model(monkeypatch):
+    call, ctx = _setup(monkeypatch, {"api_key": "sk-old", "model": "deepseek-flash",
+                                     "base_url": "https://api.deepseek.com"})
+    code, payload = call({"api_key": "sk-new", "base_url": "https://opencode.ai/zen/go/v1/",
+                          "model": "kimi-k3"})
+    assert code == 200 and payload["ok"] is True and payload["saved"] is True
+    assert payload["base_url"] == "https://opencode.ai/zen/go/v1"
+    assert payload["model"] == "kimi-k3"
+    saved = ctx["saved"][-1]
+    assert saved["api_key"] == "sk-new"
+    assert saved["base_url"] == "https://opencode.ai/zen/go/v1"
+    assert saved["model"] == "kimi-k3"
+    inst = _FakeOpenAI.instances[-1]
+    assert inst.kwargs["base_url"] == "https://opencode.ai/zen/go/v1"
+    assert inst.kwargs["api_key"] == "sk-new"
+
+
+def test_local_ollama_without_key_uses_placeholder(monkeypatch):
+    call, ctx = _setup(monkeypatch, {"api_key": "", "model": "deepseek-flash",
+                                     "base_url": "https://api.deepseek.com"})
+    code, payload = call({"base_url": "http://localhost:11434/v1", "model": "qwen2.5"})
+    assert code == 200 and payload["ok"] is True and payload["saved"] is True
+    assert _FakeOpenAI.instances[-1].kwargs["api_key"] == "ollama"
+    saved = ctx["saved"][-1]
+    assert saved["api_key"] == "ollama"
+    assert saved["base_url"] == "http://localhost:11434/v1"
+    assert saved["model"] == "qwen2.5"
+
+
+def test_invalid_base_url_rejected_before_network(monkeypatch):
+    call, ctx = _setup(monkeypatch, {"api_key": "sk-old", "model": "deepseek-flash"})
+    code, payload = call({"api_key": "sk-x", "base_url": "ftp://evil.example"})
+    assert code == 200 and payload["ok"] is False and payload["code"] == "invalid_base_url"
+    assert _FakeOpenAI.instances == [] and ctx["saved"] == []

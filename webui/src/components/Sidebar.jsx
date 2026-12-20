@@ -71,14 +71,17 @@ export default function Sidebar({ page, onPage, onNavigate, runningCount = 0 }) 
           <InboxButton onNavigate={onNavigate} />
           <button
             className="sb-status"
-            title={`当前模型：${status ? status.model : "…"} · 点击打开设置`}
-            aria-label="打开设置"
+            title={`当前模型：${status ? status.model : "…"}${status && status.cautious_mode ? " · 谨慎模式已开启（高危工具需确认）" : ""} · 点击打开设置`}
+            aria-label={status && status.cautious_mode ? "打开设置（谨慎模式已开启）" : "打开设置"}
             onClick={() => onPage("settings")}
           >
             <span className="sb-status-dot" aria-hidden="true" />
             <span className="sb-status-sub">
-              {status ? (status.full_auto ? "任务" : "对话") : statusErr ? "未连接" : "连接中"}
+              {status ? (status.full_auto ? "任务模式" : "对话模式") : statusErr ? "未连接" : "连接中"}
             </span>
+            {status && status.cautious_mode && (
+              <span className="sb-cautious" title="谨慎模式已开启：高危工具执行前需你确认" aria-label="谨慎模式已开启">🛡</span>
+            )}
           </button>
         </div>
       </div>

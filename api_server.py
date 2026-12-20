@@ -759,6 +759,7 @@ _DOMAIN_ICONS = {
     "系统与基础": "🖥", "文件与目录": "📁", "数据与文档": "📊", "数据库": "🗄",
     "网络与通信": "🌐", "开发与测试": "⚙", "媒体与图像": "🎨", "消息与协作": "✉",
     "桌面与自动化": "🖱", "定时与任务": "⏰", "记忆与知识": "🧠", "AI 与智能": "🤖",
+    "能力包": "📦", "其他": "🧩",
 }
 
 _DOMAIN_COLORS = {
@@ -766,6 +767,7 @@ _DOMAIN_COLORS = {
     "数据库": "#8b5cf6", "网络与通信": "#06b6d4", "开发与测试": "#ec4899",
     "媒体与图像": "#f97316", "消息与协作": "#22d3ee", "桌面与自动化": "#a3e635",
     "定时与任务": "#fbbf24", "记忆与知识": "#c084fc", "AI 与智能": "#38bdf8",
+    "能力包": "#818cf8", "其他": "#94a3b8",
 }
 
 
@@ -4744,18 +4746,21 @@ def _abilities():
     if cfg.get("full_auto"):
         enabled = {t["function"]["name"] for t in dc.TOOLS}
     buckets = {d: [] for d in _DOMAIN_ORDER}
+    buckets.setdefault("能力包", [])
     buckets.setdefault("其他", [])
     for t in dc.TOOLS:
         fn = t.get("function") or {}
         name = str(fn.get("name") or "")
-        domain = _TOOL_DOMAIN.get(name, "其他")
+        # 能力包工具统一以 p_ 为前缀（manifest 校验强制）：单独归「能力包」域，
+        # 不与 12 个工具域混算（UX：工具库 164 vs 能力包工具 5 口径清晰）
+        domain = _TOOL_DOMAIN.get(name) or ("能力包" if name.startswith("p_") else "其他")
         buckets.setdefault(domain, []).append({
             "name": name,
             "description": str(fn.get("description") or ""),
             "enabled": name in enabled,
         })
     domains = []
-    for d in _DOMAIN_ORDER + ["其他"]:
+    for d in _DOMAIN_ORDER + ["能力包", "其他"]:
         tools = buckets.get(d) or []
         if not tools:
             continue
@@ -4766,7 +4771,16 @@ def _abilities():
             "color": _DOMAIN_COLORS.get(d, "#94a3b8"),
             "tools": tools,
         })
-    return {"domains": domains, "total": len(dc.TOOLS)}
+    _pack_total = sum(
+        1 for t in dc.TOOLS
+        if str((t.get("function") or {}).get("name") or "").startswith("p_")
+    )
+    return {
+        "domains": domains,
+        "total": len(dc.TOOLS),
+        "core_total": len(dc.TOOLS) - _pack_total,
+        "pack_total": _pack_total,
+    }
 
 try:
     MAX_BODY = int(os.environ.get("WHALETALK_MAX_BODY", "1000000") or 1000000)  # 0 = 不限请求体
@@ -8074,9 +8088,11 @@ class _Handler(BaseHTTPRequestHandler):
     def _p_v1_config_test_llm(self):
         """连通性测试：用候选/已保存的 API Key 发一次最小真实请求（首次启动向导用）。
 
-        body: {"api_key": "<可选；留空=测试当前已保存的 Key>"}
-        - 只有验证通过才保存新 Key（验证失败不覆盖原有可用 Key）；
-        - 成功：200 {"ok": true, "model", "latency_ms", "saved"}；
+        body: {"api_key": "<可选；留空=测试当前已保存的 Key>",
+               "base_url": "<可选；第三方网关/本地 Ollama>", "model": "<可选；自定义模型名>"}
+        - 只有验证通过才保存（验证失败不覆盖原有可用配置）；
+        - 本地主机（localhost/127.0.0.1）无 Key 时用占位 key "ollama"（Ollama 不校验）；
+        - 成功：200 {"ok": true, "model", "latency_ms", "saved", "base_url"}；
         - 失败：200 {"ok": false, "code", "error"}（错误已归类为可操作文案，不泄露 Key）。
         """
         body = self._read_body()
@@ -8086,20 +8102,43 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             import config_utils
             import deepseek_client as dc
+            from urllib.parse import urlparse
             cfg = config_utils.mutable_config()
             new_key = str(body.get("api_key") or "").strip()
+            req_base = str(body.get("base_url") or "").strip().rstrip("/")
+            req_model = str(body.get("model") or "").strip()
             if len(new_key) > 512:
                 self._json(200, {"ok": False, "code": "invalid_key",
                                  "error": "API Key 过长——请确认只粘贴了 Key 本身", "saved": False})
                 return
-            effective_key = new_key or str(cfg.get("api_key") or "").strip()
+            if req_base and (not req_base.startswith(("http://", "https://")) or len(req_base) > 500):
+                self._json(200, {"ok": False, "code": "invalid_base_url",
+                                 "error": "网关地址需以 http:// 或 https:// 开头（≤500 字符）", "saved": False})
+                return
+            if len(req_model) > 120:
+                self._json(200, {"ok": False, "code": "invalid_model",
+                                 "error": "模型名过长（≤120 字符）", "saved": False})
+                return
+            old_base_url = str(cfg.get("base_url") or "").strip()
+            old_api_key = str(cfg.get("api_key") or "").strip()
+            old_model = str(cfg.get("model") or "").strip()
+            model = req_model or old_model or getattr(dc, "DEFAULT_MODEL", "deepseek-flash")
+            base_url = (req_base or old_base_url
+                        or getattr(dc, "DEFAULT_BASE_URL", "https://api.deepseek.com"))
+            try:
+                _host = (urlparse(base_url).hostname or "").lower()
+            except Exception:
+                _host = ""
+            _is_local = _host in ("localhost", "127.0.0.1", "::1")
+            effective_key = (
+                new_key
+                or (old_api_key if (not req_base or req_base == old_base_url) else "")
+                or ("ollama" if _is_local else "")
+            )
             if not effective_key:
                 self._json(200, {"ok": False, "code": "missing_key",
-                                 "error": "未填写 API Key", "saved": False})
+                                 "error": "未填写 API Key（本地 Ollama 可留空）", "saved": False})
                 return
-            model = str(cfg.get("model") or "").strip() or getattr(dc, "DEFAULT_MODEL", "deepseek-flash")
-            base_url = (str(cfg.get("base_url") or "").strip()
-                        or getattr(dc, "DEFAULT_BASE_URL", "https://api.deepseek.com"))
             try:
                 timeout = float(cfg.get("timeout") or 20.0)
             except (TypeError, ValueError):
@@ -8124,15 +8163,24 @@ class _Handler(BaseHTTPRequestHandler):
                                  "model": model, "saved": False})
                 return
             saved = False
-            if new_key:
-                old_base_url = str(cfg.get("base_url") or "").strip()
-                old_api_key = str(cfg.get("api_key") or "").strip()
-                old_model = str(cfg.get("model") or "").strip()
-                cfg["api_key"] = new_key
-                _sync_gateway_key(cfg, old_base_url, old_api_key, old_model, True, False)
+            if new_key or req_base or req_model:
+                if new_key:
+                    cfg["api_key"] = new_key
+                elif req_base and _is_local and req_base != old_base_url:
+                    # 本地 Ollama 无需真实 Key：用占位值避免后续请求报「未配置 Key」
+                    cfg["api_key"] = "ollama"
+                if req_base:
+                    cfg["base_url"] = req_base
+                if req_model:
+                    cfg["model"] = req_model
+                try:
+                    _sync_gateway_key(cfg, old_base_url, old_api_key, old_model,
+                                      bool(new_key or (req_base and _is_local)), bool(req_base))
+                except Exception:
+                    logger.warning("网关凭据记忆同步失败（不阻断保存）", exc_info=True)
                 if config_utils.save_config(cfg) is False:
                     self._json(200, {"ok": False, "code": "save_failed",
-                                     "error": "API Key 验证通过但加密保存失败——请检查磁盘权限或系统加密环境",
+                                     "error": "配置验证通过但加密保存失败——请检查磁盘权限或系统加密环境",
                                      "model": model, "saved": False})
                     return
                 _reset_llm_client_cache()

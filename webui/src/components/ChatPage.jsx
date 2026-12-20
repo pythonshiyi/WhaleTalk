@@ -1887,22 +1887,24 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, applyPrompt, onA
               </button>
               {/* 主操作：模式切换 + 运行开关 */}
               <div className="ch-actions">
-                {!isTask && (
-                  <label className="persona-picker" title="选择角色（只影响对话模式）">
-                    <span className="persona-picker-avatar" aria-hidden="true">{activePersona?.avatar || "🎭"}</span>
-                    <select
-                      className="persona-picker-select"
-                      value={personaId}
-                      onChange={(e) => setPersonaId(e.target.value)}
-                      aria-label="选择角色"
-                    >
-                      <option value="">无角色</option>
-                      {personas.map((p) => (
-                        <option key={p.id} value={p.id}>{p.name}</option>
-                      ))}
-                    </select>
-                  </label>
-                )}
+                <label
+                  className={`persona-picker ${isTask ? "persona-picker-disabled" : ""}`}
+                  title={isTask ? "角色卡仅在「对话」模式生效；任务模式使用系统提示词角色预设（设置 → 高级模式 → 角色预设与工具）" : "选择角色卡（仅对话模式生效）"}
+                >
+                  <span className="persona-picker-avatar" aria-hidden="true">{activePersona?.avatar || "🎭"}</span>
+                  <select
+                    className="persona-picker-select"
+                    value={personaId}
+                    disabled={isTask}
+                    onChange={(e) => setPersonaId(e.target.value)}
+                    aria-label={isTask ? "角色卡（仅对话模式生效）" : "选择角色卡（仅对话模式生效）"}
+                  >
+                    <option value="">{isTask ? "角色卡（仅对话模式）" : "无角色卡"}</option>
+                    {personas.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </label>
                 <div className="mode-switch" role="group" aria-label="工作模式">
                   <button
                     className={`mode-btn ${!isTask ? "mode-on" : ""}`}

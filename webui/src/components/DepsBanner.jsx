@@ -44,13 +44,13 @@ export default function DepsBanner({ onGoSettings }) {
   };
 
   return (
-    <div className="app-banner app-banner-info">
-      🟡 {info.n} 个可选能力未安装：{info.labels.join("、")}（不影响启动，按需安装）
-      <button style={{ marginLeft: 10 }} onClick={() => onGoSettings && onGoSettings()}>
+    <div className="app-banner app-banner-info deps-toast" role="status">
+      ⚡ 可选能力未安装：{info.n} 项（{info.labels.join("、")}）——不影响使用，按需安装
+      <button style={{ marginLeft: 8 }} onClick={() => onGoSettings && onGoSettings()}>
         去安装
       </button>
-      <button style={{ marginLeft: 10 }} onClick={dismiss}>
-        知道了
+      <button style={{ marginLeft: 8 }} onClick={dismiss} title="不再提示（记住选择）">
+        不再提示
       </button>
     </div>
   );

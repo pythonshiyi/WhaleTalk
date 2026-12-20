@@ -32,6 +32,12 @@ export default function FirstRunPage({ onDone }) {
   const [keyBusy, setKeyBusy] = React.useState(false);
   const [keyErr, setKeyErr] = React.useState("");
   const [keyInfo, setKeyInfo] = React.useState(null);  // {model, latency_ms}（本次验证结果）
+  // 首启向导也支持第三方网关 / 本地 Ollama（可选折叠区；默认仍走 DeepSeek 官方）
+  const [gwOpen, setGwOpen] = React.useState(false);
+  const [gwBase, setGwBase] = React.useState("");
+  const [gwModel, setGwModel] = React.useState("");
+  const gwBaseTrim = gwBase.trim();
+  const isLocalGw = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(gwBaseTrim);
 
   // prompt 仅接受字符串：兼容既有 onClick={finish} 传入事件对象的写法
   const finish = React.useCallback(async (prompt) => {
@@ -150,18 +156,22 @@ export default function FirstRunPage({ onDone }) {
 
   const submitKey = async () => {
     const k = keyInput.trim();
-    if (!k) {
-      setKeyErr("请先粘贴 API Key");
+    const useGw = gwOpen && !!gwBaseTrim;
+    const baseUrl = useGw ? gwBaseTrim : "";
+    const model = useGw ? gwModel.trim() : "";
+    if (!k && !(useGw && isLocalGw)) {
+      setKeyErr(useGw ? "请粘贴 API Key（本地 Ollama 可留空）" : "请先粘贴 API Key");
       return;
     }
     setKeyBusy(true);
     setKeyErr("");
     try {
-      const r = await api.testLlm(k);
+      const r = await api.testLlm(k, { baseUrl, model });
       if (r && r.ok) {
         setKeyInfo({
           model: r.model || "",
           latency_ms: Number(r.latency_ms) || 0,
+          base_url: r.base_url || "",
         });
         setKeyInput("");
         setEditingKey(false);
@@ -406,17 +416,79 @@ export default function FirstRunPage({ onDone }) {
                   >
                     更换 API Key
                   </button>
+                  <button
+                    className="confirm-btn"
+                    onClick={() => { setEditingKey(true); setGwOpen(true); setKeyErr(""); }}
+                    title="使用 OpenCode Go / Kimi / 本地 Ollama 等 OpenAI 兼容网关"
+                  >
+                    使用第三方网关 / 本地 Ollama
+                  </button>
                 </div>
               </div>
             ) : (
               <div>
+                <div style={{ marginBottom: 8 }}>
+                  <button
+                    type="button"
+                    className="msg-op"
+                    aria-expanded={gwOpen}
+                    disabled={keyBusy}
+                    onClick={() => { setGwOpen((v) => !v); if (keyErr) setKeyErr(""); }}
+                  >
+                    {gwOpen ? "▲ 收起第三方网关 / 本地 Ollama 配置" : "⚙ 使用第三方网关 / 本地 Ollama？点此配置（可选）"}
+                  </button>
+                </div>
+                {gwOpen && (
+                  <div style={{ display: "grid", gap: 8, marginBottom: 10, padding: "10px 12px", borderRadius: 10, background: "var(--bg-1)", border: "1px solid var(--border)" }}>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {[
+                        { name: "OpenCode Go", base: "https://opencode.ai/zen/go/v1", model: "deepseek-flash" },
+                        { name: "Ollama 本地（无需 Key）", base: "http://localhost:11434/v1", model: "qwen2.5" },
+                        { name: "Kimi", base: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k" },
+                      ].map((g) => (
+                        <button
+                          key={g.name}
+                          type="button"
+                          className="ab-tab"
+                          disabled={keyBusy}
+                          onClick={() => { setGwBase(g.base); setGwModel(g.model); if (keyErr) setKeyErr(""); }}
+                        >
+                          {g.name}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      className="set-select set-combo"
+                      value={gwBase}
+                      placeholder="API 网关地址 base_url（如 https://opencode.ai/zen/go/v1 或 http://localhost:11434/v1）"
+                      aria-label="API 网关地址"
+                      disabled={keyBusy}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(e) => { setGwBase(e.target.value); if (keyErr) setKeyErr(""); }}
+                    />
+                    <input
+                      className="set-select set-combo"
+                      value={gwModel}
+                      placeholder="模型名（如 deepseek-flash / qwen2.5）"
+                      aria-label="模型名"
+                      disabled={keyBusy}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(e) => { setGwModel(e.target.value); if (keyErr) setKeyErr(""); }}
+                    />
+                    <span style={{ fontSize: "var(--fs-2xs)", color: "var(--text-3)" }}>
+                      验证通过后会把网关地址与模型一并保存；本地 Ollama 的 API Key 可留空。不填写网关时默认使用 DeepSeek 官方端点。
+                    </span>
+                  </div>
+                )}
                 <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
                   <input
                     className="set-select set-combo"
                     style={{ flex: 1, minWidth: 0, padding: "10px 12px", fontSize: "var(--fs-sm)" }}
                     type={showKey ? "text" : "password"}
                     value={keyInput}
-                    placeholder="sk-…（粘贴 API Key）"
+                    placeholder={isLocalGw ? "sk-…（本地 Ollama 可留空）" : "sk-…（粘贴 API Key）"}
                     autoFocus
                     autoComplete="off"
                     spellCheck={false}
@@ -451,7 +523,7 @@ export default function FirstRunPage({ onDone }) {
                   <button
                     className="confirm-btn confirm-primary"
                     onClick={submitKey}
-                    disabled={keyBusy || !keyInput.trim()}
+                    disabled={keyBusy || (!keyInput.trim() && !(gwOpen && gwBaseTrim && isLocalGw))}
                   >
                     {keyBusy ? "正在连接模型网关…" : "验证并继续 →"}
                   </button>

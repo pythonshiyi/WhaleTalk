@@ -75,14 +75,14 @@ describe("intentToRequest", () => {
 });
 
 describe("intentSummary", () => {
-  it("可执行 + 不限步数", () => {
-    assert.equal(intentSummary({}, { taskMode: true }), "可执行 · 步数不限");
+  it("任务模式 + 不限步数", () => {
+    assert.equal(intentSummary({}, { taskMode: true }), "任务模式 · 不限步数");
   });
 
-  it("只回答 + 预算 + 时间提醒", () => {
+  it("仅回答 + 预算 + 限时", () => {
     assert.equal(
       intentSummary({ maxRounds: 20, timeBudgetMin: 5 }, { taskMode: false }),
-      "只回答 · ≤20 步 · 提醒 5 分钟",
+      "仅回答 · 最多 20 步 · 限时 5 分钟",
     );
   });
 });

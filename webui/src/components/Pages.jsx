@@ -6,13 +6,12 @@ import ToolTest from "./ToolTest.jsx";
 import EmptyState from "./EmptyState.jsx";
 import { Icon } from "./icons.jsx";
 import CapabilitiesPage from "./CapabilitiesPage.jsx";
-import PermissionsPage from "./PermissionsPage.jsx";
 import TasksPage from "./TasksPage.jsx";
 import { confirmDialog } from "../dialog.js";
 
 import { silentWarn } from "../quiet.js";
 
-export function AbilitiesPage({ initialQuery = "", onAskTool }) {
+export function AbilitiesPage({ initialQuery = "", onAskTool, onGoSecurity = null }) {
   const [open, setOpen] = React.useState(null);
   const [expanded, setExpanded] = React.useState({});
   const [tab, setTab] = React.useState("tools");
@@ -68,7 +67,8 @@ export function AbilitiesPage({ initialQuery = "", onAskTool }) {
   };
 
   const list = domains || [];
-  const domainCount = list.filter((d) => d.name !== "其他").length;
+  // 口径统一（UX）：164 个内置工具与 5 个能力包工具（p_ 前缀，运行时由能力包装载）分开计数。
+  // 旧实现把两者合计 169 显示成「工具库（169）」，与 README/文档的 164 工具口径冲突。
   const allTools = React.useMemo(() => list.flatMap((d) => (d.tools || []).map((t) => ({
     ...t,
     domain: d.name,
@@ -76,6 +76,9 @@ export function AbilitiesPage({ initialQuery = "", onAskTool }) {
     health: health[t.name] || null,
     fav: favs.has(t.name),
   }))), [list, health, favs]);
+  const packToolsCount = allTools.filter((t) => String(t.name).startsWith("p_")).length;
+  const coreToolsCount = allTools.length - packToolsCount;
+  const domainCount = list.filter((d) => d.name !== "其他" && d.name !== "能力包").length;
   const q = query.trim().toLowerCase();
   const filteredTools = allTools.filter((t) => {
     if (filter === "fav" && !t.fav) return false;
@@ -88,17 +91,20 @@ export function AbilitiesPage({ initialQuery = "", onAskTool }) {
     <div className="page">
       <div className="page-head">
         <h1>能力</h1>
-        <p>{domainCount || 12} 个能力域 · {total} 项能力 · 点击工具名可打开测试台直调</p>
+        <p>
+          {domainCount || 12} 个工具域 · {coreToolsCount} 个工具
+          {packToolsCount ? ` + ${packToolsCount} 个能力包工具` : ""} · 点击工具名可打开测试台直调
+        </p>
       </div>
       <div className="ab-tabs" role="tablist" aria-label="能力分区">
         <button role="tab" aria-selected={tab === "tools"} className={`ab-tab ${tab === "tools" ? "ab-tab-on" : ""}`} onClick={() => setTab("tools")}>
-          <Icon name="grid" size={15} /> 工具库（{total}）
+          <Icon name="grid" size={15} /> 工具库（{coreToolsCount}{packToolsCount ? ` 工具 + ${packToolsCount} 能力包` : ""}）
         </button>
         <button role="tab" aria-selected={tab === "packs"} className={`ab-tab ${tab === "packs" ? "ab-tab-on" : ""}`} onClick={() => setTab("packs")}>
           <Icon name="package" size={15} /> 能力包
         </button>
         <button role="tab" aria-selected={tab === "perms"} className={`ab-tab ${tab === "perms" ? "ab-tab-on" : ""}`} onClick={() => setTab("perms")}>
-          <Icon name="shield" size={15} /> 权限 · 黑名单
+          <Icon name="shield" size={15} /> 权限与安全
         </button>
       </div>
       {tab === "tools" && (
@@ -232,7 +238,18 @@ export function AbilitiesPage({ initialQuery = "", onAskTool }) {
         </>
       )}
       {tab === "packs" && <CapabilitiesPage embedded />}
-      {tab === "perms" && <PermissionsPage embedded />}
+      {tab === "perms" && (
+        <div className="set-card perm-summary-card">
+          <div className="svc-title" style={{ marginTop: 0 }}>🛡 权限与安全已统一收口到「设置」</div>
+          <p className="perm-note" style={{ margin: "8px 0 14px", lineHeight: 1.7 }}>
+            黑名单（禁目录 / 禁命令 / 禁网络）、审批动作与「谨慎模式」（任务模式下高危工具执行前逐项确认）
+            统一在 设置 → 高级模式 → 安全、权限与通知 中管理，此处不再重复维护一份配置，避免两处不一致。
+          </p>
+          <button className="confirm-btn confirm-primary" onClick={() => onGoSecurity?.()}>
+            打开安全、权限与通知设置 →
+          </button>
+        </div>
+      )}
       {testTool && <ToolTest name={testTool} onClose={() => setTestTool(null)} />}
       {err && <div className="empty-tip is-err">{err}</div>}
     </div>
@@ -506,7 +523,7 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
   const running = Object.values(procs || {}).filter((p) => !p.exited);
   const missingDeps = (deps || []).filter((d) => !d.ok);
   // /v1/situation 的 recent.files 是带元数据的对象；兼容旧字符串形式。
-  const recentFiles = ((files && files.recent) || []).map((f) => {
+  const recentFilesAll = ((files && files.recent) || []).map((f) => {
     if (f && typeof f === "object") {
       const p = f.path || "";
       return { ...f, path: p, name: f.name || String(p).split(/[\\/]/).pop() || "未命名文件" };
@@ -514,6 +531,11 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
     const p = String(f || "");
     return { path: p, name: p.split(/[\\/]/).pop() || "未命名文件" };
   }).filter((f) => f.path);
+  // 最近产物只展示用户交付物：工具链/依赖二进制（.exe/.dll 等，例如 pyftmerge.exe）不算产物
+  const isToolArtifact = (f) => /\.(exe|dll|pyd|pyc|sys|msi)$/i.test(f.name || "")
+    || /(^|[\\/])(site-packages|node_modules|\.venv|venv)([\\/]|$)/i.test(f.path || "");
+  const recentFiles = recentFilesAll.filter((f) => !isToolArtifact(f));
+  const hiddenArtifacts = recentFilesAll.length - recentFiles.length;
   // 快捷行动：高频（use_count）优先，不足用零次使用的补齐
   const used = (prompts || []).filter((p) => p.enabled !== false && p.use_count > 0)
     .sort((a, b) => (b.use_count || 0) - (a.use_count || 0));
@@ -532,6 +554,21 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
     try {
       await (dir ? api.openDir(path) : api.openFile(path)).catch(() => null);
     } catch (e) { silentWarn(e, "Pages"); }
+  };
+  const [backingUp, setBackingUp] = React.useState(false);
+  const doBackup = async () => {
+    if (backingUp) return;
+    setBackingUp(true);
+    try {
+      const d = await api.createBackup().catch(() => null);
+      if (d && d.ok !== false) {
+        // 乐观更新：/v1/situation 的 full_health 有短暂缓存；改用 /v1/backup 列表拿真实 mtime 立即显示
+        const bl = await api.listBackups().catch(() => null);
+        if (bl && Array.isArray(bl.backups) && bl.backups.length) setBackups(bl.backups);
+        else setBackups([{ mtime: new Date().toTimeString().slice(0, 5) }]);
+      }
+    } catch (e) { silentWarn(e, "Pages"); }
+    setBackingUp(false);
   };
   const resumeCheckpoint = () => {
     if (!checkpoint) return;
@@ -613,6 +650,11 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
           <div className="wb-hero-txt">
             <b>{backups.length ? backups[0].mtime : "未备份"}</b>
             <span>备份</span>
+            {!backups.length && (
+              <button className="pm-op wb-hero-cta" disabled={backingUp} onClick={doBackup} title="立即创建数据与配置备份（可在 设置 → 高级 → 备份 恢复）">
+                {backingUp ? "备份中…" : "立即备份"}
+              </button>
+            )}
           </div>
         </div>
         <div className="wb-hero-item" title="当前工作模式">
@@ -734,6 +776,11 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
               </div>
             ))}
             {recentFiles.length === 0 && <EmptyState icon="package" title="还没有产物" hint="AI 生成的文件会出现在这里。" compact />}
+            {hiddenArtifacts > 0 && (
+              <div className="wb-file-note" title="已过滤 .exe/.dll 等工具链文件与依赖目录（如 pyftmerge.exe / py7zr.exe）">
+                已隐藏 {hiddenArtifacts} 个工具/依赖产物（.exe 等，非交付物）
+              </div>
+            )}
           </div>
         </div>
       </div>

@@ -6282,3 +6282,33 @@ html, body { background: var(--bg-0); }
 .tl-stg-write { background: linear-gradient(90deg, var(--brand), var(--ok)); }
 .tl-stg-tool { background: linear-gradient(90deg, var(--warn), var(--brand)); }
 .tl-stg-warn { background: var(--danger); }
+
+/* ── UX polish (v3.32 体验优化)：设置分组导航 / 简单模式快捷入口 / 谨慎模式徽标 / 依赖提示 toast / 角色卡禁用态 ── */
+.set-nav-group { display: flex; flex-direction: column; gap: 2px; }
+.set-nav-group + .set-nav-group { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.set-nav-group-title { font-size: 10px; font-weight: 600; letter-spacing: .08em; color: var(--text-3); padding: 2px 8px 4px; opacity: .85; }
+.set-quick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.set-quick-grid .preset-card { text-align: left; align-items: flex-start; }
+.set-quick-grid .preset-card b { font-size: var(--fs-sm); }
+.set-quick-grid .preset-card span { font-size: var(--fs-2xs); line-height: 1.45; opacity: .82; }
+.persona-picker-disabled { opacity: .55; cursor: not-allowed; }
+.persona-picker-disabled:hover { border-color: var(--border); background: transparent; }
+.persona-picker-disabled .persona-picker-select { cursor: not-allowed; }
+.sb-cautious { font-size: 11px; line-height: 1; margin-left: 2px; }
+.wb-hero-cta { margin-top: 2px; align-self: flex-start; font-size: 10px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-2); color: var(--brand-strong); cursor: pointer; }
+.wb-hero-cta:hover { border-color: var(--brand); }
+.wb-hero-cta:disabled { opacity: .55; cursor: default; }
+.wb-file-note { font-size: 10px; color: var(--text-3); padding: 6px 2px 0; opacity: .9; }
+.perm-summary-card { padding: 18px 20px; }
+.app-banner.deps-toast {
+  top: auto; left: 50%; right: auto; bottom: 18px; transform: translateX(-50%);
+  max-width: min(760px, calc(100vw - 24px)); width: max-content;
+  padding: 8px 14px; border-radius: 999px; font-size: var(--fs-xs); font-weight: 500;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 6px;
+  line-height: 1.5; text-align: center; box-shadow: var(--shadow-2);
+}
+.app-banner.deps-toast button { padding: 2px 10px; border-radius: 999px; font-size: var(--fs-xs); }
+@media (max-width: 640px) {
+  .app-banner.deps-toast { bottom: 8px; border-radius: 14px; width: calc(100vw - 16px); padding: 6px 10px; font-size: 11px; }
+  .set-quick-grid { grid-template-columns: 1fr 1fr; }
+}

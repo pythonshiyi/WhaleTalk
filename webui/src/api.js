@@ -1318,13 +1318,17 @@ export async function resetConfig() {
 }
 
 /**
- * 保存并验证 API Key（首次启动向导 / 设置用）：用候选或已保存的 Key 发一次最小真实请求。
- * 只有验证通过才会保存新 Key；错误已归类为可操作文案（不返回 Key 原文）。
- * @param {string} [apiKey] 留空 = 测试当前已保存的 Key
+ * 保存并验证 API Key / 第三方网关（首次启动向导 / 设置用）：用候选或已保存的 Key 发一次最小真实请求。
+ * 只有验证通过才会保存新配置；错误已归类为可操作文案（不返回 Key 原文）。
+ * @param {string} [apiKey] 留空 = 测试当前已保存的 Key（本地 Ollama 可留空）
+ * @param {{baseUrl?:string, model?:string}} [opts] 可选：第三方网关 / 本地 Ollama 的 base_url 与模型名
  * @returns {Promise<{ok:boolean, code?:string, error?:string, model?:string, latency_ms?:number, saved?:boolean}>}
  */
-export async function testLlm(apiKey = "") {
-  const body = apiKey ? { api_key: apiKey } : {};
+export async function testLlm(apiKey = "", opts = {}) {
+  const body = {};
+  if (apiKey) body.api_key = apiKey;
+  if (opts && opts.baseUrl) body.base_url = String(opts.baseUrl).trim();
+  if (opts && opts.model) body.model = String(opts.model).trim();
   // 后端最长等 20s 真实请求；这里给 30s，避免默认短超时先报「请求超时」掩盖真实原因
   return api("/v1/config/test_llm", {
     method: "POST",

@@ -326,17 +326,17 @@ export default function PersonasPage({ onChat, embedded = false }) {
     <div className={embedded ? "page-embedded" : "page"}>
       {!embedded && (
         <div className="page-head">
-          <h1>角色</h1>
-          <p>为对话模式创建长期角色：性格、说话方式、背景、开场白与边界。会话会记住自己绑定的角色。</p>
+          <h1>角色卡</h1>
+          <p>为对话模式创建长期角色卡：性格、说话方式、背景、开场白与边界；会话会记住自己绑定的角色卡。系统提示词角色预设在 设置 → 高级模式 → 角色预设与工具 中管理。</p>
         </div>
       )}
 
       <div className="pm-toolbar">
         <div className="persona-toolbar-note">
-          角色只影响「对话」模式；任务模式仍按工具与任务纪律执行。
+          角色卡只影响「对话」模式；任务模式使用系统提示词角色预设（设置 → 高级模式 → 角色预设与工具），仍按工具与任务纪律执行。
         </div>
         <div className="pm-actions">
-          <button className="confirm-btn confirm-primary" onClick={() => setEditing({ ...BLANK })}>+ 新建角色</button>
+          <button className="confirm-btn confirm-primary" onClick={() => setEditing({ ...BLANK })}>+ 新建角色卡</button>
         </div>
       </div>
 

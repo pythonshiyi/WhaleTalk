@@ -400,6 +400,9 @@ export default function App() {
                       return (
                         <P
                           initialQuery={abilitiesQuery}
+                          onGoSecurity={() => {
+                            runPageChange("settings", () => { setSettingsTab("notice"); });
+                          }}
                           onAskTool={(name) => {
                             runPageChange("chat", () => { setApplyPrompt(`请解释工具 ${name} 的用途、参数和一个最小调用示例；先不要执行它。`); });
                           }}
@@ -437,6 +440,9 @@ export default function App() {
                             runPageChange("create", () => { setCreateTab("prompts"); });
                           }}
                           onGoAbilities={() => runPageChange("abilities")}
+                          onGoPersona={() => {
+                            runPageChange("create", () => { setCreateTab("personas"); });
+                          }}
                           onOpenSession={(sid) => {
                             if (!sid) return;
                             runPageChange("chat", () => { setOpenSessionId(sid); });

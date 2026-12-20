@@ -62,9 +62,9 @@ export function writeIntent(patch, storage) {
 /** 一句话摘要（显示在输入框下方，让「这次的边界」始终可见） */
 export function intentSummary(intent, { taskMode = true } = {}) {
   const it = normalizeIntent(intent);
-  const parts = [taskMode ? "可执行" : "只回答"];
-  parts.push(it.maxRounds > 0 ? `≤${it.maxRounds} 步` : "步数不限");
-  if (it.timeBudgetMin > 0) parts.push(`提醒 ${it.timeBudgetMin} 分钟`);
+  const parts = [taskMode ? "任务模式" : "仅回答"];
+  parts.push(it.maxRounds > 0 ? `最多 ${it.maxRounds} 步` : "不限步数");
+  if (it.timeBudgetMin > 0) parts.push(`限时 ${it.timeBudgetMin} 分钟`);
   return parts.join(" · ");
 }
 

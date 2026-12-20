@@ -6,7 +6,7 @@ import AssetsPanel from "./AssetsPanel.jsx";
 import { Icon } from "./icons.jsx";
 
 const TABS = [
-  { id: "personas", label: "角色", icon: "user" },
+  { id: "personas", label: "角色卡", icon: "user" },
   { id: "prompts", label: "指令库", icon: "zap" },
   { id: "live", label: "直播角色", icon: "sparkles", badge: "Beta" },
   { id: "assets", label: "资产", icon: "folder" },
@@ -23,7 +23,8 @@ export default function CreatePage({ tab = "personas", onTab, onChatPersona, onA
       <div className="page-head">
         <h1>创作</h1>
         <p>
-          角色设定、提示词资产与直播角色。公众号写作在
+          角色卡、指令库资产与直播角色。角色卡仅「对话」模式生效；系统提示词角色预设在
+          「设置 → 高级模式 → 角色预设与工具」中管理；公众号写作在
           <button className="msg-op" style={{ margin: "0 6px" }} onClick={() => onGoWechat?.()}>
             设置 → 公众号写作
           </button>
