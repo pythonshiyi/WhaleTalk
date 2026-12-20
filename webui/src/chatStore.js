@@ -14,6 +14,9 @@ export function createChatStore() {
     busy: false,
     genState: { on: false, text: "" },
     genTps: 0,
+    // 待处理交互（ask / approval / plan / 费用确认）：每个会话独立持有，
+    // 后台会话的弹窗不会盖在当前正在看的会话上；切回该会话时自然出现。
+    promptReq: null,
   };
   const listeners = new Set();
 
@@ -59,6 +62,12 @@ export function createChatStore() {
     emit();
   };
 
+  const setPrompt = (v) => {
+    if (v === state.promptReq) return;
+    state = { ...state, promptReq: v || null };
+    emit();
+  };
+
   const msgsRef = {
     get current() { return state.msgs; },
     set current(v) { setMsgs(v); },
@@ -72,6 +81,7 @@ export function createChatStore() {
     setBusy,
     setGenState,
     setGenTps,
+    setPrompt,
     msgsRef,
   };
 }
@@ -92,4 +102,7 @@ export function useChatGenState(store) {
 }
 export function useChatGenTps(store) {
   return useSlice(store, () => store.getState().genTps);
+}
+export function useChatPrompt(store) {
+  return useSlice(store, () => store.getState().promptReq);
 }

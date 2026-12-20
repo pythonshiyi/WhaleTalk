@@ -98,6 +98,24 @@ def test_running_job_snapshot_lists_only_running_jobs():
         _drop("st-done")
 
 
+def test_multiple_running_jobs_coexist_and_stop_independently():
+    """多会话并发：两个作业同时在跑，均可见；按会话停止只命中自己的作业。"""
+    a = api_server._ChatJob("st-multi-a", "sid-multi-a", "gw-a")
+    b = api_server._ChatJob("st-multi-b", "sid-multi-b", "gw-b")
+    with api_server._CHAT_JOBS_LOCK:
+        api_server._CHAT_JOBS["st-multi-a"] = a
+        api_server._CHAT_JOBS["st-multi-b"] = b
+    try:
+        ids = {r["id"] for r in api_server._running_job_snapshot()}
+        assert {"st-multi-a", "st-multi-b"} <= ids, "并发作业应同时出现在运行列表"
+        stopped = api_server._stop_chat({"session_id": "sid-multi-a"})
+        assert stopped["ok"] and stopped["stopped"] >= 1
+        assert a.stop_event.is_set() and not b.stop_event.is_set(), "停止 A 不得误停 B"
+    finally:
+        _drop("st-multi-a")
+        _drop("st-multi-b")
+
+
 def test_stop_chat_sets_job_stop_event():
     job = api_server._ChatJob("st-stop", "sid-stop", "gw-stop")
     with api_server._CHAT_JOBS_LOCK:

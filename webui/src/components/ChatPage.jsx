@@ -25,14 +25,15 @@ import extractProducts from "../extractProducts.js";
 import { intentToRequest, readIntent } from "../intent.js";
 
 import { silentWarn } from "../quiet.js";
-import { createChatStore, useChatBusy, useChatMsgs, useChatGenState, useChatGenTps } from "../chatStore.js";
+import { useChatBusy, useChatMsgs, useChatGenState, useChatGenTps, useChatPrompt } from "../chatStore.js";
+import { createRuntimeManager } from "../chatRuntime.js";
 import { confirmDialog } from "../dialog.js";
 import { findMessageMatches, messageSearchText, stepMatch } from "../chatSearch.js";
 import { downloadText, messageToMarkdown, safeFileName, sessionToMarkdown } from "../chatExport.js";
 import FilePreviewModal from "./FilePreviewModal.jsx";
 import GettingStarted from "./GettingStarted.jsx";
 import {
-  mq, PRODUCT_PATH_KEYS, toSavedStages, toSaveMessages, newGwSessionId, newStreamId,
+  mq, PRODUCT_PATH_KEYS, toSavedStages, toSaveMessages, newStreamId,
   computeLiveActivity, computeLiveProducts, computeSessionStats,
 } from "./chatPageHelpers.js";
 import { useBackendChat, useDataSources, toSessionItem, SESSIONS_PAGE_SIZE } from "./chatHooks.js";
@@ -522,7 +523,50 @@ const ChatMessages = React.forwardRef(function ChatMessages({
   );
 });
 
-export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, applyPrompt, onApplyDone, openSessionId, onOpenSessionDone, openPersonaId, onOpenPersonaDone, quietMode, onToggleQuiet, active = true }) {
+// ── 单会话流式运行器（无 UI）──────────────────────────────────────────
+// 每个 runtime 挂一个，订阅自己的 store.busy 启停 useBackendChat；多个会话各自运行、
+// 互不阻塞。回调全部绑定到所属 runtime，后台会话完成时不会写到当前正在看的会话。
+const SessionRunner = React.memo(function SessionRunner({
+  rt, dataMode, chatMode, webSearch, quietMode, personaId, onFinished, onSession, toast,
+}) {
+  const busy = useChatBusy(rt.store);
+  const finishedRef = React.useRef(onFinished);
+  finishedRef.current = onFinished;
+  const sessionRef = React.useRef(onSession);
+  sessionRef.current = onSession;
+  const cbFinished = React.useCallback((payload) => finishedRef.current?.(rt, payload), [rt]);
+  const cbSession = React.useCallback((sid) => sessionRef.current?.(rt, sid), [rt]);
+  useBackendChat({
+    busy: dataMode === "backend" && busy,
+    setBusy: rt.store.setBusy,
+    setMsgs: rt.store.setMsgs,
+    msgsRef: rt.msgsRef,
+    pendingRef: rt.pendingRef,
+    historyRef: rt.historyRef,
+    chatMode,
+    webSearch,
+    quietMode,
+    personaId,
+    onFinished: cbFinished,
+    stopSignalRef: rt.stopSignalRef,
+    onPrompt: (req) => rt.store.setPrompt(req),
+    setGenState: rt.store.setGenState,
+    continueRef: rt.continueRef,
+    sessionIdRef: rt.sessionIdRef,
+    gwSessionRef: rt.gwSessionRef,
+    streamIdRef: rt.streamIdRef,
+    costConfirmedRef: rt.costConfirmedRef,
+    onSession: cbSession,
+    setGenTps: rt.store.setGenTps,
+    toast,
+    retryInfoRef: rt.retryInfoRef,
+    compactNextRef: rt.compactNextRef,
+    autoAllowRef: rt.autoAllowRef,
+  });
+  return null;
+});
+
+export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, applyPrompt, onApplyDone, openSessionId, onOpenSessionDone, openPersonaId, onOpenPersonaDone, quietMode, onToggleQuiet, active = true, runningJobs = [] }) {
   const { mode, switchMode } = React.useContext(ModeContext);
   // 组件内统一用 chatMode 指代当前工作模式（"task" | "dialog"），与 useBackendChat
   // 的入参同名，避免组件层引用到一个不存在的变量（chatMode）而抛 ReferenceError。
@@ -531,18 +575,49 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
   const { flash } = React.useContext(FlashContext);
   const { toast } = React.useContext(ToastContext);
 
-  // 流式会话外部 store：msgs / busy / genState / genTps 高频状态不放在根组件，
-  // 只有订阅它们的子树（ChatMessages / LiveStatusBar / LiveAuxPanel 等）重渲染。
-  const chatStoreRef = React.useRef(null);
-  if (chatStoreRef.current === null) chatStoreRef.current = createChatStore();
-  const chatStore = chatStoreRef.current;
+  // ── 多会话并发运行时：每个会话独立 store + 独立流 ──
+  // 当前视图只决定「看哪个 runtime」；切换会话不再卸载/中止正在进行的流，
+  // 后台会话继续写自己的 store，完成时按自己的 session 保存，互不串消息/串会话。
+  const runtimeMgrRef = React.useRef(null);
+  if (runtimeMgrRef.current === null) runtimeMgrRef.current = createRuntimeManager();
+  const runtimeMgr = runtimeMgrRef.current;
+  const draftRtRef = React.useRef(null);
+  if (draftRtRef.current === null) draftRtRef.current = runtimeMgr.ensureDraft({ silent: true });
+  const [draftKey, setDraftKey] = React.useState(draftRtRef.current.key);
+  const draftKeyRef = React.useRef(draftKey);
+  draftKeyRef.current = draftKey;
+  // 结构变化（新建/绑定/移除 runtime）时重渲染，保证 SessionRunner 全部在挂载状态。
+  React.useSyncExternalStore(runtimeMgr.subscribe, runtimeMgr.getVersion, runtimeMgr.getVersion);
+  const chatViewRef = React.useRef(null);
+  const [activeId, setActiveId] = React.useState(null);
+  const activeRt = (activeId ? runtimeMgr.findBySession(activeId) : runtimeMgr.getByKey(draftKey))
+    || runtimeMgr.ensureSession(activeId || "", { silent: true })
+    || runtimeMgr.ensureDraft({ silent: true });
+  const activeRtRef = React.useRef(activeRt);
+  activeRtRef.current = activeRt;
+  const chatStore = activeRt.store;
   const setGenState = chatStore.setGenState;
   const setGenTps = chatStore.setGenTps;
   const setMsgs = chatStore.setMsgs;
   const setBusy = chatStore.setBusy;
+  const setPrompt = chatStore.setPrompt;
   const busy = useChatBusy(chatStore);
-  const chatViewRef = React.useRef(null);
-  const [activeId, setActiveId] = React.useState(null);
+  const promptReq = useChatPrompt(chatStore);
+  // 兼容既有方法体：这些 ref 都指向「当前活动 runtime」的独立槽位
+  const msgsRef = activeRt.msgsRef;
+  const getMsgs = () => chatStore.getMsgs();
+  const pendingRef = activeRt.pendingRef;
+  const historyRef = activeRt.historyRef;
+  const stopSignalRef = activeRt.stopSignalRef;
+  const streamIdRef = activeRt.streamIdRef;
+  const gwSessionRef = activeRt.gwSessionRef;
+  const costConfirmedRef = activeRt.costConfirmedRef;
+  const retryInfoRef = activeRt.retryInfoRef;
+  const compactNextRef = activeRt.compactNextRef;
+  const autoAllowRef = activeRt.autoAllowRef;
+  const starsRef = activeRt.starsRef;
+  const pinsRef = activeRt.pinsRef;
+  const continueRef = activeRt.continueRef;
   // 会话内搜索（Ctrl+F）与产物内联预览状态
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [searchQ, setSearchQ] = React.useState("");
@@ -556,21 +631,9 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
   const [personaId, setPersonaId] = React.useState(() => {
     try { return localStorage.getItem("whaletalk.persona") || ""; } catch { return ""; }
   });
-  // 最新会话 id 转发给 useBackendChat（避免 effect 闭包过期）：已有会话生成完成后由后端自动落盘
+  // 当前活动会话 id 的同步镜像（后台回调里判断「是否仍是当前视图」）
   const activeIdRef = React.useRef(null);
   activeIdRef.current = activeId;
-  // 本轮生成的稳定标识：后端用它把生成交给独立作业（切页/多标签页不打断）。
-  // 每「轮」在 onSend/onContinue 时重新生成，同一轮内 effect 重跑复用同一个。
-  const streamIdRef = React.useRef(null);
-  // 费用确认闸：用户确认成本后置 true，仅作用于紧接着的那一次请求（发送后复位）。
-  const costConfirmedRef = React.useRef(false);
-  // 网关会话 id（OpenCode Go/Zen 的 x-opencode-session）：每次「新对话」重新生成，
-  // 同一会话内跨轮稳定。与业务 session_id 解耦，后端只用于请求头，不用于落盘。
-  const gwSessionRef = React.useRef(null);
-  if (gwSessionRef.current == null) gwSessionRef.current = newGwSessionId();
-  // 实时镜像 msgs 与外部 store 同源（getter 直接读最新快照，无需 effect 同步）
-  const msgsRef = chatStore.msgsRef;
-  const getMsgs = () => chatStore.getMsgs();
   // 每次回到会话页刷新角色清单（角色页新增/删除后立即可见）；持久化上次选择。
   React.useEffect(() => {
     if (!active) return undefined;
@@ -626,7 +689,6 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
   }, []);
   const [popoutEl, setPopoutEl] = React.useState(null);
   const popWinRef = React.useRef(null);
-  const [promptReq, setPromptReq] = React.useState(null);
   const [backendNote, setBackendNote] = React.useState("");
   const [multiSel, setMultiSel] = React.useState(null); // null=关闭, Set(index)
   const [starPanel, setStarPanel] = React.useState(false);
@@ -798,9 +860,6 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     };
   }, [moreOpen]);
 
-  const pendingRef = React.useRef({ text: "", images: [], files: [] });
-  const historyRef = React.useRef([]);
-  const stopSignalRef = React.useRef(null);
   // ── 对话模式联网搜索开关（localStorage 持久化）──
   const [webSearch, setWebSearch] = React.useState(() => {
     try { return localStorage.getItem("whaletalk.webSearch") === "1"; }
@@ -816,10 +875,6 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
   }, []);
   const MAX_LIVE_TURNS = 40;
   const composerRef = React.useRef(null);
-  // 最近一次网关自动重试进度（retry 事件）与「压缩上下文并重试」标记
-  const retryInfoRef = React.useRef(null);
-  const compactNextRef = React.useRef(false);
-  const autoAllowRef = React.useRef(new Set()); // 本会话内「记住允许」的工具名（切换会话清空）
   // 是否已配置 API Key：发送前据此引导（未配置时不再等后端返回错误）
   const [hasKey, setHasKey] = React.useState(null);
   React.useEffect(() => {
@@ -842,10 +897,6 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
   const resendIdxRef = React.useRef(null);
   // 编辑重发时暂存被编辑消息的附件（编辑文字不应丢原图/原文件）
   const editAttRef = React.useRef(null);
-  const starsRef = React.useRef(new Set());
-  const pinsRef = React.useRef(new Set());
-  const genStateRef = React.useRef({ on: false, text: "" });
-  const continueRef = React.useRef({ active: false, idx: -1 });
 
   // ── 拖拽文件到应用任意位置 → 交给输入区上传（图片→视觉，其它→路径给 AI）──
   // 全局监听：阻止浏览器「打开文件」默认行为（否则拖歪一点就跳走），并用计数
@@ -915,13 +966,6 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     }
   };
 
-  const setGenStateThrottled = React.useCallback((s) => {
-    const prev = genStateRef.current;
-    if (prev.on === s.on && prev.text === s.text) return;
-    genStateRef.current = s;
-    setGenState(s);
-  }, []);
-
   const { mode: dataMode, sessions, hasMore: sessionsHasMore, total: sessionsTotal, loadMoreSessions, ctx, history, pickSession, refreshSessions, reload: reloadDataSources, setCtx, loadErr, peakInfo } = useDataSources();
 
   React.useEffect(() => {
@@ -932,53 +976,112 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     );
   }, [dataMode, loadErr]);
 
-  // 保存回调用 ref 转发最新版本：useBackendChat 的 effect 只依赖 [busy]，
-  // 若直接传正文箭头函数，会捕获发送时刻的陈旧闭包（msgs/activeId/sessions 过期）。
-  const onFinishedRef = React.useRef(null);
-  const invokeFinished = React.useCallback(
-    (payload) => onFinishedRef.current && onFinishedRef.current(payload),
-    []
-  );
-  // 后端分配的会话 id 转发（新会话采用后端 id，落盘/停止与兜底落盘共用同一 id）
-  const onSessionRef = React.useRef(null);
-  onSessionRef.current = (sid) => {
-    if (sid && !activeIdRef.current) setActiveId(sid);
-  };
+  // ── 运行配置快照 & 会话加载 ──────────────────────────────
+  // 后台会话完成保存时不能读取「当前正在看的会话」的模式/角色：发送时按 runtime 快照。
+  const snapshotRunConfig = React.useCallback((rt) => {
+    if (!rt) return;
+    rt.chatMode = chatMode;
+    rt.webSearch = webSearch;
+    rt.quietMode = quietMode;
+    rt.personaId = personaId || "";
+    rt.persona = personaId || "";
+  }, [chatMode, webSearch, quietMode, personaId]);
 
-  useBackendChat({
-    busy: dataMode === "backend" && busy,
-    setBusy,
-    setMsgs,
-    msgsRef,
-    pendingRef,
-    historyRef,
-    chatMode: mode,
-    webSearch,
-    quietMode,
-    personaId,
-    onFinished: invokeFinished,
-    stopSignalRef,
-    onPrompt: setPromptReq,
-    setGenState: setGenStateThrottled,
-    continueRef,
-    sessionIdRef: activeIdRef,
-    gwSessionRef,
-    streamIdRef,
-    costConfirmedRef,
-    onSession: (sid) => onSessionRef.current && onSessionRef.current(sid),
-    setGenTps,
-    toast,
-    retryInfoRef,
-    compactNextRef,
-    autoAllowRef,
-  });
+  const refreshSessionsRef = React.useRef(refreshSessions);
+  refreshSessionsRef.current = refreshSessions;
+  const pickSessionRef = React.useRef(pickSession);
+  pickSessionRef.current = pickSession;
+  const dataModeRef = React.useRef(dataMode);
+  dataModeRef.current = dataMode;
+  const modeRef = React.useRef(mode);
+  modeRef.current = mode;
+  const sessionsRef = React.useRef(sessions);
+  sessionsRef.current = sessions;
+  const historyCacheRef = React.useRef(history);
+  historyCacheRef.current = history;
 
-  // 会话保存：每次 render 同步到 ref，保证 useBackendChat 用的是最新闭包
-  onFinishedRef.current = ({ userText, msg, ok, isContinue, error, images = [], files = [] }) => {
+  const applyLoadedSession = React.useCallback((rt, got) => {
+    if (!rt || !got) return;
+    rt.starsRef.current = new Set((got.stars || []).map((s) => `${s.role}\u0000${s.content}`));
+    rt.pinsRef.current = new Set((got.pinned || []).map((p) => `\u0000${p}`));
+    rt.store.setMsgs((got.messages || []).map((m) => {
+      const key = `${m.role}\u0000${m.text || ""}`;
+      return {
+        ...m,
+        starred: rt.starsRef.current.has(key),
+        pinned: rt.pinsRef.current.has(key),
+        time: m.time || "",
+      };
+    }));
+    rt.persona = got.persona_id || "";
+    rt.usage = got.usage || null;
+    rt.loaded = true;
+  }, []);
+
+  // 加载会话到指定 runtime（切换会话时只装载「还没有内存运行时」的会话；
+  // 已有 runtime 的会话直接展示其内存消息，包含正在流式生成的部分，绝不覆盖）。
+  const loadRuntimeMessages = React.useCallback(async (rt, id) => {
+    if (!rt || rt.loaded || !id) return;
+    if (rt.loading) {
+      try { await rt.loading; } catch { /* 失败由下一次切换重试 */ }
+      return;
+    }
+    rt.loading = (async () => {
+      if (dataModeRef.current !== "backend") {
+        rt.store.setMsgs((historyCacheRef.current[id] || []).map((m) => ({ ...m, tools: [], streaming: false })));
+        rt.loaded = true;
+        return;
+      }
+      const got = await pickSessionRef.current(id);
+      if (got) applyLoadedSession(rt, got);
+      else if (!rt.loaded) {
+        rt.store.setMsgs((historyCacheRef.current[id] || []).map((m) => ({ ...m, tools: [], streaming: false })));
+        rt.loaded = true;
+      }
+    })();
+    try { await rt.loading; } finally { rt.loading = null; }
+  }, [applyLoadedSession]);
+
+  // 「同步进度」/后台作业结束后重新拉取该会话（仅用于当前 runtime 不在本地生成时）
+  const reloadRuntimeSession = React.useCallback(async (rt, id) => {
+    if (!rt || !id) return null;
+    try {
+      const got = await pickSessionRef.current(id);
+      if (got) {
+        applyLoadedSession(rt, got);
+        if (activeRtRef.current === rt) setPersonaId(got.persona_id || "");
+        return got;
+      }
+    } catch (e) { silentWarn(e, "ChatPage"); }
+    return null;
+  }, [applyLoadedSession]);
+
+  // 后端分配会话 id（新会话）→ 绑定到所属 runtime；只有该 runtime 正是当前视图时才切 activeId
+  const handleRunnerSession = React.useCallback((rt, sid) => {
+    if (!sid) return;
+    runtimeMgr.bindSession(rt, sid);
+    if (activeIdRef.current == null && draftKeyRef.current === rt.key) {
+      activeIdRef.current = sid;
+      setActiveId(sid);
+    }
+  }, [runtimeMgr]);
+
+  // ── 单轮完成回调（按 runtime 独立保存；后台会话也能正确写回自己的会话）──
+  const handleRunnerFinished = React.useCallback((rt, payload) => {
+    const { userText, msg, ok, isContinue, error, images = [], files = [] } = payload || {};
+    const isActive = activeRtRef.current === rt;
+    const sid0 = rt.sessionIdRef.current || rt.sessionId || "";
+    const titleFromList = sid0 ? ((sessionsRef.current.find((s) => s.id === sid0) || {}).title || "") : "";
+    const fallbackTitle = String(userText || "").replace(/\s+/g, " ").slice(0, 24) || "会话";
+    const rtTitle = titleFromList || rt.title || fallbackTitle;
     const saveChatFinished = async () => {
       if (ok) {
-        toast("✅ 回复完成");
+        toast(isActive ? "✅ 回复完成" : `✅ 后台会话「${rtTitle}」回复完成`);
       } else if (error) {
+        if (!isActive) {
+          toast(`⚠️ 后台会话「${rtTitle}」生成失败：${error}`);
+          return;
+        }
         toast(`⚠️ 发送失败：${error}`);
         const _err = String(error || "").trim();
         const _offline = /failed to fetch|networkerror|load failed|fetch failed|后端服务未连接|请求超时/i.test(_err);
@@ -988,51 +1091,46 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
         return;
       }
       if (!ok) return;
-      if (dataMode !== "backend") return;
+      if (dataModeRef.current !== "backend") return;
+      const msgsNow = rt.msgsRef.current || [];
       if (isContinue) {
-        // 续写：用 msgsRef 实时镜像（含续写流式内容）重建完整消息链保存；
-        // 续写不产生新 user 消息、msg 为空，直接以镜像消息链为准
+        // 续写：用该 runtime 的实时镜像重建完整消息链保存（不受当前视图影响）
         try {
-          const updated = toSaveMessages(
-            msgsRef.current.length ? msgsRef.current : getMsgs()
-          );
+          const updated = toSaveMessages(msgsNow.length ? msgsNow : rt.store.getMsgs());
           await api.saveSession({
-            id: activeId || undefined,
-            name: activeSession?.title || userText.replace(/\s+/g, " ").slice(0, 24),
+            id: sid0 || undefined,
+            name: rtTitle,
             messages: updated,
-            persona_id: personaId || undefined,
+            persona_id: rt.personaId || undefined,
           });
-          refreshSessions();
+          refreshSessionsRef.current?.();
         } catch (e) { silentWarn(e, "ChatPage"); }
-        continueRef.current = { active: false, idx: -1 };
+        rt.continueRef.current = { active: false, idx: -1 };
         return;
       }
       // 用实参 msg（由 currentMsg() 从实时镜像取的流式终态）而非闭包 msgs（陈旧/可能为空）保存会话
       if (!msg || msg.role !== "assistant" || !msg.text) return;
       try {
-        const calls = msg.tools.map((t, i) => ({
+        const calls = (msg.tools || []).map((t, i) => ({
           id: `call_${i}`,
           type: "function",
           function: { name: t.tool, arguments: JSON.stringify(t.args || {}) },
         }));
-        const toolMsgs = msg.tools.map((t, i) => ({
+        const toolMsgs = (msg.tools || []).map((t, i) => ({
           role: "tool",
           tool_call_id: `call_${i}`,
           name: t.tool,
           content: String(t.result || "").slice(0, 4000),
         }));
-        // 连续对话：若已有 activeId（历史会话/当前会话），写回同一会话并 append（后端合并旧消息）；
-        // 仅当无 activeId（新对话）时才新建，名称取首条用户消息。
-        const isExisting = !!activeId;
+        // 已有会话 id → 追加（后端合并旧消息）；新会话 → 新建，名称取首条用户消息
+        const isExisting = !!sid0;
         const sid = await api.saveSession({
-          id: activeId || undefined,
+          id: sid0 || undefined,
           append: isExisting,
           // 本次生成的 stream_id：后端据此把生成期「在制回合」就地替换为最终回合
-          turn_id: streamIdRef.current || undefined,
-          persona_id: personaId || undefined,
-          name: isExisting
-            ? (activeSession?.title || userText.replace(/\s+/g, " ").slice(0, 24))
-            : userText.replace(/\s+/g, " ").slice(0, 24),
+          turn_id: rt.streamIdRef.current || undefined,
+          persona_id: rt.personaId || undefined,
+          name: isExisting ? rtTitle : fallbackTitle,
           messages: [
             {
               role: "user",
@@ -1054,36 +1152,40 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
             },
             ...toolMsgs,
           ],
-          stars: [...starsRef.current].map((k) => {
+          stars: [...rt.starsRef.current].map((k) => {
             const [role, ...rest] = k.split("\u0000");
             return { role, content: rest.join("\u0000"), time: "" };
           }),
-          pinned: [...pinsRef.current].map((k) => k.split("\u0000").slice(1).join("\u0000")),
+          pinned: [...rt.pinsRef.current].map((k) => k.split("\u0000").slice(1).join("\u0000")),
         });
         if (sid) {
-          setActiveId(sid);
-          historyRef.current = trimHistory(buildHistory(
-            msgsRef.current.length ? msgsRef.current : [userText, msg], chatMode
+          runtimeMgr.bindSession(rt, sid);
+          rt.historyRef.current = trimHistory(buildHistory(
+            msgsNow.length ? msgsNow : [userText, msg], rt.chatMode || modeRef.current
           ));
-          refreshSessions();
+          // 仅当该会话仍处于当前视图时才更新 activeId（后台会话不抢当前视图）
+          if (isActive && !activeIdRef.current) {
+            activeIdRef.current = sid;
+            setActiveId(sid);
+          }
+          refreshSessionsRef.current?.();
         }
       } catch (e) { silentWarn(e, "ChatPage"); }
     };
     saveChatFinished();
-    // 长会话内存上界（在**保存之后**执行，确保完整历史已落盘）：只保留最近
-    // MAX_LIVE_TURNS 个回合的活动消息。窗口化渲染不回收消息对象，单轮长任务的
-    // 上百条 tool 结果会一直驻留内存（实测某会话 820 条 / 1MB JSON）——这里做上界。
-    // 只 slice 不改对象，保持 memo 引用语义；被裁掉的旧回合仍可重开会话查看。
-    if (msgsRef.current && msgsRef.current.length) {
-      const { msgs: capped, dropped } = capLiveWindow(msgsRef.current, { maxTurns: MAX_LIVE_TURNS });
-      if (dropped > 0) setMsgs(capped);
+    // 长会话内存上界（在**保存之后**执行，确保完整历史已落盘）：按 runtime 独立裁剪。
+    if (rt.msgsRef.current && rt.msgsRef.current.length) {
+      const { msgs: capped, dropped } = capLiveWindow(rt.msgsRef.current, { maxTurns: MAX_LIVE_TURNS });
+      if (dropped > 0) rt.store.setMsgs(capped);
     }
-  };
+  }, [toast, runtimeMgr]);
 
   const onSend = async (text, attachments = []) => {
-    // busy 一律拦截：busy 期间即使带 resendIdxRef 也会覆盖 pendingRef 且 effect 不重跑（新流不会启动），
-    // 导致当前流结束后保存时 userText 错乱。编辑重发需等当前生成结束后再操作。
+    // 仅拦截「当前会话」正在生成：其它会话在后台跑时照常可发送（busy 是当前视图的 store）
     if (busy) return;
+    const rt = activeRtRef.current;
+    // 等待重连/确认期间用户可能切走：后续只操作发起时的 runtime，不写错会话
+    const stillActive = () => activeRtRef.current === rt;
     try { localStorage.setItem("whaletalk.firstMsgSent", "1"); } catch (e) { silentWarn(e, "ChatPage"); }
     // 正常发送绝不是续写：显式复位，杜绝残留的 continue 标记把本次当成续写。
     continueRef.current = { active: false, idx: -1 };
@@ -1098,22 +1200,24 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
         localStorage.setItem("whaletalk.peak.notified", today);
       }
     } catch (e) { silentWarn(e, "ChatPage"); }
-    let base = msgsRef.current || [];
+    let base = rt.msgsRef.current || [];
     let editedAtt = null;
     if (resendIdxRef.current != null) {
       // 编辑重发：删除该消息及之后；保留原消息附件（编辑文字不该丢掉原图/原文件）
       editedAtt = editAttRef.current;
-      base = msgsRef.current.slice(0, resendIdxRef.current);
+      base = rt.msgsRef.current.slice(0, resendIdxRef.current);
       resendIdxRef.current = null;
       editAttRef.current = null;
     }
-    starsRef.current = new Set();
-    pinsRef.current = new Set();
+    rt.starsRef.current = new Set();
+    rt.pinsRef.current = new Set();
+    if (!stillActive()) return;
     if (dataMode !== "backend") {
       // 加载时后端恰好没起来 → 发送即重连一次；成功就继续发送，不再要求用户刷新页面。
       // （此前 dataMode 一旦为 offline 就被永久钉死，导致「输入无任何反应、前后端都无请求」。）
       toast("🔄 正在重连后端…");
       const online = reloadDataSources ? await reloadDataSources() : false;
+      if (!stillActive()) return;
       if (!online) {
         toast("⚠️ 后端未连接：请启动「鲸语 WhaleTalk」后重试");
         setBackendNote("后端未连接：请启动「鲸语 WhaleTalk」(web_app.py)");
@@ -1126,6 +1230,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
         "尚未配置 API Key，无法开始对话。现在去「设置 → 模型与网关」填写？",
         { okText: "去配置", cancelText: "稍后再说" }
       );
+      if (!stillActive()) return;
       if (go && onGoSettings) onGoSettings({ tab: "model", focusField: "api_key" });
       return;
     }
@@ -1141,17 +1246,19 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
       images = editedAtt.images || [];
       files = editedAtt.files || [];
     }
-    pendingRef.current = { text, images, files };
-    historyRef.current = buildHistory(base.filter((m) => !m.streaming), chatMode);
+    // 运行配置快照到本 runtime：后台完成保存/续写时不受「当前视图」影响
+    snapshotRunConfig(rt);
+    rt.pendingRef.current = { text, images, files };
+    rt.historyRef.current = buildHistory(base.filter((m) => !m.streaming), chatMode);
     // 发送即回到底部跟随：即便此前翻看历史，也不应错过新回复的流式输出
-    chatViewRef.current?.stickBottom?.();
-    // 新一轮生成：分配新的 stream_id（后端据此新建独立作业）
-    streamIdRef.current = newStreamId();
+    if (stillActive()) chatViewRef.current?.stickBottom?.();
+    // 新一轮生成：分配新的 stream_id（后端据此新建独立作业；多会话各自独立）
+    rt.streamIdRef.current = newStreamId();
     // 连续对话：保留已有消息（useBackendChat 在 base 上追加本轮 user+assistant），
     // 实现常规聊天记录连续滚动；只有「新对话」(onPickSession(null)) 才清空。
-    setMsgs(base);
-    setBusy(true);
-    setBackendNote("");
+    rt.store.setMsgs(base);
+    rt.store.setBusy(true);
+    if (stillActive()) setBackendNote("");
   };
 
   const nowTime = () => nowClock();
@@ -1169,9 +1276,11 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
   };
   onInjectFileRef.current = onInjectFile;
 
-    const onContinue = (idx) => {
+  const onContinue = (idx) => {
     const cur = getMsgs();
     if (busy || !cur[idx] || cur[idx].role !== "assistant") return;
+    const rt = activeRtRef.current;
+    snapshotRunConfig(rt);
     // 不再预构建历史：续写效果会从 msgsRef 原始消息重建到 idx（避免二次构建把内容清空）
     continueRef.current = { active: true, idx };
     streamIdRef.current = newStreamId();
@@ -1179,6 +1288,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
   };
 
   const onStop = () => {
+    const rt = activeRtRef.current;
     if (stopSignalRef.current) {
       try {
         stopSignalRef.current.abort();
@@ -1186,10 +1296,11 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     }
     // 同时通知服务端停止：生成在独立作业线程里跑，仅靠 abort 前端连接不会让
     // 服务端停——必须显式置位作业的停止句柄（长工具调用期间 SSE 无事件可写）。
+    // 多会话下只停当前会话自己的 stream_id / session_id，不影响后台其它会话。
     try {
       api.stopChat({
         gwSession: gwSessionRef.current,
-        sessionId: activeIdRef.current,
+        sessionId: rt.sessionIdRef.current || activeIdRef.current,
         streamId: streamIdRef.current,
       }).catch(() => {});
     } catch (e) { silentWarn(e, "ChatPage"); }
@@ -1199,55 +1310,58 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     // 关键：同时复位续写标记——续写被「停止」打断时不会走到 finish()，否则标记会永久残留。
     continueRef.current = { active: false, idx: -1 };
     // R3：主动停止也标记中断，消息上会出现「继续」入口，而不是无声消失
-    setMsgs((m) => m.map((x) => (x.streaming
+    rt.store.setMsgs((m) => m.map((x) => (x.streaming
       ? { ...x, streaming: false, interrupted: true, stage: null } : x)));
-    setBusy(false);
-    setGenStateThrottled({ on: false, text: "" });
+    rt.store.setBusy(false);
+    rt.store.setPrompt(null);
+    setGenState({ on: false, text: "" });
     setGenTps(0);
     toast("⏹ 已停止生成");
   };
 
+  // 切到全新空白对话（不动任何后台会话的 runtime）
+  const switchToFreshDraft = React.useCallback(() => {
+    const rt = runtimeMgr.ensureDraft();
+    draftRtRef.current = rt;
+    draftKeyRef.current = rt.key;
+    activeIdRef.current = null;
+    setDraftKey(rt.key);
+    setActiveId(null);
+    return rt;
+  }, [runtimeMgr]);
+
   const onPickSession = async (id) => {
-    if (busy) return;
-    // 切换/新建会话 → 更换网关会话 id（新对话上下文，路由亲和按会话走）
+    // 切换/新建会话：不再拦截 busy —— 正在生成的会话留在后台继续跑（自己的 runtime +
+    // 自己的 store），当前视图切走即可；切回时直接看到它的实时/完成状态。
     // 同时复位续写标记：绝不把上一个会话残留的「续写中」带进新打开的会话。
     continueRef.current = { active: false, idx: -1 };
-    gwSessionRef.current = newGwSessionId();
-    setActiveId(id);
     setBackendNote("");
-    if (dataMode !== "backend" || id == null) {
-      setMsgs(id ? (history[id] || []).map((m) => ({ ...m, tools: [], streaming: false })) : []);
+    if (id == null) {
+      switchToFreshDraft();
       return;
     }
-    const got = await pickSession(id);
-    if (got) {
-      setPersonaId(got.persona_id || "");
-      starsRef.current = new Set((got.stars || []).map((s) => `${s.role}\u0000${s.content}`));
-      pinsRef.current = new Set((got.pinned || []).map((p) => `\u0000${p}`));
-      setMsgs(got.messages.map((m) => {
-        const key = `${m.role}\u0000${m.text || ""}`;
-        return {
-          ...m,
-          starred: starsRef.current.has(key),
-          pinned: pinsRef.current.has(key),
-          time: m.time || "",
-        };
+    const sid = String(id);
+    const rt = runtimeMgr.ensureSession(sid);
+    activeIdRef.current = sid;
+    setActiveId(sid);
+    setPersonaId(rt.persona || "");
+    // 已有内存运行时（加载过 / 正在后台生成 / 有消息）：直接切视图，保留实时进度。
+    if (rt.loaded || rt.loading || rt.store.getState().busy || (rt.msgsRef.current || []).length > 0) return;
+    await loadRuntimeMessages(rt, sid);
+    if (activeRtRef.current !== rt) return;
+    setPersonaId(rt.persona || "");
+    // 用量概览（历史会话回显）
+    const u = rt.usage || {};
+    if (u && (u.prompt || u.completion)) {
+      setCtx((prev) => ({
+        ...prev,
+        usage: {
+          prompt: u.prompt || 0,
+          completion: u.completion || 0,
+          cached: (u.prompt && u.cache_hit) ? `${((u.cache_hit / u.prompt) * 100).toFixed(1)}%` : "—",
+          cost: "—",
+        },
       }));
-      const u = got.usage || {};
-      // 后端 usage_total 字段为 {prompt, completion, cache_hit, cache_miss}（非 OpenAI 的 *_tokens）
-      if (u && (u.prompt || u.completion)) {
-        setCtx((prev) => ({
-          ...prev,
-          usage: {
-            prompt: u.prompt || 0,
-            completion: u.completion || 0,
-            cached: (u.prompt && u.cache_hit) ? `${((u.cache_hit / u.prompt) * 100).toFixed(1)}%` : "—",
-            cost: "—",
-          },
-        }));
-      }
-    } else {
-      setMsgs((history[id] || []).map((m) => ({ ...m, tools: [], streaming: false })));
     }
   };
 
@@ -1284,7 +1398,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     try {
       const d = await api.controlTaskPlan(plan.plan_id, "resume");
       setTaskCenterOpen(false);
-      if (plan.session_id && plan.session_id !== activeId && !busy) {
+      if (plan.session_id && plan.session_id !== activeId) {
         await onPickSession(plan.session_id);
       }
       composerRef.current?.insertText(`继续任务计划 ${plan.plan_id}`, true);
@@ -1314,37 +1428,52 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     setTraceTurn({ turn: idx, at: Date.now() });
   };
 
-  // R1：浏览器刷新 / 崩溃后自动从断点接回上一次流式作业。
-  // 只回放已发生的事件（绝不新建生成），增量内容作为一条「恢复的内容」追加，
-  // 不与会话里已落盘的消息重复拼接。
+  // R1：浏览器刷新 / 崩溃后自动从断点接回进行中的流式作业（支持多流）。
+  // 只回放已发生的事件（绝不新建生成），增量内容写入各自会话的 runtime，
+  // 互不串会话；完成后重新拉取该会话已落盘的完整回合。
   React.useEffect(() => {
-    const a = api.getActiveStream();
-    if (!a || !a.stream_id || Date.now() - Number(a.ts || 0) > 15 * 60 * 1000) {
-      api.clearActiveStream();
-      return;
-    }
-    let alive = true;
-    const cursor = Number(a.seq) >= 0 ? Number(a.seq) + 1 : 0;
-    api.replayStream(a.stream_id, {
-      onContent: (t) => {
-        if (!alive) return;
-        updateMsgs((m) => {
-          const last = m[m.length - 1];
-          if (last && last.role === "assistant" && last.recovered) {
-            return [...m.slice(0, -1), { ...last, text: String(last.text || "") + t }];
-          }
-          return [...m, { role: "assistant", text: t, recovered: true, streaming: false, time: "" }];
-        });
-      },
-      onTaskPlan: (ev) => setTaskPlans((list) => list.map(
-        (x) => (x.plan_id === ev.plan_id ? { ...x, ...ev } : x))),
-      onNotice: (ev) => { if (alive && ev && ev.text) toast(ev.text); },
-      onInterrupted: () => { if (alive) toast("⚠️ 上次生成中断，已保留已输出内容，可点「继续」"); },
-      onReplayEnd: () => { if (alive) toast("已同步上次生成的最新进度；本轮可能未完成，可点「继续」"); },
-      onDone: () => api.clearActiveStream(),
-      onError: () => api.clearActiveStream(),
-    }, undefined, cursor).catch(() => api.clearActiveStream());
-    return () => { alive = false; };
+    const list = api.getActiveStreams ? api.getActiveStreams() : [];
+    if (!list.length) return undefined;
+    let mounted = true;
+    list.forEach((a, idx) => {
+      if (!a || !a.stream_id) return;
+      const sid = String(a.session_id || "");
+      const rt = sid ? runtimeMgr.ensureSession(sid) : runtimeMgr.getByKey(draftKeyRef.current) || runtimeMgr.ensureDraft();
+      if (!rt) return;
+      if (!sid && idx === 0 && activeIdRef.current == null && rt.key !== draftKeyRef.current) {
+        draftRtRef.current = rt;
+        draftKeyRef.current = rt.key;
+        setDraftKey(rt.key);
+      }
+      if (sid && idx === 0 && activeIdRef.current == null) {
+        activeIdRef.current = sid;
+        setActiveId(sid);
+      }
+      const cursor = Number(a.seq) >= 0 ? Number(a.seq) + 1 : 0;
+      api.replayStream(a.stream_id, {
+        onContent: (t) => {
+          if (!mounted) return;
+          rt.store.setMsgs((m) => {
+            const last = m[m.length - 1];
+            if (last && last.role === "assistant" && last.recovered) {
+              return [...m.slice(0, -1), { ...last, text: String(last.text || "") + t }];
+            }
+            return [...m, { role: "assistant", text: t, recovered: true, streaming: false, time: "" }];
+          });
+        },
+        onTaskPlan: (ev) => setTaskPlans((ls) => ls.map(
+          (x) => (x.plan_id === ev.plan_id ? { ...x, ...ev } : x))),
+        onNotice: (ev) => { if (mounted && ev && ev.text) toast(ev.text); },
+        onInterrupted: () => { if (mounted) toast("⚠️ 上次生成中断，已保留已输出内容，可点「继续」"); },
+        onReplayEnd: () => { if (mounted) toast("已同步上次生成的最新进度；本轮可能未完成，可点「继续」"); },
+        onDone: () => {
+          api.clearActiveStream(a.stream_id);
+          if (rt.sessionId && !rt.store.getState().busy) reloadRuntimeSession(rt, rt.sessionId);
+        },
+        onError: () => api.clearActiveStream(a.stream_id),
+      }, undefined, cursor).catch(() => api.clearActiveStream(a.stream_id));
+    });
+    return () => { mounted = false; };
   }, []);
 
   const syncTaskPlan = async (plan) => {
@@ -1358,7 +1487,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
         refreshTaskPlans();
         return;
       }
-      if (latest.session_id && latest.session_id !== activeId && !busy) {
+      if (latest.session_id && latest.session_id !== activeId) {
         await onPickSession(latest.session_id);
       }
       setTaskCenterOpen(false);
@@ -1408,22 +1537,31 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     }
   };
 
-  // 刷新/断线后：轮询后端仍在跑的作业。后端每 4s 把在制回合落盘，
-  // 点「同步进度」即可重新拉取会话，看到当前已完成的部分。
+  // 刷新/断线后：轮询后端仍在跑的作业（其它标签页/重启前的后台任务）。
+  // 本页面内并发运行的会话有自己的 runtime，不依赖这里的轮询。
+  // 后端每 4s 把在制回合落盘；点「同步进度」拉取，作业结束后自动刷新一次最终回合。
+  const prevBgRef = React.useRef(null);
   React.useEffect(() => {
-    if (!activeId || busy) { setBgJob(null); return undefined; }
+    if (!activeId || busy) { setBgJob(null); prevBgRef.current = null; return undefined; }
     let alive = true;
     const check = async () => {
       try {
         const d = await api.runningJobs();
         const job = (d?.jobs || []).find((j) => j.session_id === activeId) || null;
-        if (alive) setBgJob(job);
+        if (!alive) return;
+        const prev = prevBgRef.current;
+        setBgJob(job);
+        prevBgRef.current = job;
+        if (prev && !job) {
+          const rt = runtimeMgr.findBySession(activeId);
+          if (rt) reloadRuntimeSession(rt, activeId);
+        }
       } catch { /* 后端暂时不可用：保持现状，不误报 */ }
     };
     check();
     const iv = setInterval(check, 5000);
     return () => { alive = false; clearInterval(iv); };
-  }, [activeId, busy]);
+  }, [activeId, busy, runtimeMgr, reloadRuntimeSession]);
 
   // 工作台「最近会话」直达：onPickSession 已定义，这里引用最新闭包
   React.useEffect(() => {
@@ -1457,12 +1595,25 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     });
   };
 
+  const dropRuntimeSession = React.useCallback((id) => {
+    const rt = runtimeMgr.findBySession(id);
+    if (!rt) return;
+    if (rt.store.getState().busy) {
+      try { rt.stopSignalRef.current?.abort?.(); } catch (e) { silentWarn(e, "ChatPage"); }
+      try {
+        api.stopChat({ sessionId: id, streamId: rt.streamIdRef.current || undefined }).catch(() => {});
+      } catch (e) { silentWarn(e, "ChatPage"); }
+    }
+    runtimeMgr.remove(rt);
+  }, [runtimeMgr]);
+
   const onDeleteSession = async (id) => {
     try {
       await api.deleteSession(id);
-      if (activeId === id) {
-        setActiveId(null);
-        setMsgs([]);
+      const wasActive = activeIdRef.current === id;
+      dropRuntimeSession(id);
+      if (wasActive) {
+        switchToFreshDraft();
       }
       refreshSessions();
       undoDeleteSessions([id], 1);
@@ -1475,9 +1626,9 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     try {
       const res = await api.deleteSessionsBatch(ids);
       const removed = Number(res && res.removed) || 0;
+      for (const id of ids) dropRuntimeSession(id);
       if (activeId && ids.includes(activeId)) {
-        setActiveId(null);
-        setMsgs([]);
+        switchToFreshDraft();
       }
       refreshSessions();
       if (removed > 0) undoDeleteSessions(ids, removed);
@@ -1568,13 +1719,19 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
 
   const onForkMsg = (idx) => {
     if (busy) return;
-    starsRef.current = new Set();
-    pinsRef.current = new Set();
-    continueRef.current = { active: false, idx: -1 };
     const cur = getMsgs();
-    historyRef.current = buildHistory(cur.slice(0, idx + 1), chatMode);
+    const msgs = cur.slice(0, idx + 1);
+    const hist = buildHistory(msgs, chatMode);
+    // 分支 = 新 draft runtime（不动原会话 runtime）；发送后由后端分配新会话 id
+    const rt = runtimeMgr.ensureDraft();
+    rt.loaded = true;
+    rt.store.setMsgs(msgs);
+    rt.historyRef.current = hist;
+    draftRtRef.current = rt;
+    draftKeyRef.current = rt.key;
+    activeIdRef.current = null;
+    setDraftKey(rt.key);
     setActiveId(null);
-    setMsgs(cur.slice(0, idx + 1));
     setBackendNote("分支会话：已从此处创建新会话");
   };
 
@@ -1651,14 +1808,24 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     if (lastAssistant && lastAssistant.role === "assistant") saveVariant(lastAssistant);
     const text = cur[lastUser].text;
     const base = cur.slice(0, lastUser);
-    starsRef.current = new Set();
-    pinsRef.current = new Set();
-    continueRef.current = { active: false, idx: -1 };
-    historyRef.current = buildHistory(base, chatMode);
+    const compactWanted = !!compactNextRef.current;
+    compactNextRef.current = false;
+    // 重新生成 = 新 draft runtime（沿用「新建会话」语义），旧会话 runtime 不受影响
+    const rt = runtimeMgr.ensureDraft();
+    rt.loaded = true;
+    snapshotRunConfig(rt);
+    rt.historyRef.current = buildHistory(base, chatMode);
+    rt.continueRef.current = { active: false, idx: -1 };
+    rt.compactNextRef.current = compactWanted;
+    rt.pendingRef.current = { text, images: cur[lastUser].images || [], files: cur[lastUser].files || [] };
+    rt.streamIdRef.current = newStreamId();
+    draftRtRef.current = rt;
+    draftKeyRef.current = rt.key;
+    activeIdRef.current = null;
+    setDraftKey(rt.key);
     setActiveId(null);
-    setMsgs(base);
-    pendingRef.current = { text, images: cur[lastUser].images || [], files: cur[lastUser].files || [] };
-    setBusy(true);
+    rt.store.setMsgs(base);
+    rt.store.setBusy(true);
     setBackendNote("");
   };
 
@@ -1670,8 +1837,8 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
   };
 
   // 「新开会话」：把刚才的问题带入新会话输入框，避免重打；清空旧上下文避免再次超窗
+  // 不拦截 busy：新对话是独立 draft runtime，原会话继续在后台跑。
   const onStartNewChat = () => {
-    if (busy) return;
     const cur = msgsRef.current || [];
     let lastUser = null;
     for (let i = cur.length - 1; i >= 0; i--) {
@@ -1705,14 +1872,16 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     if (lastUser < 0) return;
     const text = cur[lastUser].text;
     const base = cur.slice(0, lastUser);
+    const rt = activeRtRef.current;
+    snapshotRunConfig(rt);
     starsRef.current = new Set();
     pinsRef.current = new Set();
     continueRef.current = { active: false, idx: -1 };
     historyRef.current = buildHistory(base, chatMode);
     setMsgs(base);
-    pendingRef.current = { text, images: cur[lastUser].images || [], files: cur[lastUser].files || [] };
+    rt.pendingRef.current = { text, images: cur[lastUser].images || [], files: cur[lastUser].files || [] };
     // 后端旧作业已结束，必须换新 stream_id 新建作业，否则会被当作订阅已完成作业。
-    streamIdRef.current = newStreamId();
+    rt.streamIdRef.current = newStreamId();
     setBusy(true);
     setBackendNote("");
   };
@@ -1787,19 +1956,10 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     setSearchPanel(false);
     setSearchQuery("");
     setSearchResults([]);
-    const got = await pickSession(r.session_id);
-    if (got) {
-      setActiveId(r.session_id);
-      starsRef.current = new Set((got.stars || []).map((s) => `${s.role}\u0000${s.content}`));
-      pinsRef.current = new Set((got.pinned || []).map((p) => `\u0000${p}`));
-      setMsgs(got.messages.map((m) => {
-        const key = `${m.role}\u0000${m.text || ""}`;
-        return { ...m, starred: starsRef.current.has(key), pinned: pinsRef.current.has(key), time: m.time || "" };
-      }));
-      // 搜索定位：目标在窗口外时先展开渲染窗口（渲染后由 pendingScrollRef 定位）
-      const targetIdx = Number(r.index) || 0;
-      chatViewRef.current?.setPendingScroll?.(targetIdx);
-    }
+    await onPickSession(r.session_id);
+    // 搜索定位：目标在窗口外时先展开渲染窗口（渲染后由 pendingScrollRef 定位）
+    const targetIdx = Number(r.index) || 0;
+    setTimeout(() => chatViewRef.current?.setPendingScroll?.(targetIdx), 60);
   };
 
   const gotoMessage = (idx) => {
@@ -1847,6 +2007,14 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
   };
 
   const activeSession = sessions.find((s) => s.id === activeId);
+  // 侧栏「生成中」标记：后端运行中作业（含其它标签页/重启前）+ 本页各 runtime 正在跑的会话
+  const runningIds = new Set();
+  for (const j of (runningJobs || [])) {
+    if (j && j.session_id) runningIds.add(String(j.session_id));
+  }
+  for (const rt of runtimeMgr.all()) {
+    if (rt.sessionId && rt.store.getState().busy) runningIds.add(String(rt.sessionId));
+  }
   const isTask = mode === "task";
   const activePersona = personas.find((p) => p.id === personaId);
 
@@ -1950,6 +2118,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
           <SessionList
             sessions={sessions}
             activeId={activeId}
+            runningIds={runningIds}
             onPick={slStable.onPick}
             onClose={slStable.onClose}
             onDelete={slStable.onDelete}
@@ -2030,7 +2199,11 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
                     className="persona-picker-select"
                     value={personaId}
                     disabled={isTask}
-                    onChange={(e) => setPersonaId(e.target.value)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setPersonaId(v);
+                      if (activeRtRef.current) activeRtRef.current.persona = v;
+                    }}
                     aria-label={isTask ? "角色卡（仅对话模式生效）" : "选择角色卡（仅对话模式生效）"}
                   >
                     <option value="">{isTask ? "角色卡（仅对话模式）" : "无角色卡"}</option>
@@ -2164,7 +2337,11 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
               <span className="bg-jobs-dot" aria-hidden="true" />
               <b>这轮仍在后台生成</b>
               <span>{bgJob.last_tool ? `当前工具：${bgJob.last_tool}` : "模型思考中"} · 已 {Math.round(bgJob.seconds || 0)}s</span>
-              <button className="msg-op" onClick={() => onPickSession(activeId)}>同步进度</button>
+              <button className="msg-op" onClick={() => {
+                const rt = runtimeMgr.findBySession(activeId);
+                if (rt) reloadRuntimeSession(rt, activeId);
+                else onPickSession(activeId);
+              }}>同步进度</button>
               <button className="msg-op" onClick={() => api.stopChat({ sessionId: activeId, streamId: bgJob.id }).catch(() => {})}>停止</button>
             </div>
           )}
@@ -2253,20 +2430,22 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
       <ConfirmGate
         req={promptReq}
         onRespond={async (payload) => {
-          const isCost = promptReq && String(promptReq.type || "") === "confirm";
-          setPromptReq(null);
+          const req = promptReq;
+          const rt = activeRtRef.current;
+          setPrompt(null);
+          const isCost = req && String(req.type || "") === "confirm";
           if (isCost) {
             // 费用确认：本地闸门，不走 /v1/respond（后端作业已结束）。确认则带
             // cost_confirmed 重发；取消则静默丢弃（已移除了空 assistant 占位）。
             if (payload && payload.confirm) {
-              costConfirmedRef.current = true;
+              rt.costConfirmedRef.current = true;
               resendLastUser();
             }
             return;
           }
           try {
             const { remember, ...rest } = payload || {};
-            if (remember) autoAllowRef.current.add(String(remember));
+            if (remember) rt.autoAllowRef.current.add(String(remember));
             await api.respond(rest);
           } catch (e) { silentWarn(e, "ChatPage"); }
         }}
@@ -2364,6 +2543,22 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
         onTrace={openPlanTrace}
         onRollback={handlePlanRollback}
       />
+
+      {/* 每个会话一个独立运行器：后台会话继续跑自己的流，切视图不打断、不串消息 */}
+      {runtimeMgr.all().map((rt) => (
+        <SessionRunner
+          key={rt.key}
+          rt={rt}
+          dataMode={dataMode}
+          chatMode={rt.chatMode || mode}
+          webSearch={rt.webSearch ?? webSearch}
+          quietMode={rt.quietMode ?? quietMode}
+          personaId={rt.personaId || ""}
+          onFinished={handleRunnerFinished}
+          onSession={handleRunnerSession}
+          toast={toast}
+        />
+      ))}
     </div>
   );
 }

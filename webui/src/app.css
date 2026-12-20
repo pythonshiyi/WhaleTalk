@@ -188,6 +188,13 @@ button {
 .sl-item-line1 { display: flex; align-items: center; gap: 6px; }
 .sl-item-line1 b { font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .sl-pin { font-size: var(--fs-2xs); }
+/* 会话列表「正在后台生成」小圆点：多会话并发时一眼看出哪个会话在跑 */
+.sl-running {
+  width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
+  background: var(--ok); box-shadow: 0 0 7px var(--ok);
+  animation: pulse 1.8s infinite;
+  margin-left: auto;
+}
 .sl-item-line2 { font-size: var(--fs-xs); color: var(--text-3); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sl-item-line3 { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
 .sl-tag { font-size: var(--fs-3xs); padding: 1px 7px; border-radius: var(--r-full); white-space: nowrap; }

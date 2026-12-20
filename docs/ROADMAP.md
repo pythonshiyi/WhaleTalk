@@ -108,6 +108,15 @@
 > reasoning 尾部/整体英文占比（剔除代码块，双阈值防误报），命中则在下一轮请求末尾临时追加 `[语言]` 提醒，
 > 不写入历史、恢复中文即停；③ 新增 `tests/test_reasoning_language.py` 回归。
 
+> **多会话并发改造（已收口）**：原前端是单会话单流模型——`onPickSession` 首行 `if (busy) return`、全局单一
+> chatStore / refs / `useBackendChat` effect，导致一个会话生成时无法切换/新建/发送，其它会话完全不能交互。
+> 现改为每会话独立运行时（`chatRuntime.js`）：独立 store、stream_id、AbortController、待发消息、保存上下文与
+> 独立 promptReq；每个 runtime 常驻挂载 `SessionRunner` 驱动自己的 `useBackendChat`。切换会话只换视图、不打断
+> 后台流；后台完成按自己的 session 落盘，不抢当前视图；停止只命中当前会话的 stream；侧栏会话列表对运行中会话
+> 显示小圆点；`ACTIVE_STREAM_KEY` 升级为多流断点表（兼容旧单流格式），刷新后可恢复多条进行中的流。后端本就按
+> `stream_id` 多线程运行独立作业（`_CHAT_JOBS`），本轮补多作业并存/独立停止回归；新增前端
+> `multiSessionRuntime.test.mjs` 套件。
+
 > **P1/P2 收尾（2026-11-27，已收口）**：不新增功能，只清掉真实测试里最后一个真缺陷与从未验过的窄屏场景。
 > P1 根除 501 `{}GET`：`do_POST` 的 401/404/500 出口与「不读 body 的 POST 端点」会把请求体留在
 > keep-alive 连接上，粘到下一个请求行；新增 `_drain_unread_body()` + `_body_consumed` 标记（按请求重置，

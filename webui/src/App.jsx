@@ -521,6 +521,7 @@ export default function App() {
                         quietMode={quietMode}
                         onToggleQuiet={toggleQuiet}
                         active={page === "chat" && !activePluginTab}
+                        runningJobs={runningJobs}
                       />
                     </div>
                     {/* 非会话基础页常驻容器：页面为 chat 时它里面没有任何内容，必须一并隐藏，

@@ -7,7 +7,7 @@ import ContextMenu, { useContextMenu } from "./ContextMenu.jsx";
 import { silentWarn } from "../quiet.js";
 import { tagColorClass } from "../tagColor.js";
 
-function SessionListInner({ sessions, activeId, onPick, onClose, onDelete, onPin, onRename, onEditTags, onExport, onImport, onBatchDelete, onBatchPin, onBatchTag, hasMore, total, onLoadMore }) {
+function SessionListInner({ sessions, activeId, runningIds, onPick, onClose, onDelete, onPin, onRename, onEditTags, onExport, onImport, onBatchDelete, onBatchPin, onBatchTag, hasMore, total, onLoadMore }) {
   const [q, setQ] = React.useState("");
   const [tagFilter, setTagFilter] = React.useState(null);
   const [editingId, setEditingId] = React.useState(null);
@@ -306,6 +306,9 @@ function SessionListInner({ sessions, activeId, onPick, onClose, onDelete, onPin
                   />
                 ) : (
                   <b>{s.title}</b>
+                )}
+                {(runningIds && runningIds.has && runningIds.has(s.id)) && (
+                  <span className="sl-running" title="正在后台生成" aria-label="后台生成中" />
                 )}
                 {s.pinned && <span className="sl-pin" aria-hidden="true"><Icon name="pin" size={11} fill="currentColor" /></span>}
                 {!multiMode && (

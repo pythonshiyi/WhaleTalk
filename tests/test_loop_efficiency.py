@@ -1,6 +1,7 @@
 """任务执行效率护栏回归：默认轮数预算、碎片探索提醒、预算耗尽收尾提示。"""
 from __future__ import annotations
 
+import time
 import types
 
 import deepseek_client as dc
@@ -118,7 +119,9 @@ def test_compact_tool_history_trims_old_results_only():
 
 
 def test_time_budget_soft_notice_injected(monkeypatch):
-    monkeypatch.setattr(dc, "TASK_TIME_BUDGET", 0.00001)
+    # 预算 50ms；首轮请求前还没到期（不注入），首轮模型响应人为耗时 80ms 后到期 →
+    # 第二轮请求带一次 [时间预算] 收尾提示（用真实 sleep 避免极小阈值受时钟粒度影响）
+    monkeypatch.setattr(dc, "TASK_TIME_BUDGET", 0.05)
     client = dc.DeepSeekClient(api_key="sk-test", base_url=dc.DEFAULT_BASE_URL)
     script = [[_tool_chunk("c0")], [_chunk(content="收尾完成", finish="stop")]]
     calls = {"n": 0}
@@ -128,6 +131,8 @@ def test_time_budget_soft_notice_injected(monkeypatch):
         idx = calls["n"]
         calls["n"] += 1
         recorded.append(kw)
+        if idx == 0:
+            time.sleep(0.08)
         return iter(script[min(idx, len(script) - 1)])
 
     monkeypatch.setattr(client, "_create_with_retry", fake_create)

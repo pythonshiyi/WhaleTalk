@@ -430,35 +430,93 @@ async function api(path, opts = {}) {
 
 // ── SSE 流式对话 ─────────────────────────────────────
 
-// ── R1：流式断点与自动重连 ────────────────────────────────────────────
+// 多会话并发：同一个浏览器里可能同时有多个进行中的流，按 stream_id 存成一张表。
+// 兼容旧格式（单对象 {stream_id,...}）：读取时迁移为表；写入始终写新表。
 const ACTIVE_STREAM_KEY = "whaletalk.active.stream";
+const ACTIVE_STREAM_TTL = 15 * 60 * 1000;
+
+function _readActiveStreamMap() {
+  /** @type {Record<string, any>} */
+  const map = {};
+  try {
+    const raw = _lsGet(ACTIVE_STREAM_KEY);
+    if (!raw) return map;
+    const d = JSON.parse(raw);
+    if (d && d.streams && typeof d.streams === "object") {
+      for (const [k, v] of Object.entries(d.streams)) {
+        if (v && v.stream_id) map[k] = v;
+      }
+      return map;
+    }
+    if (d && d.stream_id) map[String(d.stream_id)] = d;
+  } catch (e) { silentWarn(e, "api"); }
+  return map;
+}
+
+/** @param {any} map */
+function _writeActiveStreamMap(map) {
+  const now = Date.now();
+  /** @type {Record<string, any>} */
+  const keep = {};
+  for (const [k, v] of Object.entries(map || {})) {
+    if (!v || !v.stream_id) continue;
+    if (now - Number(v.ts || 0) > ACTIVE_STREAM_TTL) continue;
+    keep[k] = v;
+  }
+  try {
+    if (Object.keys(keep).length === 0) _lsDel(ACTIVE_STREAM_KEY);
+    else _lsSet(ACTIVE_STREAM_KEY, JSON.stringify({ streams: keep }));
+  } catch (e) { silentWarn(e, "api"); }
+}
 
 /**
  * 记录进行中的流；刷新后可凭 stream_id + seq 从断点接回来。
+ * 支持同一浏览器多个会话并发（按 stream_id 分别记录）。
  * @param {string} streamId
  * @param {string} sessionId
  */
 export function setActiveStream(streamId, sessionId) {
   try {
-    _lsSet(ACTIVE_STREAM_KEY, JSON.stringify({
-      stream_id: String(streamId || ""), session_id: String(sessionId || ""),
+    const id = String(streamId || "");
+    if (!id) return;
+    const map = _readActiveStreamMap();
+    map[id] = {
+      stream_id: id, session_id: String(sessionId || ""),
       seq: -1, ts: Date.now(),
-    }));
+    };
+    _writeActiveStreamMap(map);
   } catch (e) { silentWarn(e, "api"); }
 }
 
-/** @returns {{stream_id:string, session_id:string, seq:number, ts:number}|null} */
-export function getActiveStream() {
-  try {
-    const raw = _lsGet(ACTIVE_STREAM_KEY);
-    if (!raw) return null;
-    const d = JSON.parse(raw);
-    return d && d.stream_id ? d : null;
-  } catch (e) { silentWarn(e, "api"); return null; }
+/** @returns {Array<{stream_id:string, session_id:string, seq:number, ts:number}>} */
+export function getActiveStreams() {
+  const map = _readActiveStreamMap();
+  const now = Date.now();
+  const out = [];
+  for (const v of Object.values(map)) {
+    if (!v || !v.stream_id) continue;
+    if (now - Number(v.ts || 0) > ACTIVE_STREAM_TTL) continue;
+    out.push(v);
+  }
+  out.sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
+  return out;
 }
 
-export function clearActiveStream() {
-  try { _lsDel(ACTIVE_STREAM_KEY); } catch (e) { silentWarn(e, "api"); }
+/** 最近一条进行中的流（兼容旧调用；多流场景用 getActiveStreams） */
+export function getActiveStream() {
+  return getActiveStreams()[0] || null;
+}
+
+/** 清除一条流的断点；不传 streamId 时清空全部 @param {string} [streamId] */
+export function clearActiveStream(streamId) {
+  try {
+    if (streamId == null) { _lsDel(ACTIVE_STREAM_KEY); return; }
+    const id = String(streamId || "");
+    const map = _readActiveStreamMap();
+    if (!(id in map)) return;
+    delete map[id];
+    _writeActiveStreamMap(map);
+  } catch (e) { silentWarn(e, "api"); }
 }
 
 /**
@@ -467,12 +525,13 @@ export function clearActiveStream() {
  */
 function persistStreamSeq(streamId, seq) {
   try {
-    const raw = _lsGet(ACTIVE_STREAM_KEY);
-    const d = raw ? JSON.parse(raw) : null;
-    if (!d || String(d.stream_id || "") !== String(streamId || "")) return;
+    const id = String(streamId || "");
+    const map = _readActiveStreamMap();
+    const d = map[id];
+    if (!d) return;
     d.seq = seq;
     d.ts = Date.now();
-    _lsSet(ACTIVE_STREAM_KEY, JSON.stringify(d));
+    _writeActiveStreamMap(map);
   } catch (e) { silentWarn(e, "api"); }
 }
 
@@ -526,8 +585,8 @@ function makeDispatcher(handlers, state, streamId) {
       state.lastSeq = n;
       if (streamId) persistStreamSeq(streamId, n);
     }
-    // 正常收尾才清除断点；异常中断时保留，供刷新后接续
-    if (streamId && (ev.type === "done" || ev.type === "replay_end")) clearActiveStream();
+    // 正常收尾才清除该条断点；异常中断时保留，供刷新后接续（多流互不影响）
+    if (streamId && (ev.type === "done" || ev.type === "replay_end")) clearActiveStream(streamId);
     dispatchSSE(handlers, ev);
   };
 }

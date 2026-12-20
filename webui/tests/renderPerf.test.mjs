@@ -130,10 +130,12 @@ describe("流式渲染与长会话滚动优化", () => {
     assert.ok(!chat.includes("onScrollThrottled"));
   });
 
-  it("外部 store 下沉：根组件不再持有 msgs state，消息区独立订阅", () => {
-    assert.ok(chat.includes("createChatStore()"));
+  it("外部 store 下沉：根组件不再持有 msgs state，消息区独立订阅（多会话各自一个 store）", () => {
+    assert.ok(read("chatRuntime.js").includes("createChatStore()"));
+    assert.ok(chat.includes("createRuntimeManager()"));
     assert.ok(chat.includes("useChatMsgs(store)"));
     assert.ok(chat.includes("useChatBusy(chatStore)"));
+    assert.ok(chat.includes("useChatBusy(rt.store)"));
     assert.ok(chat.includes("LiveStatusBar"));
     assert.ok(!chat.includes("const [msgs, setMsgs] = React.useState"));
     assert.ok(!chat.includes("const [genState, setGenState] = React.useState"));
