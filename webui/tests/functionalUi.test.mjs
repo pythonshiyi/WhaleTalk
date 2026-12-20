@@ -43,6 +43,10 @@ describe("功能入口接通", () => {
     for (const kw of ["PluginAppFrame", "pluginTabs", "activePluginTab", "plugin-tabs-bar", "openPluginApp"]) {
       assert.ok(app.includes(kw), `App.jsx 应接入多标签工作区：${kw}`);
     }
+    assert.ok(
+      app.includes('className="base-page-keepalive" hidden={!!activePluginTab || page === "chat"}'),
+      "会话页必须隐藏空白的基础页容器，避免和会话各占一半高度",
+    );
   });
 
   it("插件应用容器：iframe 常驻挂载 + 鲸语桥（chat/ai/tools/config）", () => {

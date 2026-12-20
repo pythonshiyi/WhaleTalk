@@ -6464,7 +6464,8 @@ html, body { background: var(--bg-0); }
 .base-page-keepalive { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .base-page-keepalive[hidden] { display: none; }
 .plugin-tabs-bar {
-  display: flex; align-items: center; gap: 6px; padding: 6px 10px; flex-shrink: 0;
+  display: flex; align-items: center; gap: 6px; padding: 6px 10px; flex: 0 0 auto;
+  min-height: 0; max-height: 48px;
   border-bottom: 1px solid var(--border); background: var(--bg-1); overflow-x: auto;
 }
 .plugin-tab {

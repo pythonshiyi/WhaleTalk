@@ -523,7 +523,9 @@ export default function App() {
                         active={page === "chat" && !activePluginTab}
                       />
                     </div>
-                    <div className="base-page-keepalive" hidden={!!activePluginTab}>
+                    {/* 非会话基础页常驻容器：页面为 chat 时它里面没有任何内容，必须一并隐藏，
+                        否则空的 flex:1 会和 chat-keepalive 各占一半高度（输入栏被顶到屏幕中间）。 */}
+                    <div className="base-page-keepalive" hidden={!!activePluginTab || page === "chat"}>
                     {page === "workbench" && (() => {
                       const P = LazyPages.workbench;
                       return (
