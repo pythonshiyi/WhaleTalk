@@ -265,6 +265,41 @@ def test_disconnect_does_not_stop_job(monkeypatch):
         _drop("st-detach")
 
 
+def test_session_event_emitted_after_initial_persist(monkeypatch):
+    """新会话首版落盘必须先于 session 事件：前端收到 id 后立刻刷新侧栏才能看到新会话。
+
+    bug：先发 session 再落盘 → 前端 refreshSessions 时新会话尚未入库，列表里没有它；
+    切到别的会话后新会话像消失了一样，直到别的会话结束触发下一次刷新才冒出来。
+    """
+    job = api_server._ChatJob("st-order", "sid-order", "gw-order")
+    saves = []
+
+    def fake_persist(job_, body_, turn, upsert=False):
+        if upsert:
+            saves.append({
+                "upsert": True,
+                "has_session_event": any(ev == "session" for _s, ev, _d in job_.events),
+            })
+        return True
+
+    class _ClientStub:
+        def chat(self, *a, **kw):
+            raise RuntimeError("stop-after-session")
+
+    monkeypatch.setattr(api_server._Handler, "_client_from_cfg",
+                        lambda self, body: (_ClientStub(), {}))
+    monkeypatch.setattr(api_server._Handler, "_budget_block", lambda self, cfg: "")
+    monkeypatch.setattr(api_server, "_persist_job_turn", fake_persist)
+    monkeypatch.setattr(api_server, "_save_job_turn", lambda *a, **k: None)
+
+    h = _FakeHandler({})
+    body = {"messages": [{"role": "user", "content": "新会话"}], "stream_id": "st-order"}
+    h._run_chat_job_thread(job, body, [{"role": "user", "content": "新会话"}])
+    assert saves, "首版落盘未发生"
+    assert saves[0]["has_session_event"] is False, "落盘时 session 事件已经发出（顺序颠倒）"
+    assert job.events and job.events[0][1] == "session", "落盘后第一个事件应是 session"
+
+
 def test_chat_job_retains_buffer_for_replay_until_gc():
     """完成后缓冲须保留（供 TTL 内重连回放），由 GC 负责最终回收。"""
     job = api_server._ChatJob("st-trim", "sid", "gw")

@@ -1056,7 +1056,9 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     return null;
   }, [applyLoadedSession]);
 
-  // 后端分配会话 id（新会话）→ 绑定到所属 runtime；只有该 runtime 正是当前视图时才切 activeId
+  // 后端分配会话 id（新会话）→ 绑定到所属 runtime；只有该 runtime 正是当前视图时才切 activeId。
+  // 同时立刻刷新侧栏会话列表：后端在派发 session 事件前已落盘首版，新会话必须马上出现在
+  // 左侧列表里——否则切到别的会话后新会话没有入口（像消失了一样），直到别的会话结束触发刷新。
   const handleRunnerSession = React.useCallback((rt, sid) => {
     if (!sid) return;
     runtimeMgr.bindSession(rt, sid);
@@ -1064,6 +1066,9 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
       activeIdRef.current = sid;
       setActiveId(sid);
     }
+    refreshSessionsRef.current?.();
+    // 兜底再刷一次：防止列表请求与首版落盘/索引更新存在极短竞态
+    setTimeout(() => { try { refreshSessionsRef.current?.(); } catch (e) { silentWarn(e, "ChatPage"); } }, 250);
   }, [runtimeMgr]);
 
   // ── 单轮完成回调（按 runtime 独立保存；后台会话也能正确写回自己的会话）──

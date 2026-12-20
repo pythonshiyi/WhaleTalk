@@ -178,6 +178,15 @@ describe("多会话并发接线（源码回归）", () => {
     assert.deepEqual(api.getActiveStreams(), []);
   });
 
+  it("新会话拿到后端 id 后立即刷新侧栏列表（避免生成期间不在列表里像消失）", () => {
+    const i = chat.indexOf("const handleRunnerSession = React.useCallback");
+    assert.ok(i > 0);
+    const block = chat.slice(i, i + 1500);
+    assert.ok(block.includes("runtimeMgr.bindSession(rt, sid)"));
+    assert.ok(block.includes("refreshSessionsRef.current?.()"), "新会话出现必须立刻刷新侧栏");
+    assert.ok(block.includes("setTimeout"), "需要兜底二次刷新（列表请求/索引极短竞态）");
+  });
+
   it("侧栏会话列表对运行中会话显示小圆点（含其它标签页后台作业）", () => {
     assert.ok(sessionList.includes("runningIds"));
     assert.ok(sessionList.includes("sl-running"));

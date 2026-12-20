@@ -8968,10 +8968,13 @@ class _Handler(BaseHTTPRequestHandler):
                 _set_current_task(_msg_text(_um[-1])[:60] if _um else "")
             except Exception:
                 _set_current_task("")
+            # 先落一版会话（仅本轮 user）再通知前端 session id：保证前端收到 id 后立刻
+            # 刷新侧栏会话列表时新会话已存在（否则新会话在完成前不会出现在左侧列表，
+            # 切走视图后无入口可点，表现为「新会话消失，等别的会话结束才冒出来」）。
+            _save_progress(force=True)
             # 事件：会话 id（前端据此统一落盘 id——新会话也能拿到后端分配的 id，
             # 避免「前端另存一份」与兜底落盘各生成一个 id）。
             send("session", {"id": job.sid, "stream_id": job.id})
-            _save_progress(force=True)  # 先落一版（仅本轮 user）：此刻起即使进程被杀也不丢会话
             send("stage", {"phase": "connecting", "text": "正在连接模型网关", "detail": "建立安全会话并准备模型上下文"})
             client, cfg = self._client_from_cfg(body)
             kb = self._budget_block(cfg)
