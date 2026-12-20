@@ -1528,7 +1528,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
                 </Row>
                 <div className="svc-group" style={{ marginTop: 8 }}>
                   <div className="svc-title">🛠 自定义角色管理</div>
-                  {roles.filter((r) => !["通用角色", "智能体", "翻译官", "代码评审专家", "面试官", "写作润色师", "心理咨询伙伴", "周报助手"].includes(r.name)).map((r) => (
+                  {roles.filter((r) => !["通用角色", "智能体", "翻译官", "代码评审专家", "面试官", "写作润色师", "专业作词人", "心理咨询伙伴", "周报助手"].includes(r.name)).map((r) => (
                     <div className="svc-prompt-row" key={roles.indexOf(r)}>
                       <input className="set-select set-combo" value={r.name} placeholder="角色名" onChange={(e) => setRoles(roles.map((x, j) => (j === roles.indexOf(r) ? { ...x, name: e.target.value } : x)))} />
                       <input className="set-select set-combo" value={r.prompt} placeholder="提示词" onChange={(e) => setRoles(roles.map((x, j) => (j === roles.indexOf(r) ? { ...x, prompt: e.target.value } : x)))} />
@@ -1544,7 +1544,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onOpenSession
                       ＋ 新增角色
                     </button>
                     <button className="confirm-btn confirm-primary" onClick={async () => {
-                      const clean = roles.filter((r) => !["通用角色", "智能体", "翻译官", "代码评审专家", "面试官", "写作润色师", "心理咨询伙伴", "周报助手"].includes(r.name));
+                      const clean = roles.filter((r) => !["通用角色", "智能体", "翻译官", "代码评审专家", "面试官", "写作润色师", "专业作词人", "心理咨询伙伴", "周报助手"].includes(r.name));
                       const d = await api.saveRoles(clean).catch(() => null);
                       if (d && d.ok) setTip("角色已保存");
                     }}>
