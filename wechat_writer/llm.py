@@ -148,7 +148,37 @@ def chat(messages, max_tokens=None, temperature=0.7, config_path=None, timeout=1
     cfg = load_api_config(config_path)
     if not cfg["api_key"]:
         raise RuntimeError("未配置 DeepSeek API Key（可在鲸语设置中填写，或设置环境变量 DEEPSEEK_API_KEY）")
-    url = cfg["base_url"].rstrip("/") + "/chat/completions"
+    base_url = str(cfg["base_url"] or "").strip()
+    official = False
+    gw_headers = None
+    try:
+        # 复用主程序的网关规则（单一实现）：端点规范化、官方端点判定、网关专属请求头。
+        from deepseek_client import (
+            gateway_default_headers,
+            is_official_endpoint,
+            normalize_base_url,
+        )
+        base_url = normalize_base_url(base_url) or base_url
+        official = bool(is_official_endpoint(base_url))
+        gw_headers = gateway_default_headers(base_url)
+    except Exception:
+        # 独立运行（没有主程序模块/依赖）时的等价兜底：规则与 deepseek_client 保持一致。
+        base_url = re.sub(r"/chat/completions/?$", "", base_url, flags=re.IGNORECASE).rstrip("/")
+        _low = base_url.lower()
+        if _low.endswith("/beta"):
+            _low = _low[: -len("/beta")]
+        official = _low in (
+            "https://api.deepseek.com", "http://api.deepseek.com",
+            "https://api.deepseek.com/v1", "http://api.deepseek.com/v1",
+        )
+        if "opencode.ai" in _low:
+            import uuid
+            gw_headers = {
+                "x-opencode-session": uuid.uuid4().hex,
+                "User-Agent": "WhaleTalk/3.11 (+https://whaletalk.top)",
+                "x-opencode-client": "whaletalk",
+            }
+    url = base_url.rstrip("/") + "/chat/completions"
     if max_tokens is None:
         max_tokens = int(cfg.get("max_tokens") or 16384)
     thinking_mode = str(cfg.get("thinking") or "none")
@@ -158,10 +188,14 @@ def chat(messages, max_tokens=None, temperature=0.7, config_path=None, timeout=1
         "max_tokens": int(max_tokens),
         "temperature": temperature,
         "stream": False,
-        # 跟随设置里的思考档：none 关闭思考（写作/选题场景内容直出）；
-        # 其余档位开启思考（配合设置里的 max_tokens 预算，不会用完导致空输出）。
-        "thinking": {"type": "disabled" if thinking_mode in ("", "none") else "enabled"},
     }
+    # thinking 参数仅官方 DeepSeek 端点支持；第三方兼容网关（如 OpenCode Go）下发会被 400 拒绝
+    if official:
+        payload["thinking"] = {"type": "disabled" if thinking_mode in ("", "none") else "enabled"}
+    # 网关专属请求头（如 OpenCode Go 必需 x-opencode-session，缺失会 400）
+    _headers = {"Authorization": f"Bearer {cfg['api_key']}"}
+    if gw_headers:
+        _headers.update(gw_headers)
     import httpx
 
     def _extract_content(data):
@@ -177,14 +211,14 @@ def chat(messages, max_tokens=None, temperature=0.7, config_path=None, timeout=1
         try:
             resp = httpx.post(
                 url, json=payload, timeout=timeout,
-                headers={"Authorization": f"Bearer {cfg['api_key']}"},
+                headers=_headers,
             )
             if resp.status_code == 400 and "thinking" in payload:
                 # 旧端点/非思考模型不接受 thinking 参数：去掉后重试一次
                 payload.pop("thinking", None)
                 resp = httpx.post(
                     url, json=payload, timeout=timeout,
-                    headers={"Authorization": f"Bearer {cfg['api_key']}"},
+                    headers=_headers,
                 )
             resp.raise_for_status()
             content = _extract_content(resp.json())

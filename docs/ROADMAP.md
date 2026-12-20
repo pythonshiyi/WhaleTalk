@@ -117,6 +117,11 @@
 > `stream_id` 多线程运行独立作业（`_CHAT_JOBS`），本轮补多作业并存/独立停止回归；新增前端
 > `multiSessionRuntime.test.mjs` 套件。
 
+> **公众号写作 LLM 网关兼容（已收口）**：`wechat_writer/llm.py` 的 `thinking` 参数改为仅对官方 DeepSeek 端点下发
+> （第三方兼容网关会 400），并复用 `deepseek_client.gateway_default_headers` 为 OpenCode Go/Zen 注入
+> `x-opencode-session` 等专属请求头、规范化完整端点 URL；独立运行无主程序模块时保留等价兜底。新增
+> `tests/test_wechat_llm_gateway.py` 回归。
+
 > **P1/P2 收尾（2026-11-27，已收口）**：不新增功能，只清掉真实测试里最后一个真缺陷与从未验过的窄屏场景。
 > P1 根除 501 `{}GET`：`do_POST` 的 401/404/500 出口与「不读 body 的 POST 端点」会把请求体留在
 > keep-alive 连接上，粘到下一个请求行；新增 `_drain_unread_body()` + `_body_consumed` 标记（按请求重置，
