@@ -31,12 +31,14 @@ from openai import (
 import permissions
 import crypto
 from chat.loop import (
+    REASONING_LANGUAGE_NOTICE,
     LoopGuard,
     ProgressGuard,
     build_round_messages,
     compact_tool_history,
     maybe_retry_json,
     precheck_response,
+    reasoning_language_drift,
     record_assistant_turn,
     run_plan_gate,
 )
@@ -5766,6 +5768,7 @@ class DeepSeekClient:
         progress_guard = ProgressGuard()
         task_started = time.monotonic()
         time_warned = False
+        pending_lang_notice = ""
         try:
             for _round_idx in range(rounds):
                 if stop_event and stop_event.is_set():
@@ -5782,6 +5785,11 @@ class DeepSeekClient:
                 # 保留最近若干条原文（不修改 work 历史；需要细节时模型可重新读取）。
                 req_msgs = compact_tool_history(req_msgs, soft_chars=TOOL_HISTORY_SOFT_CHARS)
                 extra_notices = []
+                # 思考语言漂移提醒：上一轮 reasoning 尾部/整体明显变成英文时，本轮请求末尾
+                # 追加一条临时中文提醒（不写入 work 历史；本轮若恢复中文则下一轮自然消失）。
+                if pending_lang_notice:
+                    extra_notices.append(pending_lang_notice)
+                    pending_lang_notice = ""
                 # 轮次预算接近耗尽时提前注入收尾提示（不写入 work 历史，只影响本轮请求）：
                 # 避免模型在最后一轮还继续发工具调用，最终没有总结就被截断。
                 if isinstance(rounds, int) and 8 <= rounds < 10 ** 6:
@@ -5874,6 +5882,10 @@ class DeepSeekClient:
                     work, continue_prefix=continue_prefix, content=content,
                     reasoning=reasoning, tool_calls=tool_calls, held=held,
                 )
+
+                # 思考语言漂移检测：会继续下一轮时才排入提醒（最后一轮无需再提醒）。
+                if tool_calls and reasoning and reasoning_language_drift(reasoning):
+                    pending_lang_notice = REASONING_LANGUAGE_NOTICE
 
                 if not tool_calls:
                     # finish_reason=length：输出达 max_tokens 上限被截断，不得静默报完成

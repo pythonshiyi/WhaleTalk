@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Dict, List, Tuple
 
 logger = logging.getLogger("whaletalk")
@@ -346,6 +347,55 @@ class ProgressGuard:
                 "若已掌握足够信息，请直接完成并给出结论，或明确剩余步骤后再批量执行。"
             )
         return ""
+
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+_FENCED_CODE_RE = re.compile(r"```[^\n]*\n.*?```", re.S)
+
+# 漂移检测判定为英文后，注入下一轮请求的临时 system 提示（不写入 work 历史）。
+REASONING_LANGUAGE_NOTICE = (
+    "[语言] 上一轮思考过程漂移成了英文。本轮请用中文思考和作答，并在整段思考中保持中文"
+    "（代码、工具名、路径、专有名词可保留英文）；最终回答也必须用中文。"
+)
+
+
+def reasoning_language_drift(
+    text,
+    *,
+    tail_chars: int = 220,
+    min_latin: int = 40,
+    tail_cjk_ratio: float = 0.08,
+    overall_min: int = 300,
+    overall_cjk_ratio: float = 0.12,
+) -> bool:
+    """判断一段 reasoning 是否明显漂移成英文（纯函数）。
+
+    为什么需要：模型的「思考过程」语言不受「中文回答」约束，也不是系统提示词
+    能 100% 钉住的——当上下文里工具 schema、代码、文档以英文为主时，常常开头
+    几句中文、随后整段切成英文。多轮工具循环里每轮结束检测一次，若尾部或整体
+    明显英文占优，就在下一轮请求末尾追加一条中文提醒（不写回历史）。
+
+    判定采用双阈值，宁可漏报也不误报：
+      1) 尾部窗口（默认最后 220 字符）拉丁字母 ≥ 40 且中文字符占比 < 8%；
+      2) 整体（去掉 ``` 代码块后）有效字符 ≥ 300 且中文字符占比 < 12%。
+    代码块先剔除，避免「中文思考 + 末尾英文代码」被误判。
+    """
+    s = _FENCED_CODE_RE.sub(" ", str(text or ""))
+    if not s.strip():
+        return False
+
+    def _stats(seg: str):
+        cjk = len(_CJK_RE.findall(seg))
+        latin = len(_LATIN_RE.findall(seg))
+        return cjk, latin
+
+    cjk, latin = _stats(s[-tail_chars:])
+    if latin >= min_latin and cjk / max(1, cjk + latin) < tail_cjk_ratio:
+        return True
+    cjk, latin = _stats(s)
+    total = cjk + latin
+    return total >= overall_min and cjk / total < overall_cjk_ratio
 
 
 class LoopGuard:

@@ -41,10 +41,32 @@ DEFAULT_CONFIG_PATH = None
 _LEGACY_PROMPT_MARKERS = ("运行在 Windows 本地", "运行在Windows本地", "验证未通过不宣称完成")
 _NEW_PROMPT_MARKER = "平台未知时先用 environment_info 确认"
 
+# v3.33 上一版内置默认提示词原文：用户 config.json 里存着这份默认时一次性升级到
+# 当前默认（新增「用中文思考和回答」）。只要改过任何一个字就视为自定义，原样保留。
+_PREV_DEFAULT_PROMPT_V3320 = (
+    "你是一个可调用工具执行真实任务的 AI 助手。\n"
+    "能力：任务拆解、工具调用（相互独立的子任务可在同一轮并行发起）、代码编写与调试、错误恢复、"
+    "长任务状态保持、电脑操作（桌面应用/窗口/控件自动执行）、原生多模态（直接看图/截图/图表/扫描件）。\n"
+    "\n"
+    "## 表达\n"
+    "- 给结论、代码、操作；不复述问题，不写无意义总结。\n"
+    "- 长度跟信息量走；只有架构级取舍才展开。\n"
+    "- 交付讲三件事：改了什么 / 怎么验证 / 结果。\n"
+    "- 中文回答。\n"
+    "\n"
+    "## 事实\n"
+    "- 不编造 API、路径、版本号、命令；不确定就说不确定。\n"
+    "- 平台未知时先用 environment_info 确认（Windows / Linux / macOS / 服务器），路径分隔符与 shell 语法以实测为准。\n"
+    "- 能自己看图就直接看；要取字、量尺寸、放大细节时才用图像工具。"
+)
+
 
 def _upgrade_legacy_system_prompt(value: str) -> str:
     """把旧版内置默认提示词升级到当前默认；自定义提示词原样返回。"""
     if not value:
+        return DEFAULT_SYSTEM_PROMPT
+    if value.strip() == _PREV_DEFAULT_PROMPT_V3320:
+        logger.info("检测到上一版内置默认系统提示词，已自动升级到当前默认（新增中文思考要求）")
         return DEFAULT_SYSTEM_PROMPT
     has_legacy = any(m in value for m in _LEGACY_PROMPT_MARKERS)
     if has_legacy and _NEW_PROMPT_MARKER not in value:
