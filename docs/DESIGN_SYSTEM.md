@@ -129,6 +129,7 @@
 - **2.3 追加**（P2）：文件内联重命名 `.fx-rename`/全局搜索结果 `.fx-gsearch`、进程资源与固定标签 `.px-proc-res/.px-proc-pin/.px-proc-tabs`、头部操作 `.aux-head-ops`、弹出窗口 `body.wt-popout/.aux-popout-root`。
 - **2.4 追加**（P3·参数抽屉）：折叠分组头 `.px-group-btn/.px-group-chev/.px-group-body`、未保存脏点 `.px-dirty-dot`、分组工具条 `.px-groups-bar`、保存条脏分组数 `.px-dirty-note`。参数页默认只露大项，展开态存 `localStorage: wt_params_open`。
 - **可折叠分组已抽为共享组件** `components/CollapsibleGroup.jsx`（默认导出）：提供 `onToggle` 即变抽屉式，未提供则退化为静态标题块；控制台以外页面可直接复用 `.px-group*` 样式。进程「已退出」列表用同款折叠（`.px-proc-group-btn`，>3 条默认收起）。
+- **执行过程（对话 ↔ 右栏分工）**：`.aux-tabs` 含 `过程 / 活动 / 参数 / 文件 / 进程` 五页签；对话正文默认只渲染 `.rail.rail-anchor` 单行摘要锚点（`rail-anchor-btn` 整行可点，失败 `.rail-has-fail` 红边），点击由 `openTrace` 打开右栏 `过程` 并定位本轮；`trace` 与 `activity` 页签共用 live/失败角标。完整内联步骤组（`.rail-open/.rail-body`）仅在设置页把 `对话内执行过程` 切到「完整步骤」时使用。正文流式阶段条用 `.act-stage.act-compact` 单行样式，完整阶段瀑布仍在 `过程` 页签。
 
 ## 10. 文档渲染设计系统（`assets/render/`，面向导出而非界面）
 

@@ -19,7 +19,7 @@
 
 - **版本单一源**：`config_defaults.py` 的 `VERSION`（当前 `3.33.0`）。
 - **能力规模（`tools/check_docs.py` 实测口径）**：**166 个 Agent 工具**（11 组）、
-  **114 个 `/v1` 路由**、**140 个 pytest 文件 / 1384 用例 + 45 个前端 node 套件**、
+  **114 个 `/v1` 路由**、**140 个 pytest 文件 / 1384 用例 + 46 个前端 node 套件**、
   源码约 **8 万余行**（根目录 + `agent_tools/` + `webui/src`）。
   > 数字口径是**实测值**：`python tools/check_docs.py` 会打印当前实测并核对文档；
   > 本文档不再手工维护模块行数，**以该命令输出为准**。
@@ -185,9 +185,10 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 | `src/components/ChatPage.jsx`（1,944） | 主聊天页（最大组件）：流式引擎、会话/滚动/附件/面板/快捷键 |
 | `src/components/SettingsPage.jsx`（1,348） | 设置中心 |
 | `src/components/Pages.jsx`（1,384） | 栏目路由聚合（工作台/能力/能力包/权限/文件/进化/系统 + 设置） |
-| `src/components/AuxPanel.jsx`（933） | 控制台侧栏（文件/进程/参数/活动四标签，可见感知轮询） |
+| `src/components/AuxPanel.jsx` | 控制台侧栏（过程/活动/参数/文件/进程五标签，可见感知轮询；过程/活动同源 live/失败角标） |
 | `src/components/{PromptsPage,CapabilitiesPage}.jsx` | 指令库 / 能力栏目 |
-| `src/components/{Message,Composer,SessionList,ContextPanel,Sidebar,StatusBar}.jsx` | 消息（含工具步骤条 + `team_run` 流水线解析）/ 输入 / 会话列表 / 上下文 / 侧栏 / 状态条 |
+| `src/components/{Message,Composer,SessionList,ContextPanel,Sidebar,StatusBar}.jsx` | 消息（默认只渲染一行「执行过程」摘要锚点，点击打开右栏「过程」定位本轮；设置页 `对话内执行过程` 可切回完整内联步骤组；`team_run` 流水线解析）/ 输入 / 会话列表 / 上下文 / 侧栏 / 状态条 |
+| `src/toolRail.js` / `src/useRailView.js` | 执行过程展示形态纯函数（`summary` 默认 / `full`）+ `useSyncExternalStore` 偏好订阅（`whaletalk.railView`） |
 | `src/components/PixelDocViewer.jsx` / `OfficePreview.jsx` | **产物预览**（均由 `FilesPage` 点击文件触发）：前者像素级渲染 pdf/docx/pptx；后者取 `/v1/files/preview` 做 xlsx/Word **就地编辑回写** |
 | `src/mdParser.js` / `mdInline.js` / `mdHighlight.js` / `mdMath.js` / `longTextUtil.js` | **Markdown 渲染管线**（纯数据 AST，零依赖、流式安全；对应 node 单测） |
 | `src/msgUpdates.js` | 流式热路径不可变更新（`makePatchLast`/`findLastToolCard` 纯函数，配合 `Message` 的 `React.memo`） |

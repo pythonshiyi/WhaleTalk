@@ -4665,6 +4665,47 @@ body.wt-popout { margin: 0; background: var(--bg-0); overflow: hidden; }
 .rail-trace:hover { background: var(--brand-soft); }
 .rail-head .rail-chev { margin-left: 0; }
 
+/* ── 8. 执行过程摘要锚点（v3.24）──
+   默认对话里只留一行入口：不展开步骤、不挤占思考/正文；点击打开右栏「过程」并定位本轮。
+   失败仍用红边 + 「N 步失败」标出，异常不会因为收敛而消失。 */
+.rail-anchor { margin-bottom: var(--sp-2); background: transparent; }
+.rail-anchor .rail-head { width: 100%; padding: 5px var(--sp-3); }
+.rail-anchor-btn {
+  border: 0; background: transparent; color: inherit; font: inherit; text-align: left;
+  cursor: pointer; border-radius: inherit;
+}
+.rail-anchor-btn:focus-visible { outline: 2px solid rgba(var(--brand-rgb), .55); outline-offset: -2px; }
+.rail-anchor .rail-trace { margin-left: auto; margin-right: 0; }
+.rail-anchor .rail-preview { max-width: 36%; }
+.rail-anchor .rail-live { flex-shrink: 0; }
+.chat-scroll[data-density="compact"] .rail-anchor .rail-head { padding: 3px 10px; }
+.chat-scroll[data-density="loose"] .rail-anchor .rail-head { padding: 7px 14px; }
+@media (max-width: 900px) { .rail-anchor .rail-preview { display: none; } }
+
+/* 对话内流式阶段条（compact）：单行等待反馈；完整阶段时间线在右栏「过程 / 活动」 */
+.act-stage.act-compact {
+  align-items: center; gap: 8px;
+  margin: 2px 0 8px; padding: 4px 10px;
+  border-radius: var(--r-full);
+  background: var(--bg-1);
+  box-shadow: none;
+  min-height: 0;
+}
+.act-stage.act-compact::before,
+.act-stage.act-compact .act-scan { display: none; }
+.act-c-ic { position: relative; z-index: 1; display: grid; place-items: center; color: var(--act-c); flex-shrink: 0; }
+.act-stage.act-compact .act-title { font-size: var(--fs-xs); font-weight: 600; flex-shrink: 0; }
+.act-c-sub {
+  position: relative; z-index: 1; flex: 1; min-width: 0;
+  font-size: var(--fs-2xs); color: var(--text-3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.act-stage.act-compact .act-dots { position: relative; z-index: 1; margin-left: auto; }
+.act-stage.act-compact .act-time { position: relative; z-index: 1; margin-left: 0; font-size: var(--fs-4xs); padding: 0 6px; }
+@media (max-width: 640px) {
+  .act-c-sub { display: none; }
+}
+
 /* ═══════════════════════════════════════════════════════════════════
    意图条（v3.23）—— 授权 / 步数预算 / 时间提醒，发出前可见
    ═══════════════════════════════════════════════════════════════════ */

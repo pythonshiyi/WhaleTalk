@@ -24,7 +24,7 @@ function fmtSecs(n) {
   return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
 }
 
-export default function ActivityStage({ stage }) {
+export default function ActivityStage({ stage, compact = false }) {
   const phase = String((stage && stage.phase) || "awaiting");
   const meta = PHASES[phase] || PHASES.awaiting;
   const startedAtRef = React.useRef(Date.now());
@@ -38,6 +38,25 @@ export default function ActivityStage({ stage }) {
   const steps = Number(stage && stage.steps) || 0;
   const planning = phase === "planning" || phase === "preparing" || phase === "planned";
   const planDone = phase === "planned";
+
+  // compact：对话正文里的单行等待条。完整阶段信息由右栏「活动 / 过程」承担，
+  // 思考/回答内容出现后不再用大卡片挤压阅读区。
+  if (compact) {
+    const sub = stage && stage.text && stage.text !== meta.title ? stage.text : "";
+    return (
+      <div
+        className={`act-stage act-compact act-${meta.tone} act-phase-${phase}`}
+        role="status"
+        aria-live="polite"
+      >
+        <span className="act-c-ic" aria-hidden="true"><Icon name={meta.icon} size={12} /></span>
+        <span className="act-title">{meta.title}</span>
+        {sub && <span className="act-c-sub" title={meta.hint}>{sub}</span>}
+        <span className="act-dots" aria-hidden="true"><i /><i /><i /></span>
+        <span className="act-time" title="当前阶段已耗时">⏱ {fmtSecs(secs)}</span>
+      </div>
+    );
+  }
 
   return (
     <div

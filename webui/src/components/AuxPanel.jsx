@@ -1763,11 +1763,15 @@ export default function AuxPanel({ onClose, onInjectFile, activity, products, se
     }
   }, []);
 
+  const curTabRef = React.useRef(curTab);
+  curTabRef.current = curTab;
   const wasStreaming = React.useRef(false);
   const hasRun = !!(activity && activity.steps && activity.steps.length > 0 && activity.streaming);
   React.useEffect(() => {
     if (hasRun) {
-      if (!wasStreaming.current) setCurTab("activity");
+      // 只在用户还停在默认「参数」页时自动切到「活动」；用户已主动选择
+      // 「过程 / 文件 / 进程」时不要抢走他的视图。
+      if (!wasStreaming.current && curTabRef.current === "params") setCurTab("activity");
       wasStreaming.current = true;
     } else {
       wasStreaming.current = false;
@@ -1778,7 +1782,9 @@ export default function AuxPanel({ onClose, onInjectFile, activity, products, se
     ? activity.turns.reduce((n, t) => n + (t.failed || 0), 0)
     : (activity && activity.steps || []).filter((s) => s.status === "failed").length;
   const badgeFor = (id) => {
-    if (id === "activity") {
+    // 「过程」与「活动」同源：都在流式执行 / 有失败时给出角标，收敛到摘要锚点后
+    // 用户仍能从控制台页签一眼看出本轮是否有执行与异常。
+    if (id === "activity" || id === "trace") {
       if (activity && activity.streaming) return <span className="aux-tab-badge aux-tab-badge-live" aria-hidden="true" />;
       if (activityFailed > 0) return <span className="aux-tab-badge aux-tab-badge-err" aria-hidden="true">{activityFailed}</span>;
       return null;

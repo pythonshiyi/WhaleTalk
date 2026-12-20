@@ -13,11 +13,16 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   RAIL_PREF_KEY,
+  RAIL_VIEW_KEY,
   initialRailOpen,
+  normalizeRailView,
   railPreview,
   readRailPref,
+  readRailView,
   shouldOpenByDefault,
+  subscribeRailView,
   writeRailPref,
+  writeRailView,
 } from "../src/toolRail.js";
 
 const done = (tool, extra = {}) => ({ tool, status: "done", duration: "1.2s", ...extra });
@@ -107,5 +112,43 @@ describe("展开偏好持久化", () => {
   it("存储被禁用（读取抛错）时退化为默认，不抛出", () => {
     assert.equal(readRailPref(fakeStorage({ throwOnGet: true })), false);
     assert.doesNotThrow(() => writeRailPref(true, fakeStorage({ throwOnSet: true })));
+  });
+});
+
+describe("展示形态偏好（summary 默认 / full 可选）", () => {
+  it(" normalize：只认 full，其余一律 summary", () => {
+    assert.equal(normalizeRailView("full"), "full");
+    assert.equal(normalizeRailView("summary"), "summary");
+    assert.equal(normalizeRailView(null), "summary");
+    assert.equal(normalizeRailView("weird"), "summary");
+  });
+
+  it("默认 summary；写 full 后读回 full，写回 summary 删除键", () => {
+    const st = fakeStorage();
+    assert.equal(readRailView(st), "summary");
+    writeRailView("full", st);
+    assert.equal(readRailView(st), "full");
+    assert.equal(st._dump()[RAIL_VIEW_KEY], "full");
+    writeRailView("summary", st);
+    assert.equal(readRailView(st), "summary");
+    assert.equal(st._dump()[RAIL_VIEW_KEY], undefined, "summary 是默认值，不落存储");
+  });
+
+  it("存储被禁用时退化为 summary，不抛出", () => {
+    assert.equal(readRailView(fakeStorage({ throwOnGet: true })), "summary");
+    assert.doesNotThrow(() => writeRailView("full", fakeStorage({ throwOnSet: true })));
+    assert.equal(readRailView(null), "summary");
+  });
+
+  it("writeRailView 通知订阅者，取消订阅后不再通知", () => {
+    const st = fakeStorage();
+    let n = 0;
+    const off = subscribeRailView(() => { n += 1; });
+    writeRailView("full", st);
+    writeRailView("summary", st);
+    assert.equal(n, 2);
+    off();
+    writeRailView("full", st);
+    assert.equal(n, 2);
   });
 });

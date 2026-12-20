@@ -1,6 +1,7 @@
 import React from "react";
 import Markdown from "./Markdown.jsx";
-import { initialRailOpen, railPreview, readRailPref, writeRailPref } from "../toolRail.js";
+import { initialRailOpen, normalizeRailView, railPreview, readRailPref, writeRailPref } from "../toolRail.js";
+import { useRailView } from "../useRailView.js";
 import * as api from "../api.js";
 import { unwrapLongText } from "../longTextUtil.js";
 import { cleanForSpeech, speakText, stopSpeak, primeAudio } from "../ttsUtil.js";
@@ -414,15 +415,17 @@ function Step({ t, index }) {
   );
 }
 
-// ── 步骤组：内联在正文之间，按「发生顺序」展示 ──
-// 相邻正文段之间的工具归为一组，插到正确的时序位置——解决「所有工具堆在正文顶部」。
-//
-// v3.21 起默认折叠：一整轮下来 5–15 个步骤全摊在正文里，会把回答挤到屏幕外，
-// 而 90% 的时候用户只想知道「它跑了没、成没成」。折叠后头部一行就够：
-// 「执行过程 · 6 步 · 共 12.3s · web_search · read_file +2」。
-// 展开条件见 toolRail.shouldOpenByDefault：有失败、或挂载时正在执行。
-export function StepGroup({ steps, start = 0, streaming, onFocusActivity, showMore, onOpenTrace }) {
+// ── 步骤组：按展示形态渲染 ──
+// v3.24 起默认 summary：对话里只保留**一行摘要锚点**，完整步骤交给右侧「过程」时间轴。
+// 之前即使默认折叠，实时那一轮与失败仍会展开步骤列表、把思考过程/回答正文挤下去；
+// 而右侧「过程 / 活动」已经完整呈现了步骤、参数、耗时，正文里再渲染一份纯属重复。
+//   · summary：一行「执行过程 · 8 步 · 共 12.3s · 查看过程 ▸」，点击打开右栏并定位本轮；
+//     失败时保留红色标记与「N 步失败」，异常仍然第一眼可见；不渲染步骤明细。
+//   · full：保留旧的正文内联步骤组（默认折叠，失败/执行中展开，记住手展偏好）。
+export function StepGroup({ steps, start = 0, streaming, view, onFocusActivity, showMore, onOpenTrace }) {
   const list = (steps || []).filter((t) => t && t.tool);
+  const [prefView] = useRailView();
+  const mode = normalizeRailView(view == null ? prefView : view);
   // 惰性初始化 = 只在挂载时判定一次：实时那一轮展开，历史会话折叠，
   // 且不会在两次工具调用之间（短暂的「全部完成」瞬间）来回折叠闪烁。
   // 用户手动展开过就记住偏好（折叠是默认值，不是教条）。
@@ -443,6 +446,35 @@ export function StepGroup({ steps, start = 0, streaming, onFocusActivity, showMo
   const running = list.filter((t) => t.status === "running").length;
   const durSum = list.reduce((n, t) => n + (Number(String(t.duration || "").replace(/[^\d.]/g, "")) || 0), 0);
   const preview = open ? "" : railPreview(list);
+  const summaryText = `${streaming && running ? `${done}/${list.length}` : `${list.length} 步`}${failed ? ` · ${failed} 失败` : ""}${durSum > 0 ? ` · 共 ${durSum.toFixed(1)}s` : ""}`;
+
+  if (mode === "summary") {
+    const openPanel = onOpenTrace || onFocusActivity;
+    const aria = `执行过程，${list.length} 步${failed ? `，${failed} 步失败` : ""}${openPanel ? "，点击在右侧过程面板查看" : ""}`;
+    const content = (
+      <>
+        <span className="rail-ic"><Icon name="settings" size={13} /></span>
+        <span className="rail-title">执行过程</span>
+        <span className="rail-sub">{summaryText}</span>
+        {preview && <span className="rail-preview" title={preview}>{preview}</span>}
+        {streaming && running ? <span className="rail-live" /> : null}
+        {openPanel && <span className="rail-trace">查看过程 ▸</span>}
+      </>
+    );
+    return (
+      <div className={`rail rail-anchor rail-collapsed${failed ? " rail-has-fail" : ""}`}>
+        {openPanel ? (
+          <button type="button" className="rail-head rail-anchor-btn" title="在右侧「过程」时间轴中查看并定位到这一轮"
+            aria-label={aria} onClick={() => openPanel()}>
+            {content}
+          </button>
+        ) : (
+          <div className="rail-head" aria-label={aria}>{content}</div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className={`rail ${open ? "rail-open" : "rail-collapsed"}${failed ? " rail-has-fail" : ""}`}>
       <div className="rail-head" role="button" tabIndex={0} aria-expanded={open}
@@ -451,11 +483,7 @@ export function StepGroup({ steps, start = 0, streaming, onFocusActivity, showMo
         onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } }}>
         <span className="rail-ic"><Icon name="settings" size={13} /></span>
         <span className="rail-title">执行过程</span>
-        <span className="rail-sub">
-          {streaming && running ? `${done}/${list.length}` : `${list.length} 步`}
-          {failed ? ` · ${failed} 失败` : ""}
-          {durSum > 0 ? ` · 共 ${durSum.toFixed(1)}s` : ""}
-        </span>
+        <span className="rail-sub">{summaryText}</span>
         {preview && <span className="rail-preview" title={preview}>{preview}</span>}
         {onOpenTrace && (
           <span
@@ -587,9 +615,15 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
     );
   }
 
+  const [railView] = useRailView();
+  const railFull = railView === "full";
+
   const stepCount = (msg.tools || []).filter((t) => t && t.tool).length;
   const failedCount = (msg.tools || []).filter((t) => t && t.status === "failed").length;
   const totalMs = msg.metrics && msg.metrics.total_ms;
+  // 阶段条是「思考/输出内容尚未出现时的等待反馈」：对应内容已实时呈现时不再重复占行
+  const stagePhase = msg.stage && msg.stage.phase;
+  const hideStage = (stagePhase === "thinking" && !!msg.think) || (stagePhase === "writing" && !!msg.text);
   // 按时间顺序把「步骤」与「正文段」交错排列（信息流）；无锚点时退化为步骤在前。
   const flow = React.useMemo(
     () => buildTurnFlow(msg.text, msg.segs, msg.tools),
@@ -631,7 +665,7 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
           {!msg.streaming && totalMs > 0 && <span className="msg-time">· ⏱ {fmtMs(totalMs)}</span>}
         </div>
 
-        {msg.streaming && msg.stage && <ActivityStage stage={msg.stage} />}
+        {msg.streaming && msg.stage && !hideStage && <ActivityStage stage={msg.stage} compact />}
         <TaskPlanBlock plan={msg.taskPlan} onControl={onPlanControl} />
         <TaskRecallBlock card={msg.taskRecall} />
         <PlanBlock plan={msg.plan} tools={msg.tools} />
@@ -642,10 +676,15 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
           </div>
         )}
         {msg.think && <ThinkBlock text={msg.think} streaming={msg.streaming} />}
+        {!railFull && stepCount > 0 && (
+          <StepGroup steps={msg.tools} streaming={msg.streaming} view="summary" onOpenTrace={onOpenTrace} />
+        )}
         {flow.map((b, i) => (b.type === "steps"
-          ? <StepGroup key={`s${i}`} steps={b.steps} start={b.start || 0}
+          ? (!railFull ? null : (
+            <StepGroup key={`s${i}`} steps={b.steps} start={b.start || 0} view="full"
               streaming={msg.streaming} onFocusActivity={onFocusActivity} showMore={i === lastStepBlock}
               onOpenTrace={onOpenTrace} />
+          ))
           : (
             <React.Fragment key={`t${i}`}>
               {b.note != null && <SegNote n={b.note} />}

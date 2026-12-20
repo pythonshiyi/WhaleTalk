@@ -5,6 +5,7 @@ import { enqueueSpeak, invalidateVoiceConfig, playTestTone, enableVoiceInterrupt
 import { SkeletonCard, SkeletonList } from "./Skeleton.jsx";
 import { confirmDialog } from "../dialog.js";
 import { ACCENTS, getAccentId, setAccentId } from "../accent.js";
+import { useRailView } from "../useRailView.js";
 import { Icon } from "./icons.jsx";
 import ChannelsPage from "./ChannelsPage.jsx";
 import PermissionsPage from "./PermissionsPage.jsx";
@@ -1051,6 +1052,7 @@ function AuditBlock() {
 export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, onOpenSession, quietMode, onToggleQuiet, tab: tabProp, onTab, focusField, onFocusDone }) {
   const { theme, setTheme } = React.useContext(ThemeContext);
   const { density, setDensity, fontSize, setFontSize } = React.useContext(DisplayContext);
+  const [railView, setRailView] = useRailView();
   const [accent, setAccent] = React.useState(() => getAccentId());
   const [mode, setMode] = React.useState(() => {
     try {
@@ -1710,6 +1712,12 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
                 <Row label="消息字号">
                   <select className="set-select" value={fontSize} onChange={(e) => setFontSize(Number(e.target.value))}>
                     {[10, 11, 12, 13, 14, 15, 16, 17, 18].map((n) => <option key={n} value={n}>{n}px</option>)}
+                  </select>
+                </Row>
+                <Row label="对话内执行过程" desc="默认只在对话里留一行摘要，点击打开右侧「过程」；完整步骤模式会在正文内联展开步骤组">
+                  <select className="set-select" value={railView} onChange={(e) => setRailView(e.target.value)}>
+                    <option value="summary">摘要锚点（默认）</option>
+                    <option value="full">完整步骤</option>
                   </select>
                 </Row>
                 <Row label="🎨 强调色" desc="全局按钮 / 高亮 / 选中态的主色（默认跟随主题）">

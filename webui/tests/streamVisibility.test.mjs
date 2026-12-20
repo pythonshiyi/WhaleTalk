@@ -62,7 +62,7 @@ describe("AI 工作过程可视化（stage 动画）", () => {
   const act = read("components/ActivityStage.jsx");
   const css = read("app.css");
 
-  it("SSE stage 事件贯通 api.js → ChatPage → Message", () => {
+  it("SSE stage 事件贯通 api.js → ChatPage → Message（正文只渲染单行 compact 阶段条）", () => {
     assert.ok(api.includes('ev.type === "stage"'));
     assert.ok(api.includes("handlers.onStage?.(ev)"));
     assert.ok(chat.includes("onStage: (ev) =>"));
@@ -70,6 +70,9 @@ describe("AI 工作过程可视化（stage 动画）", () => {
     assert.ok(chat.includes("stageLog"));
     assert.ok(msg.includes("ActivityStage"));
     assert.ok(msg.includes("msg.streaming && msg.stage"));
+    assert.ok(msg.includes("<ActivityStage stage={msg.stage} compact />"), "正文阶段条应是 compact 单行，不铺大卡片");
+    assert.ok(msg.includes("hideStage"), "思考/回答内容已呈现时不再重复显示阶段条");
+    assert.ok(css.includes(".act-stage.act-compact"), "compact 样式必须存在");
   });
 
   it("规划阶段展示搭建过程节点与起草进度", () => {
@@ -80,6 +83,7 @@ describe("AI 工作过程可视化（stage 动画）", () => {
     assert.ok(act.includes("已起草"));
     assert.ok(act.includes("fmtSecs"));
     assert.ok(css.includes(".act-stage"));
+    assert.ok(css.includes(".act-stage.act-compact"));
     assert.ok(css.includes("@keyframes actNode"));
     assert.ok(css.includes("@keyframes actScan"));
     assert.ok(css.includes("@keyframes actSweep"));

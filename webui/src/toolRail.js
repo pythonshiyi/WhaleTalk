@@ -1,16 +1,61 @@
 // ── 执行过程的展示策略（纯函数，便于测试）──
-// 设计取舍：一整轮的「执行过程」默认折叠，只在两种情况下展开：
-//   1) 有步骤失败 —— 失败必须第一眼看到，不能藏在折叠里；
-//   2) 正在执行   —— 用户需要看到进度（否则会以为卡住了）。
 //
-// 关键细节：判定只在**组件挂载时**做一次（见 StepGroup 的 useState 惰性初始化），
-// 不随 streaming 状态实时重算。原因是一轮里工具是分段的：第 1 个工具跑完、模型
-// 思考、第 2 个工具才启动——中间存在「全部 done」的瞬间。若实时重算，面板会
-// 在两次工具调用之间反复折叠/展开，闪烁得非常难受。
+// 展示形态（v3.24 起）：
+//   · summary（默认）——对话里只留「一行摘要锚点」，不展开任何步骤；
+//     点击锚点打开右栏「过程」页签并定位到该轮。执行明细属于运行时仪表，
+//     不该挤压「思考过程 / 回答正文」。
+//   · full            —— 保留旧的正文内联步骤组：默认折叠，失败 / 执行中展开，
+//     用户手动展开后记住偏好（给确实喜欢在正文里看时序穿插的用户）。
 //
-// 于是行为变成：实时那一轮保持展开（挂载时 running），历史会话重新打开时折叠。
+// 关键细节：full 模式的展开判定只在**组件挂载时**做一次（见 StepGroup 的 useState
+// 惰性初始化），不随 streaming 状态实时重算。原因是一轮里工具是分段的：第 1 个工具
+// 跑完、模型思考、第 2 个工具才启动——中间存在「全部 done」的瞬间。若实时重算，面板
+// 会在两次工具调用之间反复折叠/展开，闪烁得非常难受。
 
 export const RAIL_PREF_KEY = "whaletalk.railOpen";
+export const RAIL_VIEW_KEY = "whaletalk.railView"; // "summary"(默认) | "full"
+
+/** 归一展示形态：只认 "full"，其余一律退回默认 "summary" */
+export function normalizeRailView(v) {
+  return v === "full" ? "full" : "summary";
+}
+
+const railViewListeners = new Set();
+
+/** 读取展示形态偏好；存储不可用或未设置时退化为 summary */
+export function readRailView(storage) {
+  const st = storageOf(storage);
+  if (!st) return "summary";
+  try {
+    return normalizeRailView(st.getItem(RAIL_VIEW_KEY));
+  } catch {
+    return "summary";
+  }
+}
+
+/** 写入展示形态偏好（summary 时删除键，保持默认值不落存储） */
+export function writeRailView(view, storage) {
+  const v = normalizeRailView(view);
+  const st = storageOf(storage);
+  if (st) {
+    try {
+      if (v === "full") st.setItem(RAIL_VIEW_KEY, "full");
+      else st.removeItem(RAIL_VIEW_KEY);
+    } catch {
+      /* 存储不可用时仅本次生效 */
+    }
+  }
+  for (const fn of railViewListeners) {
+    try { fn(); } catch { /* 订阅者异常不影响其他订阅者 */ }
+  }
+  return v;
+}
+
+/** 订阅展示形态变化（供 useSyncExternalStore 使用） */
+export function subscribeRailView(fn) {
+  railViewListeners.add(fn);
+  return () => railViewListeners.delete(fn);
+}
 
 /** 该执行组挂载时是否默认展开（不含用户偏好；偏好由 StepGroup 叠加） */
 export function shouldOpenByDefault(steps) {
