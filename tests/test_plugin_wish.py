@@ -195,12 +195,28 @@ def test_plugin_manage_actions_roundtrip():
 
     exp = json.loads(ts.plugin_manage("export", plugin_id="ai_daily"))
     assert exp["ok"] and os.path.isfile(exp["path"]) and exp["path"].endswith(".wtp")
-    un = json.loads(ts.plugin_manage("uninstall", plugin_id="ai_daily"))
+    no_confirm = ts.plugin_manage("uninstall", plugin_id="ai_daily")
+    assert no_confirm.startswith("错误") and "confirm" in no_confirm
+    assert os.path.isdir(ps.plugin_dir("ai_daily")), "未确认不得卸载"
+    un = json.loads(ts.plugin_manage("uninstall", plugin_id="ai_daily", confirm=True))
     assert un["ok"] and not os.path.isdir(ps.plugin_dir("ai_daily"))
+    assert os.path.isdir(ps.plugin_data_dir("ai_daily")), "默认 keep_data=true 应保留私有数据"
     src_dir = os.path.join(dc.WORKING_DIR, "plugins", "ai_daily")
     reinstalled = ts.plugin_manage("install_path", path=src_dir)
     assert reinstalled.startswith("✅")
+    assert "源码目录" in reinstalled
     assert ps.plugin_info("ai_daily")["status"] == "running"
+
+    # 源码目录是单一事实源：改源码 → reload 自动同步并生效
+    main_py = os.path.join(src_dir, "main.py")
+    with open(main_py, encoding="utf-8") as f:
+        src = f.read()
+    with open(main_py, "w", encoding="utf-8", newline="\n") as f:
+        f.write(src.replace("日报已生成", "日报已同步更新"))
+    reloaded = ts.plugin_manage("reload", plugin_id="ai_daily")
+    assert reloaded.startswith("✅") and "已从源码目录同步并热重载" in reloaded
+    res = ps.invoke("ai_daily", "daily", {})
+    assert "日报已同步更新" in res["result"]
 
     assert ts.plugin_manage("info", plugin_id="no_such_plugin").startswith("错误")
     assert ts.plugin_manage("bogus", plugin_id="ai_daily").startswith("错误")

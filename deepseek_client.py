@@ -5206,7 +5206,7 @@ def build_smart_hint(loaded=None, tools=None):
         "（例如修改/写入文件、执行命令、截图），先激活对应能力再执行。\n"
         "扩展：给鲸语新增可复用工具/接口/命令能力（实现功能/新增功能）优先用 "
         "create_capability 做成能力包；做带界面的独立应用/网站/小游戏/动画/视频/音乐/浏览器/编辑器/爬虫/自动化等"
-        "用 create_plugin 生成插件（可调用鲸语 AI/对话/工具），管理用 plugin_manage。"
+        "用 create_plugin 生成插件（可调用鲸语 AI/对话/工具；后端 AI 用 ctx.ai_complete，长任务用 ctx.start_job + __job_status），管理用 plugin_manage。"
         % (len(tools), len(names), shown, _GROUP_NAMES_TEXT)
     )
 

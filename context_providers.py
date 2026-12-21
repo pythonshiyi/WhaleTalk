@@ -335,6 +335,8 @@ def _provide_capabilities(ctx):
         "→ 优先用 create_capability 做成能力包；用户想要带界面的独立程序/网站/App/小游戏/动画/视频/音乐/"
         "浏览器/编辑器/爬虫/自动化工具等 → 用 create_plugin 做成插件（可含 ui 界面与 main.py 后端，"
         "并可在插件界面/后端调用鲸语对话与 AI，安装后到左侧「插件中心」打开），修改/管理插件用 plugin_manage；"
+        "插件后端调模型只用 ctx.ai_complete（勿 import deepseek_client/读 config.json），长任务用 ctx.start_job + "
+        "内置 __job_status/__job_cancel 轮询；源码改完 plugin_manage(action='reload') 自动同步；"
         "独立程序、改界面或核心逻辑才写代码。"
     ]
     if packs:

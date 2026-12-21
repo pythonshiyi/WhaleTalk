@@ -200,7 +200,7 @@ export default function PluginsPage({ embedded = false, onOpenApp = null }) {
 
   const uninstall = async (p) => {
     const ok = await confirmDialog(
-      `卸载插件「${p.name || p.id}」？\n将停止进程、注销其工具贡献并删除插件目录与私有数据。`,
+      `卸载插件「${p.name || p.id}」？\n将停止进程、注销其工具贡献并删除插件目录与私有数据。\n私有数据删除前会自动备份到 data/backups/plugin_data/，仍可从备份恢复。`,
       { danger: true, okText: "卸载" },
     );
     if (!ok) return;

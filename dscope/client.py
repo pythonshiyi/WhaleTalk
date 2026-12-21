@@ -10,6 +10,7 @@ http 客户端可注入（get_client），使鲸语的代理/出口策略能接�
 
 from __future__ import annotations
 
+import inspect
 import os
 import time
 import uuid
@@ -160,13 +161,30 @@ class DeepSeekClient:
         return name in {"TimeoutException", "TransportError", "ConnectError", "ReadTimeout",
                         "ConnectTimeout", "WriteTimeout", "PoolTimeout", "RemoteProtocolError"}
 
+    @staticmethod
+    def _post_accepts_timeout(post):
+        """注入客户端是否支持逐请求 timeout（httpx.Client 支持，轻量 mock 可能只有 url/headers/json）。"""
+        try:
+            params = inspect.signature(post).parameters
+        except (TypeError, ValueError):
+            return False
+        if "timeout" in params:
+            return True
+        return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
     def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
         url = f"{self.base_url}/chat/completions"
         last_exc: Exception | None = None
         for attempt in range(self.max_retries):
             try:
                 client = self._client_or_init()
-                resp = client.post(url, headers=self._headers(), json=payload)
+                kwargs: dict[str, Any] = {"headers": self._headers(), "json": payload}
+                # 注入的共享 httpx.Client 自带的是「联网工具」默认超时（常为 10s）；
+                # 不逐请求覆盖的话，构造参数 timeout=180/300 会被静默吞掉，模型调用
+                # 十几秒就 ReadTimeout。仅对签名支持 timeout 的客户端传入，保持 mock 兼容。
+                if self.timeout and self._post_accepts_timeout(client.post):
+                    kwargs["timeout"] = self.timeout
+                resp = client.post(url, **kwargs)
             except Exception as exc:  # noqa: BLE001 —— 只对网络类异常重试
                 if not self._is_retryable_exc(exc):
                     raise

@@ -322,6 +322,30 @@ def test_http_getter_injected_into_client():
     assert closed["n"] == 0, "注入的共享客户端不能被子客户端 close 掉"
 
 
+def test_http_getter_receives_per_request_timeout():
+    """注入的共享客户端（如联网工具用的 10s httpx.Client）不得吞掉构造时的 timeout。"""
+    seen = {}
+
+    class TimeoutFake:
+        def post(self, url, headers=None, json=None, timeout=None):
+            seen["timeout"] = timeout
+            return httpx.Response(200, json={
+                "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            })
+
+        def close(self):
+            pass
+
+    c = DeepSeekClient(api_key="k", base_url="https://fake.local/v1", timeout=300.0,
+                       get_client=lambda: TimeoutFake())
+    try:
+        assert c.chat([{"role": "user", "content": "hi"}]).content == "ok"
+    finally:
+        c.close()
+    assert seen["timeout"] == 300.0
+
+
 def test_assistant_message_keeps_reasoning_content():
     """官方规则：携带 tools 的请求历史必须回传 reasoning_content（缺失 400）。"""
     from dscope.client import ChatResult

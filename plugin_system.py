@@ -67,6 +67,10 @@ _MAX_RESULT_CHARS = 100_000
 _MAX_LOG_LINES = 300
 _MAX_RECENT = 20
 _DEFAULT_TIMEOUT = 30.0
+_MAX_AI_MESSAGES = 40
+_MAX_AI_PROMPT_CHARS = 80_000
+_MAX_AI_OUTPUT_TOKENS = 65_536
+_MAX_AI_TIMEOUT = 600.0
 
 _DATA_DIR = None
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -566,7 +570,7 @@ def validate_plugin_dir(path):
     return ok, errs, manifest
 
 
-def install_archive(archive_bytes, *, overwrite=False, enable=True, source="archive"):
+def install_archive(archive_bytes, *, overwrite=False, enable=True, source="archive", origin=""):
     """安装/升级 .wtp 包。返回 {ok, plugin?, errors?}。"""
     tmp_root = plugins_root()
     os.makedirs(tmp_root, exist_ok=True)
@@ -586,7 +590,15 @@ def install_archive(archive_bytes, *, overwrite=False, enable=True, source="arch
             if exists and not overwrite:
                 return {"ok": False, "error": f"插件 {pid} 已安装（如需升级请传 overwrite=true）",
                         "errors": [f"插件 {pid} 已安装"]}
+            old_entry = None
+            old_manifest = None
             if exists:
+                state0 = _load_state()
+                old_entry = dict(state0.get(pid)) if isinstance(state0.get(pid), dict) else {}
+                try:
+                    old_manifest = _read_manifest(final_dir)
+                except (OSError, ValueError):
+                    old_manifest = None
                 _deactivate_locked(pid, keep_state=True)
                 backup_dir = f"{final_dir}.old-{uuid.uuid4().hex[:6]}"
                 os.replace(final_dir, backup_dir)
@@ -600,6 +612,8 @@ def install_archive(archive_bytes, *, overwrite=False, enable=True, source="arch
                 "installed_at": entry.get("installed_at") or datetime.now().isoformat(timespec="seconds"),
                 "updated_at": datetime.now().isoformat(timespec="seconds"),
                 "source": str(source or "archive")[:120],
+                # 源码目录（目录安装/许愿生成时记录）：reload 时自动从它同步，形成单一事实源
+                "origin": os.path.abspath(str(origin))[:500] if origin else "",
             })
             state[pid] = entry
             _save_state(state)
@@ -613,6 +627,20 @@ def install_archive(archive_bytes, *, overwrite=False, enable=True, source="arch
                 if backup_dir and os.path.isdir(backup_dir):
                     os.replace(backup_dir, final_dir)
                     backup_dir = ""
+                    state2 = _load_state()
+                    if old_entry is not None:
+                        state2[pid] = old_entry
+                    else:
+                        state2.pop(pid, None)
+                    _save_state(state2)
+                    if old_entry is not None and old_manifest is not None and old_entry.get("enabled", True):
+                        try:
+                            rb = _activate_locked(pid, old_manifest, final_dir)
+                            if not rb.get("ok"):
+                                logger.warning("插件升级失败后旧版本重新启用失败 %s：%s", pid,
+                                               "；".join(rb.get("errors") or ["未知错误"]))
+                        except Exception:  # noqa: BLE001
+                            logger.exception("插件升级失败后重新启用旧版本异常 %s", pid)
                 else:
                     state2 = _load_state()
                     state2.pop(pid, None)
@@ -634,12 +662,13 @@ def install_archive(archive_bytes, *, overwrite=False, enable=True, source="arch
             logger.warning("插件安装残留旧版本目录：%s", backup_dir)
 
 
-def install_directory(src_dir, *, overwrite=False, enable=True, source="directory"):
+def install_directory(src_dir, *, overwrite=False, enable=True, source="directory", origin=None):
     try:
         data = pack_directory(src_dir)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e), "errors": [str(e)]}
-    return install_archive(data, overwrite=overwrite, enable=enable, source=source)
+    return install_archive(data, overwrite=overwrite, enable=enable, source=source,
+                           origin=os.path.abspath(src_dir) if origin is None else origin)
 
 
 def _pack_manifest_and_files(manifest, files):
@@ -724,6 +753,115 @@ def export_plugin(plugin_id):
 
 
 # ── 运行时进程与 JSON-RPC ─────────────────────────────────────────────────
+
+def _normalize_ai_messages(messages):
+    """校验插件提交给 host.ai.complete 的消息列表，防止无限上下文/非文本注入。"""
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("messages 必须是非空数组")
+    if len(messages) > _MAX_AI_MESSAGES:
+        raise ValueError(f"messages 最多 {_MAX_AI_MESSAGES} 条")
+    clean = []
+    total = 0
+    for item in messages:
+        if not isinstance(item, dict):
+            raise ValueError("messages 每一项必须是对象")
+        role = str(item.get("role") or "user").strip().lower()
+        if role not in ("system", "user", "assistant"):
+            raise ValueError(f"不支持的 role：{role}（仅 system/user/assistant）")
+        content = item.get("content")
+        if not isinstance(content, str):
+            raise ValueError("messages.content 必须是字符串")
+        total += len(content)
+        if total > _MAX_AI_PROMPT_CHARS:
+            raise ValueError(f"messages 合计超过 {_MAX_AI_PROMPT_CHARS} 字符上限")
+        clean.append({"role": role, "content": content})
+    if not any(m["content"].strip() for m in clean):
+        raise ValueError("messages 内容不能全为空")
+    return clean
+
+
+def _plugin_ai_complete(manifest, params):
+    """插件 worker 调用宿主当前模型的唯一官方入口（host.ai.complete）。
+
+    为什么放宿主：插件如果自行 import deepseek_client / 读 config.json，会绕过
+    permissions.ai、secrets 权限与统一客户端超时，且随宿主内部重构立即失效。
+    """
+    perms = manifest_permissions(manifest)
+    if not perms.get("ai", True):
+        raise PermissionError("插件未开启 AI 权限（permissions.ai=false）")
+    messages = _normalize_ai_messages(params.get("messages"))
+    opts = params.get("options") if isinstance(params.get("options"), dict) else {}
+    try:
+        timeout = float(opts.get("timeout") or 90.0)
+    except (TypeError, ValueError):
+        timeout = 90.0
+    timeout = max(5.0, min(timeout, _MAX_AI_TIMEOUT))
+
+    import deepseek_client as dc
+    client = dc.get_active_client()
+    if client is None:
+        raise RuntimeError("未配置可用的模型 API Key（请先在「设置 → 模型与网关」完成配置）")
+    raw_max = opts.get("max_tokens")
+    if raw_max in (None, ""):
+        max_tokens = dc.get_output_budget()
+    else:
+        try:
+            max_tokens = int(raw_max)
+        except (TypeError, ValueError):
+            raise ValueError("max_tokens 必须是正整数") from None
+        if not 1 <= max_tokens <= _MAX_AI_OUTPUT_TOKENS:
+            raise ValueError(f"max_tokens 需在 1-{_MAX_AI_OUTPUT_TOKENS} 之间")
+    raw_temp = opts.get("temperature")
+    if raw_temp in (None, ""):
+        temperature = None
+    else:
+        try:
+            temperature = float(raw_temp)
+        except (TypeError, ValueError):
+            raise ValueError("temperature 必须是数字") from None
+        if not 0.0 <= temperature <= 2.0:
+            raise ValueError("temperature 需在 0-2 之间")
+
+    parts = []
+    err = {}
+    stop_ev = threading.Event()
+
+    def _run():
+        try:
+            client.chat(
+                messages, thinking="none", max_tokens=max_tokens, temperature=temperature,
+                tools_enabled=False, stop_event=stop_ev,
+                on_content=lambda t: parts.append(str(t or "")),
+            )
+        except Exception as e:  # noqa: BLE001 - 交回宿主调用线程统一转成错误响应
+            err["e"] = e
+
+    th = threading.Thread(target=_run, name="plugin-ai-complete", daemon=True)
+    th.start()
+    th.join(timeout)
+    if th.is_alive():
+        stop_ev.set()
+        raise TimeoutError(f"模型调用超时（>{int(timeout)} 秒）")
+    if err.get("e") is not None:
+        raise RuntimeError(f"模型调用失败：{err['e']}")
+    text = "".join(parts).strip()
+    if not text:
+        raise RuntimeError("模型返回了空内容")
+    return text
+
+
+def _backup_plugin_data(plugin_id):
+    """卸载删除私有数据前自动备份到 data/backups/plugin_data/。"""
+    src = plugin_data_dir(plugin_id)
+    if not os.path.isdir(src):
+        return ""
+    dest_root = os.path.join(data_dir(), "backups", "plugin_data")
+    os.makedirs(dest_root, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest = os.path.join(dest_root, f"{_safe_id(plugin_id)}-{stamp}-{uuid.uuid4().hex[:4]}")
+    shutil.copytree(src, dest)
+    return dest
+
 
 class PluginProcess:
     """单个插件子进程：握手、调用、日志、超时/终止、宿主托管服务。"""
@@ -924,6 +1062,9 @@ class PluginProcess:
                     raise KeyError(f"密钥不存在：{name}")
                 self._send({"jsonrpc": "2.0", "id": rid, "ok": True,
                             "result": str(secrets_map.get(name) or "")})
+            elif method == "host.ai.complete":
+                result = _plugin_ai_complete(self.manifest, params)
+                self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": result})
             else:
                 raise ValueError(f"未知宿主方法：{method}")
         except Exception as e:  # noqa: BLE001
@@ -1540,11 +1681,27 @@ def stop_plugin(plugin_id):
 
 
 def reload_plugin(plugin_id):
-    """热重载：停旧进程/注销旧贡献 → 重读磁盘 manifest → 重新注册并启动。"""
+    """热重载：停旧进程/注销旧贡献 → 重读磁盘 manifest → 重新注册并启动。
+
+    若该插件由目录/许愿工具生成安装（state.origin 指向源码目录），先自动从源码目录
+    重新打包同步到安装目录——避免「改了源码目录但重载的还是安装目录旧代码」或
+    「改了安装目录又被下次安装覆盖」的双份代码漂移。
+    """
     pid = _safe_id(plugin_id)
     with _LOCK:
         if not os.path.isdir(plugin_dir(pid)):
             return {"ok": False, "error": f"插件不存在：{pid}"}
+        state = _load_state()
+        entry = state.get(pid) if isinstance(state.get(pid), dict) else {}
+        origin = str(entry.get("origin") or "").strip()
+        if origin and os.path.abspath(origin) != os.path.abspath(plugin_dir(pid)) \
+                and os.path.isfile(os.path.join(origin, "plugin.json")):
+            res = install_directory(origin, overwrite=True, enable=_is_enabled(pid),
+                                    source="directory", origin=origin)
+            if not res.get("ok"):
+                return {"ok": False, "error": "从源码目录同步失败：" + str(res.get("error") or "未知错误"),
+                        "errors": res.get("errors") or []}
+            return {"ok": True, "plugin": res.get("plugin") or plugin_info(pid), "synced_from": origin}
         _deactivate_locked(pid, keep_state=True)
         try:
             pid, manifest, p = _load_manifest_for(pid)
@@ -1564,6 +1721,13 @@ def uninstall_plugin(plugin_id, *, keep_data=False):
         p = plugin_dir(pid)
         if not os.path.isdir(p):
             return {"ok": False, "error": f"插件不存在：{pid}"}
+        backup_dir = ""
+        if not keep_data:
+            # 先备份再删除：卸载误触/默认删数据的代价不可逆，备份失败则中止卸载
+            try:
+                backup_dir = _backup_plugin_data(pid)
+            except OSError as e:
+                return {"ok": False, "error": f"卸载前备份私有数据失败：{e}（可传 keep_data=true 保留数据后重试）"}
         _deactivate_locked(pid)
         _RUNTIMES.pop(pid, None)
         _RECENT.pop(pid, None)
@@ -1573,7 +1737,7 @@ def uninstall_plugin(plugin_id, *, keep_data=False):
         state = _load_state()
         state.pop(pid, None)
         _save_state(state)
-        return {"ok": True, "plugin_id": pid, "kept_data": bool(keep_data)}
+        return {"ok": True, "plugin_id": pid, "kept_data": bool(keep_data), "backup_dir": backup_dir}
 
 
 def _installed_records(include_invalid=False):
@@ -1625,6 +1789,9 @@ def plugin_info(plugin_id, *, include_logs=True):
         status = "declared"
     triggers = manifest_triggers(manifest)
     recent = list(_RECENT.get(pid) or [])
+    state = _load_state()
+    entry = state.get(pid) if isinstance(state.get(pid), dict) else {}
+    origin = str(entry.get("origin") or "").strip()
     info = {
         "id": pid,
         "name": str(manifest.get("name") or pid),
@@ -1632,6 +1799,7 @@ def plugin_info(plugin_id, *, include_logs=True):
         "description": str(manifest.get("description") or ""),
         "author": str(manifest.get("author") or ""),
         "api": str(manifest.get("api") or ""),
+        "source_dir": origin if origin and os.path.isdir(origin) else "",
         "valid": ok,
         "errors": list(errs),
         "enabled": _is_enabled(pid),
@@ -1681,8 +1849,8 @@ def api_action(body):
         if action == "reload":
             return reload_plugin(pid)
         if action == "uninstall":
-            if body.get("confirm") is False:
-                return {"ok": False, "error": "卸载需要 confirm=true"}
+            if body.get("confirm") is not True:
+                return {"ok": False, "error": "卸载是破坏性操作：需要显式传 confirm=true（默认删除私有数据，删除前自动备份到 data/backups/plugin_data/）"}
             return uninstall_plugin(pid, keep_data=bool(body.get("keep_data")))
         if action == "config":
             cfg = body.get("config") if isinstance(body.get("config"), dict) else body.get("values")

@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import os
+import time
 import zipfile
 from datetime import datetime
 
@@ -460,6 +461,7 @@ def test_api_action_error_paths(tmp_path):
     assert ps.install_from_payload({"path": str(root)})["ok"]
     assert ps.api_action({"plugin_id": "api_plugin", "action": "info"})["ok"]
     assert ps.api_action({"plugin_id": "api_plugin", "action": "unknown"})["ok"] is False
+    assert ps.api_action({"plugin_id": "api_plugin", "action": "uninstall"})["ok"] is False
     assert ps.api_action({"plugin_id": "api_plugin", "action": "uninstall", "confirm": False})["ok"] is False
     inv = ps.api_action({"plugin_id": "api_plugin", "action": "invoke", "call_action": "hello",
                          "args": {"text": "api"}})
@@ -481,3 +483,162 @@ def test_cli_scaffold_validate_pack(tmp_path, capsys):
     assert code2 == 0 and out_file.is_file()
     code3 = ps.cli(["--data-dir", str(tmp_path / "data"), "validate", str(out_file)])
     assert code3 == 0
+
+
+# ── v3.34：SDK AI / Job / 源码单一事实源 / 卸载备份 ─────────────────────────
+
+def test_host_ai_complete_success_and_permission(tmp_path, monkeypatch):
+    main_py = '''from whale_plugin import Plugin
+plugin = Plugin()
+
+@plugin.action("ask")
+def ask(ctx, args):
+    return ctx.ai_complete(str(args.get("prompt") or ""), max_tokens=64, temperature=0.2)
+
+if __name__ == "__main__":
+    plugin.run()
+'''
+    seen = {"calls": []}
+
+    class FakeClient:
+        def chat(self, messages, **kw):
+            seen["calls"].append((messages, kw))
+            cb = kw.get("on_content")
+            if cb:
+                cb("模型回答")
+            return True
+
+    monkeypatch.setattr(dc, "get_active_client", lambda: FakeClient())
+    root = _write_plugin(tmp_path / "ai_src", _manifest(pid="ai_plugin"), main_py)
+    res = ps.install_from_payload({"path": str(root)})
+    assert res["ok"], res
+    out = ps.invoke("ai_plugin", "ask", {"prompt": "你好"})
+    assert out["ok"] and "模型回答" in out["result"], out
+    messages, kw = seen["calls"][0]
+    assert messages == [{"role": "user", "content": "你好"}]
+    assert kw["max_tokens"] == 64 and kw["temperature"] == 0.2
+    assert kw["thinking"] == "none" and kw["tools_enabled"] is False
+
+    denied_manifest = _manifest(pid="ai_denied", permissions={"tools": [], "ai": False})
+    root2 = _write_plugin(tmp_path / "ai_denied_src", denied_manifest, main_py)
+    assert ps.install_from_payload({"path": str(root2)})["ok"]
+    denied = ps.invoke("ai_denied", "ask", {"prompt": "你好"})
+    assert not denied["ok"] and "AI 权限" in denied["error"]
+    assert len(seen["calls"]) == 1, "permissions.ai=false 时不得触达模型"
+
+
+def test_sdk_builtin_job_actions_status_and_cancel(tmp_path):
+    main_py = '''import time
+from whale_plugin import Plugin
+
+plugin = Plugin()
+
+
+@plugin.action("start_job")
+def start_job(ctx, args):
+    def work(job):
+        job.update(phase="step1", message="working", progress=1, total=2)
+        time.sleep(0.05)
+        job.check_cancelled()
+        job.update(progress=2, phase="done")
+        return {"answer": "ok"}
+    job = ctx.start_job("demo", work, meta={"k": "v"})
+    return {"ok": True, "job_id": job.id}
+
+
+@plugin.action("start_cancel")
+def start_cancel(ctx, args):
+    def work(job):
+        for _ in range(200):
+            job.check_cancelled()
+            time.sleep(0.02)
+        return "never"
+    job = ctx.start_job("cancelme", work)
+    return {"ok": True, "job_id": job.id}
+
+
+if __name__ == "__main__":
+    plugin.run()
+'''
+    root = _write_plugin(tmp_path / "job_src", _manifest(pid="job_plugin"), main_py)
+    assert ps.install_from_payload({"path": str(root)})["ok"]
+
+    started = json.loads(ps.invoke("job_plugin", "start_job", {})["result"])
+    jid = started["job_id"]
+    deadline = time.time() + 5
+    job = {}
+    while time.time() < deadline:
+        st = json.loads(ps.invoke("job_plugin", "__job_status", {"job_id": jid})["result"])
+        assert st["ok"]
+        job = st["job"]
+        if not job["running"]:
+            break
+        time.sleep(0.03)
+    assert job.get("running") is False
+    assert job["result"] == {"answer": "ok"} and job["progress"] == 2
+    assert job["meta"] == {"k": "v"} and not job["cancelled"]
+    by_kind = json.loads(ps.invoke("job_plugin", "__job_status", {"kind": "demo"})["result"])
+    assert by_kind["job"]["id"] == jid
+
+    started2 = json.loads(ps.invoke("job_plugin", "start_cancel", {})["result"])
+    cid = started2["job_id"]
+    cancelled = json.loads(ps.invoke("job_plugin", "__job_cancel", {"job_id": cid})["result"])
+    assert cancelled["ok"]
+    deadline = time.time() + 5
+    job2 = {}
+    while time.time() < deadline:
+        job2 = json.loads(ps.invoke("job_plugin", "__job_status", {"job_id": cid})["result"])["job"]
+        if not job2["running"]:
+            break
+        time.sleep(0.03)
+    assert job2.get("running") is False and job2["cancelled"] is True
+    assert "取消" in job2["error"]
+
+
+def test_reload_syncs_from_origin_source_dir(tmp_path):
+    root = _write_plugin(tmp_path / "sync_src", _manifest(pid="sync_plugin"), DEMO_MAIN)
+    res = ps.install_from_payload({"path": str(root)})
+    assert res["ok"], res
+    assert res["plugin"]["source_dir"] == str(root)
+    assert "hi" in ps.invoke("sync_plugin", "hello", {})["result"]
+
+    updated = DEMO_MAIN.replace('"message": msg', '"message": "v2:" + msg')
+    with open(root / "main.py", "w", encoding="utf-8") as f:
+        f.write(updated)
+    rel = ps.reload_plugin("sync_plugin")
+    assert rel["ok"] and rel.get("synced_from") == str(root), rel
+    out = ps.invoke("sync_plugin", "hello", {})
+    assert out["ok"] and "v2:hi" in out["result"], out
+
+
+def test_failed_upgrade_rolls_back_and_reactivates_old(tmp_path):
+    m = _manifest(pid="rollback_plugin", runtime={"mode": "worker", "entry": "main.py", "timeout": 1})
+    root = _write_plugin(tmp_path / "rb_old", m, DEMO_MAIN)
+    res = ps.install_from_payload({"path": str(root)})
+    assert res["ok"] and ps.plugin_info("rollback_plugin")["status"] == "running", res
+
+    bad = _write_plugin(tmp_path / "rb_bad", m, "import sys\nsys.exit(1)\n")
+    failed = ps.install_from_payload({"path": str(bad), "overwrite": True})
+    assert failed["ok"] is False
+    info = ps.plugin_info("rollback_plugin")
+    assert info["status"] == "running", info
+    assert info["source_dir"] == str(root), "回滚后 state 应恢复旧 origin"
+    out = ps.invoke("rollback_plugin", "hello", {"text": "old"})
+    assert out["ok"] and "hi" in out["result"], out
+
+
+def test_uninstall_backs_up_private_data_before_delete(tmp_path):
+    root = _write_plugin(tmp_path / "backup_src", _manifest(pid="backup_plugin"), DEMO_MAIN)
+    assert ps.install_from_payload({"path": str(root)})["ok"]
+    assert ps.set_config("backup_plugin", {"greeting": "保留我"})["ok"]
+    data_dir = ps.plugin_data_dir("backup_plugin")
+    assert os.path.isdir(data_dir)
+
+    removed = ps.uninstall_plugin("backup_plugin", keep_data=False)
+    assert removed["ok"] and removed["backup_dir"]
+    backup_cfg = os.path.join(removed["backup_dir"], "config.json")
+    assert os.path.isfile(backup_cfg)
+    with open(backup_cfg, encoding="utf-8") as f:
+        assert json.load(f)["greeting"] == "保留我"
+    assert not os.path.isdir(data_dir)
+    assert not os.path.isdir(ps.plugin_dir("backup_plugin"))

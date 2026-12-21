@@ -2,6 +2,24 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## v3.34.0（2026-12-21）—— 🧩 插件系统加固：SDK AI/Job 官方接口 · 超时修复 · 单一事实源 · 安全卸载
+
+### 🤖 插件 AI / 长任务官方 SDK
+- **worker 官方 AI 入口**：新增宿主服务 `host.ai.complete` 与 SDK `ctx.ai_complete(messages, max_tokens=..., temperature=..., timeout=...)`：复用鲸语当前模型与统一超时，受 `permissions.ai` 约束（置 false 时 worker 与界面桥一并拒绝）；插件不再需要 `import deepseek_client`、读 `config.json` 或反射 `TOOL_CALL_MAP` 等宿主内部实现。
+- **内置任务管理**：新增 `JobManager` / `PluginJob`：`ctx.start_job(kind, fn, meta=...)` 启动后台任务，`job.update(phase/message/progress/total)` 上报进度，`job.check_cancelled()` 协作取消；SDK 自动注册内置动作 `__job_status` / `__job_cancel`，前端可直接 `whale.plugin.invoke("__job_status", {job_id})` 轮询，无需每个插件手写 `_JOB` + `job_status` 协议。
+- **AI 开发约束落到工具描述与提示**：`create_plugin` 必须一次写全 files（只传 name 明确只是示例、不是需求实现）；后端调用模型只用 `ctx.ai_complete`，长任务用 `ctx.start_job`，安装后先 `invoke` 自测动作；能力提示与上下文 Provider 同步更新。
+
+### 🛠 超时与升级回滚修复
+- **修复注入 HTTP 客户端吞掉 timeout**：`dscope.client.DeepSeekClient` 在传入 `get_client` 时按请求向支持 `timeout` 参数的客户端传参；`net_utils._http_client`（联网工具默认 10s）不再把模型调用的 180/300s 截断成 `ReadTimeout`，同时兼容仅有 `url/headers/json` 的 mock。
+- **修复升级失败回滚不完整**：恢复旧版本目录时同步恢复 `plugins_state.json` 原条目并重新启用旧版本 worker/工具贡献，避免一次失败升级把原插件留在停用状态。
+
+### 🧭 源码单一事实源与安全卸载
+- **源码目录 = 单一事实源**：目录/许愿工具安装的插件在 `plugins_state.json` 记录 `origin`（`plugin_info.source_dir` 可见）；`plugin_manage(action="reload")` / `reload_plugin` 自动从源码目录重新打包同步到安装目录再热重载（保留启停状态），消除“改了源码但装的是旧代码”的双份漂移。
+- **卸载安全**：Web API 与工具路径均要求 `confirm=true`；工具 `plugin_manage` 默认 `keep_data=true`；即使显式 `keep_data=false`，删除前也会把 `data/plugin_data/<id>/` 自动备份到 `data/backups/plugin_data/<id>-<时间>-<随机>/`，备份失败则中止卸载；插件面板确认文案同步说明。
+
+### ✅ 验证
+- 新增回归：`host.ai.complete` 成功/权限拒绝、Job 状态与取消、reload 自动同步源码、升级失败回滚并重新启用旧版、卸载前备份私有数据、注入客户端 timeout 透传；插件系统/许愿工具/ds_agent 用例全绿。
+
 ## v3.33.0（2026-12-20）—— 🎨 体验全量升级：会话搜索 · 草稿恢复 · 产物预览 · 审批记忆 · 外观个性化 · 可访问性/E2E
 
 ### 🔎 会话效率

@@ -31,11 +31,146 @@ import os
 import re
 import sys
 import threading
+import time
+import uuid
 
 _PROTO_OUT = sys.stdout
 sys.stdout = sys.stderr  # print() 进 stderr，宿主按日志收集
 
 PROTOCOL = "whaletalk.plugin.rpc/1"
+
+
+class JobCancelled(RuntimeError):
+    """任务函数调用 ``job.check_cancelled()`` 检测到取消请求时抛出。"""
+
+
+class PluginJob:
+    """插件后台任务句柄：任务函数通过 ``job.update(...)`` 上报阶段，UI 轮询进度。"""
+
+    def __init__(self, kind, meta=None):
+        self.id = uuid.uuid4().hex[:12]
+        self.kind = str(kind or "task")
+        self._lock = threading.Lock()
+        self._cancel_ev = threading.Event()
+        self._data = {
+            "id": self.id, "kind": self.kind, "running": True, "phase": "queued",
+            "message": "", "progress": None, "total": None,
+            "meta": dict(meta) if isinstance(meta, dict) else {},
+            "result": None, "error": "", "cancelled": False,
+            "started_at": time.time(), "finished_at": None,
+        }
+
+    def update(self, **fields):
+        """更新阶段/消息/进度：支持 phase、message、progress、total。线程安全。"""
+        with self._lock:
+            for key in ("phase", "message", "progress", "total"):
+                if key in fields:
+                    self._data[key] = fields[key]
+
+    @property
+    def cancelled(self):
+        return self._cancel_ev.is_set()
+
+    def check_cancelled(self):
+        """在任务循环里调用；收到 ``__job_cancel`` 后抛出 JobCancelled 结束任务。"""
+        if self._cancel_ev.is_set():
+            raise JobCancelled("任务已取消")
+
+    def request_cancel(self):
+        self._cancel_ev.set()
+
+    def _finish(self, *, result=None, error="", cancelled=False):
+        with self._lock:
+            self._data.update({
+                "running": False, "finished_at": time.time(), "result": result,
+                "error": str(error or ""), "cancelled": bool(cancelled),
+            })
+
+    def snapshot(self):
+        with self._lock:
+            data = dict(self._data)
+            end = data["finished_at"] or time.time()
+            data["elapsed_s"] = round(max(0.0, end - data["started_at"]), 2)
+            data["started_at"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(data["started_at"]))
+            if data["finished_at"]:
+                data["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(data["finished_at"]))
+            return data
+
+
+class JobManager:
+    """插件内统一的后台任务管理：自动注册 ``__job_status`` / ``__job_cancel`` 动作。
+
+    用法::
+
+        @plugin.action("pick")
+        def pick(ctx, args):
+            def work(job):
+                job.update(phase="searching", message="检索中")
+                job.check_cancelled()
+                return {"items": [...]}          # 结果进入 job_status.result
+            job = ctx.start_job("pick", work, meta={"date": "..."})
+            return {"ok": True, "job_id": job.id, "async": True}
+
+    前端 ``whale.plugin.invoke("__job_status", {job_id})`` 轮询，直到 ``running=false``。
+    任务线程是 daemon：reload/stop 会随 worker 退出而中断，持久化由插件自己负责。
+    """
+
+    def __init__(self, keep=30):
+        self._lock = threading.Lock()
+        self._jobs = {}
+        self._keep = max(1, int(keep or 30))
+
+    def start(self, kind, fn, meta=None):
+        if not callable(fn):
+            raise TypeError("任务函数必须可调用")
+        job = PluginJob(kind, meta=meta)
+        with self._lock:
+            self._jobs[job.id] = job
+            if len(self._jobs) > self._keep:
+                for jid in list(self._jobs):
+                    if len(self._jobs) <= self._keep:
+                        break
+                    if not self._jobs[jid].snapshot()["running"]:
+                        self._jobs.pop(jid, None)
+
+        def _run():
+            job.update(phase="running")
+            try:
+                result = fn(job)
+                job._finish(result=result, cancelled=job.cancelled)
+            except JobCancelled as e:
+                job._finish(error=str(e) or "任务已取消", cancelled=True)
+            except Exception as e:  # noqa: BLE001 - 任务异常写进 job.error 供轮询方读取
+                job._finish(error=f"{type(e).__name__}: {e}")
+
+        threading.Thread(target=_run, name=f"plugin-job-{job.kind}", daemon=True).start()
+        return job
+
+    def _pick(self, job_id=None, kind=None):
+        with self._lock:
+            jobs = list(self._jobs.values())
+        if job_id:
+            for job in jobs:
+                if job.id == str(job_id):
+                    return job
+            return None
+        if kind:
+            jobs = [j for j in jobs if j.kind == str(kind)]
+        if not jobs:
+            return None
+        active = [j for j in jobs if j.snapshot()["running"]]
+        return (active or jobs)[-1]
+
+    def status(self, job_id=None, kind=None):
+        job = self._pick(job_id, kind)
+        return job.snapshot() if job is not None else None
+
+    def cancel(self, job_id=None, kind=None):
+        job = self._pick(job_id, kind)
+        if job is None:
+            return None
+        job.request_cancel()
+        return job.snapshot()
 
 
 class PluginContext:
@@ -63,6 +198,24 @@ class PluginContext:
     def secret(self, name):
         """读取鲸语密钥保险箱：需在 permissions.secrets 中声明名称。"""
         return self.plugin._call_host("host.secret", {"name": str(name)})
+
+    def ai_complete(self, messages, *, max_tokens=None, temperature=None, timeout=90.0):
+        """调用鲸语当前模型补全（host.ai.complete）：官方唯一 AI 入口，勿 import deepseek_client。
+
+        需要 permissions.ai 不为 false；messages 可为字符串或 [{role, content}] 数组。
+        """
+        return self.plugin.ai_complete(messages, max_tokens=max_tokens,
+                                       temperature=temperature, timeout=timeout)
+
+    def start_job(self, kind, fn, meta=None):
+        """启动后台任务（fn(job)），返回 PluginJob；用 ``__job_status`` 轮询进度。"""
+        return self.plugin.jobs.start(kind, fn, meta=meta)
+
+    def job_status(self, job_id=None, kind=None):
+        return self.plugin.jobs.status(job_id=job_id, kind=kind)
+
+    def cancel_job(self, job_id=None, kind=None):
+        return self.plugin.jobs.cancel(job_id=job_id, kind=kind)
 
     def data_path(self, *parts):
         path = os.path.join(self.data_dir, *[str(p) for p in parts])
@@ -101,6 +254,40 @@ class Plugin:
         self._seq = 0
         self.config = self._load_config()
         self._running = False
+        self.jobs = JobManager()
+        # 内置任务动作：插件作者不用每次自己写 job_status / 状态字典 / 轮询协议
+        self._actions.setdefault("__job_status", self._action_job_status)
+        self._actions.setdefault("__job_cancel", self._action_job_cancel)
+
+    def ai_complete(self, messages, *, max_tokens=None, temperature=None, timeout=90.0):
+        """调用鲸语当前模型：走宿主 host.ai.complete，受 permissions.ai 约束并统一超时。"""
+        if isinstance(messages, str):
+            messages = [{"role": "user", "content": messages}]
+        try:
+            wait = float(timeout or 90.0)
+        except (TypeError, ValueError):
+            wait = 90.0
+        options = {"timeout": max(5.0, min(wait, 600.0))}
+        if max_tokens is not None:
+            options["max_tokens"] = int(max_tokens)
+        if temperature is not None:
+            options["temperature"] = float(temperature)
+        return self._call_host("host.ai.complete", {"messages": messages, "options": options},
+                               timeout=options["timeout"] + 15.0)
+
+    def _action_job_status(self, ctx, args):
+        args = args if isinstance(args, dict) else {}
+        job = self.jobs.status(args.get("job_id") or None, args.get("kind") or None)
+        if job is None:
+            return {"ok": False, "error": "任务不存在"}
+        return {"ok": True, "job": job}
+
+    def _action_job_cancel(self, ctx, args):
+        args = args if isinstance(args, dict) else {}
+        job = self.jobs.cancel(args.get("job_id") or None, args.get("kind") or None)
+        if job is None:
+            return {"ok": False, "error": "任务不存在"}
+        return {"ok": True, "job": job}
 
     def _load_config(self):
         path = os.environ.get("WHALETALK_PLUGIN_CONFIG") or os.path.join(self.data_dir, "config.json")
@@ -253,4 +440,4 @@ class Plugin:
         return 0
 
 
-__all__ = ["Plugin", "PluginContext", "PROTOCOL"]
+__all__ = ["Plugin", "PluginContext", "PluginJob", "JobManager", "JobCancelled", "PROTOCOL"]

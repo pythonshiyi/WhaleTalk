@@ -1785,6 +1785,9 @@ def _plugin_summary_text(info):
         lines.append("已注册工具：" + "、".join(str(x) for x in tools))
     if info.get("last_error"):
         lines.append(f"最近错误：{info.get('last_error')}")
+    src_dir = info.get("source_dir") or info.get("_source_dir")
+    if src_dir:
+        lines.append(f"源码目录：{src_dir}（修改后用 plugin_manage(action='reload', plugin_id='{info.get('id') or ''}') 自动从源码同步并热重载）")
     return "\n".join(lines)
 
 
@@ -1793,7 +1796,7 @@ def _plugin_summary_text(info):
             "type": "function",
             "function": {
                 "name": "create_plugin",
-                "description": "许愿式创建/更新鲸语插件（以鲸语为底座的独立应用）。适合『做一个 XX 插件/网站/小游戏/动画/视频/音乐/浏览器/编辑器/爬虫/自动化工具/桌面应用』等需求：一次提交界面文件（ui/index.html、CSS、JS、Canvas/WebAudio 等）与后端（main.py），立即安装并可在左侧「插件中心」作为独立标签打开；插件界面与后端可调用鲸语对话/AI/工具。只做对话工具（无独立界面）用 create_capability。",
+                "description": "许愿式创建/更新鲸语插件（以鲸语为底座的独立应用）。适合『做一个 XX 插件/网站/小游戏/动画/视频/音乐/浏览器/编辑器/爬虫/自动化工具/桌面应用』等需求：一次提交界面文件（ui/index.html、CSS、JS、Canvas/WebAudio 等）与后端（main.py），立即安装并可在左侧「插件中心」作为独立标签打开；插件界面与后端可调用鲸语对话/AI/工具。只做对话工具（无独立界面）用 create_capability。开发约束：1) 必须一次把实现需求所需的全部 files 写全；只传 name 不传 files 只会生成通用示例，不等于实现了用户需求。2) 后端 main.py 用官方 SDK：ctx.call_tool(工具名, **参数) 调已声明工具；ctx.ai_complete(messages, max_tokens=..., temperature=...) 调鲸语当前模型（需 permissions.ai 不为 false；禁止 import deepseek_client、读 config.json 或访问 TOOL_CALL_MAP 等宿主内部实现）；耗时任务用 ctx.start_job(kind, fn, meta=...)，用内置动作 __job_status / __job_cancel 轮询与取消，不要自己发明任务状态协议。3) 源码保存在返回的源码目录，修改后调用 plugin_manage(action='reload', plugin_id=...) 会自动从源码目录同步并热重载。4) 安装后先用 plugin_manage(action='invoke') 自测每个动作返回是否符合需求，再把结果告诉用户。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1802,7 +1805,7 @@ def _plugin_summary_text(info):
                         "description": {"type": "string", "description": "可选：插件说明"},
                         "files": {
                             "type": "object",
-                            "description": "插件文件映射 {相对路径: 文本内容}：如 ui/index.html、ui/app.js、ui/style.css、main.py（后端 SDK 入口）；不要放 plugin.json（放 manifest 或由本工具生成）。不传 files 且不传 manifest 时生成可运行示例插件。",
+                            "description": "插件文件映射 {相对路径: 文本内容}：如 ui/index.html、ui/app.js、ui/style.css、main.py（后端 SDK 入口）；不要放 plugin.json（放 manifest 或由本工具生成）。不传 files 且不传 manifest 时仅生成通用示例插件（不是需求实现）。",
                             "additionalProperties": {"type": "string"},
                         },
                         "manifest": {"type": "object", "description": "可选：完整 plugin.json 对象（api/id/name/version/ui/runtime/triggers/permissions/config_schema/contributes）；省略自动生成"},
@@ -1869,7 +1872,7 @@ def create_plugin(name, id="", description="", files=None, manifest=None, ui=Non
             return "错误：插件安装失败：" + str(res.get("error") or "未知错误")
         info = res.get("plugin") or {}
         info["_source_dir"] = src_base
-        return _plugin_summary_text(info) + f"\n源码目录：{src_base}\n（示例已生成；要定制内容请传入 files 重新创建）"
+        return _plugin_summary_text(info) + "\n（示例已生成；要定制内容请传入 files 重新创建）"
 
     if man is None:
         pid = _plugin_slug(id or name)
@@ -1901,7 +1904,7 @@ def create_plugin(name, id="", description="", files=None, manifest=None, ui=Non
             man["contributes"] = {"capabilities": copy.deepcopy(capabilities)}
         if "runtime" not in man:
             if "main.py" in raw_files:
-                man["runtime"] = {"mode": "worker", "entry": "main.py", "timeout": 60}
+                man["runtime"] = {"mode": "worker", "entry": "main.py", "timeout": 120}
             else:
                 man["runtime"] = {"mode": "none"}
     else:
@@ -1924,7 +1927,7 @@ def create_plugin(name, id="", description="", files=None, manifest=None, ui=Non
         if isinstance(config_schema, dict) and "config_schema" not in man:
             man["config_schema"] = copy.deepcopy(config_schema)
         if "runtime" not in man:
-            man["runtime"] = ({"mode": "worker", "entry": "main.py", "timeout": 60}
+            man["runtime"] = ({"mode": "worker", "entry": "main.py", "timeout": 120}
                               if "main.py" in raw_files else {"mode": "none"})
 
     pid = str(man.get("id") or "").strip()
@@ -1955,13 +1958,14 @@ def create_plugin(name, id="", description="", files=None, manifest=None, ui=Non
     except OSError as e:
         return f"错误：写入插件源码失败：{e}"
 
-    res = ps.install_from_payload({"manifest": man, "files": raw_files,
+    # 从源码目录安装（而非内联打包）：state.origin 记录源码目录，后续 reload 自动从它同步
+    res = ps.install_from_payload({"path": src_base,
                                    "overwrite": bool(overwrite), "enable": bool(enable)})
     if not res.get("ok"):
         return "错误：插件安装失败：" + str(res.get("error") or "未知错误")
     info = res.get("plugin") or {}
     info["_source_dir"] = src_base
-    return _plugin_summary_text(info) + f"\n源码目录：{src_base}\n（修改源码后可再次 create_plugin 覆盖，或用 plugin_manage(action='install_path', path=源码目录) 重新安装）"
+    return _plugin_summary_text(info)
 
 
 @tool(
@@ -1969,7 +1973,7 @@ def create_plugin(name, id="", description="", files=None, manifest=None, ui=Non
             "type": "function",
             "function": {
                 "name": "plugin_manage",
-                "description": "管理已安装的鲸语插件：list/info/install_path/reload/enable/disable/start/stop/uninstall/invoke/config/export。修改插件源码后可用 install_path 或 reload 热更新；可调用插件动作、查看/修改配置、启停卸载。",
+                "description": "管理已安装的鲸语插件：list/info/install_path/reload/enable/disable/start/stop/uninstall/invoke/config/export。修改源码目录后调用 reload 会自动从源码目录同步并热重载；调用插件动作、查看/修改配置、启停。卸载是破坏性操作：必须先用 ask_user 或向用户文字确认，再传 confirm=true；keep_data 默认 true（保留私有数据），只有用户明确要求彻底删除数据才传 keep_data=false（删除前仍会自动备份到 data/backups/plugin_data/）。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1981,7 +1985,8 @@ def create_plugin(name, id="", description="", files=None, manifest=None, ui=Non
                         "config": {"type": "object", "description": "config 时：要保存的配置对象；省略则读取当前配置"},
                         "overwrite": {"type": "boolean", "description": "install_path 时是否覆盖已有插件（默认 true）"},
                         "enable": {"type": "boolean", "description": "install_path 时是否立即启用（默认 true）"},
-                        "keep_data": {"type": "boolean", "description": "uninstall 时是否保留私有数据（默认 false）"},
+                        "confirm": {"type": "boolean", "description": "uninstall 时必须显式传 true（表示已向用户确认）"},
+                        "keep_data": {"type": "boolean", "description": "uninstall 时是否保留私有数据（默认 true；显式 false 才删除，删除前自动备份）"},
                     },
                     "required": ["action"],
                 },
@@ -1992,7 +1997,7 @@ def create_plugin(name, id="", description="", files=None, manifest=None, ui=Non
     preactivate=(('管理插件', '插件列表', '已安装插件', '重载插件', '启用插件', '停用插件', '卸载插件', '更新插件', '安装插件'),),
 )
 def plugin_manage(action="list", plugin_id="", path="", call_action="", args=None, config=None,
-                  overwrite=True, enable=True, keep_data=False):
+                  overwrite=True, enable=True, confirm=False, keep_data=True):
     """插件管理工具：读写操作都走 plugin_system 的唯一实现。"""
     try:
         import plugin_system as ps
@@ -2044,7 +2049,11 @@ def plugin_manage(action="list", plugin_id="", path="", call_action="", args=Non
     elif act == "stop":
         res = ps.stop_plugin(pid)
     elif act == "uninstall":
-        res = ps.uninstall_plugin(pid, keep_data=bool(keep_data))
+        if not confirm:
+            res = {"ok": False, "error": "卸载是破坏性操作：请先向用户确认，再传 confirm=true；"
+                                        "默认保留私有数据（keep_data=true），仅当用户明确要求删除数据才传 keep_data=false"}
+        else:
+            res = ps.uninstall_plugin(pid, keep_data=bool(keep_data))
     elif act == "invoke":
         res = ps.invoke(pid, call_action or None, args if isinstance(args, dict) else {}, trigger="api")
     elif act == "config":
@@ -2072,7 +2081,10 @@ def plugin_manage(action="list", plugin_id="", path="", call_action="", args=Non
         return str(res)
     if res.get("ok"):
         if act in ("reload", "enable", "disable", "start", "stop"):
-            return _plugin_summary_text(res.get("plugin") or {})
+            out = _plugin_summary_text(res.get("plugin") or {})
+            if act == "reload" and res.get("synced_from"):
+                out += f"\n已从源码目录同步并热重载：{res['synced_from']}"
+            return out
         return json.dumps(res, ensure_ascii=False, indent=2)
     return "错误：" + str(res.get("error") or res.get("errors") or "操作失败")
 
