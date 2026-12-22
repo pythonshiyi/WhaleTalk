@@ -455,7 +455,7 @@ const ChatMessages = React.forwardRef(function ChatMessages({
           const isActiveHit = isHit && gi === searchActiveIdx;
           return (
             <div
-              key={gi}
+              key={`${activeId || "__new__"}:${gi}`}
               data-msg-idx={gi}
               className={`msg-wrap ${multiSel && multiSel.has(gi) ? "msg-wrap-selected" : ""}${isHit ? " msg-wrap-search" : ""}${isActiveHit ? " msg-wrap-search-active" : ""}`}
               role={multiSel ? "checkbox" : undefined}

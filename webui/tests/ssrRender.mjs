@@ -94,4 +94,10 @@ export async function renderStepGroup(props) {
   return renderToStaticMarkup(React.createElement(mod.StepGroup, props));
 }
 
+/** 渲染单条消息（用于回归 user/assistant 两种角色的渲染路径） */
+export async function renderMessage(props) {
+  const mod = await loadMarkdown();
+  return renderToStaticMarkup(React.createElement(mod.Message, props));
+}
+
 export { React };

@@ -589,6 +589,17 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [msg.role, msg.streaming, msg.tools, msg.text]);
 
+  // 所有 Hook 必须在任何条件 return 之前调用：同一条消息槽位在切换会话时可能从
+  // user 变成 assistant（旧实现把 useRailView/useMemo 放在 user 分支之后，切换会话
+  // 会触发 React #310「Rendered more hooks than during the previous render」整页崩溃）。
+  const [railView] = useRailView();
+  const railFull = railView === "full";
+  // 按时间顺序把「步骤」与「正文段」交错排列（信息流）；无锚点时退化为步骤在前。
+  const flow = React.useMemo(
+    () => (msg.role === "assistant" ? buildTurnFlow(msg.text, msg.segs, msg.tools) : []),
+    [msg.role, msg.text, msg.segs, msg.tools]
+  );
+
   if (msg.role === "user") {
     const hasAtt = (msg.images && msg.images.length) || (msg.files && msg.files.length);
     return (
@@ -615,20 +626,12 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
     );
   }
 
-  const [railView] = useRailView();
-  const railFull = railView === "full";
-
   const stepCount = (msg.tools || []).filter((t) => t && t.tool).length;
   const failedCount = (msg.tools || []).filter((t) => t && t.status === "failed").length;
   const totalMs = msg.metrics && msg.metrics.total_ms;
   // 阶段条是「思考/输出内容尚未出现时的等待反馈」：对应内容已实时呈现时不再重复占行
   const stagePhase = msg.stage && msg.stage.phase;
   const hideStage = (stagePhase === "thinking" && !!msg.think) || (stagePhase === "writing" && !!msg.text);
-  // 按时间顺序把「步骤」与「正文段」交错排列（信息流）；无锚点时退化为步骤在前。
-  const flow = React.useMemo(
-    () => buildTurnFlow(msg.text, msg.segs, msg.tools),
-    [msg.text, msg.segs, msg.tools]
-  );
   const lastStepBlock = flow.reduce((acc, b, idx) => (b.type === "steps" ? idx : acc), -1);
   // 错误分级：按类型给「一键处置」按钮（旧消息只有文案时按关键词兜底归类）
   const errKind = msg.error ? resolveErrorKind(msg.errorCode, msg.error) : "";
