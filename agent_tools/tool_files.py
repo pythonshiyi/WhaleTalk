@@ -318,7 +318,7 @@ def read_file(path, start_line=None, max_lines=None):
             "type": "function",
             "function": {
                 "name": "write_file",
-                "description": "写文件（自动建目录，大小限制 + 原子写 + 自动 .bak）",
+                "description": "写文件/新建或整体重写代码文件（自动建目录、原子写、自动 .bak）；局部修改用 edit_file，勿用 run_python 写补丁脚本",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -330,7 +330,7 @@ def read_file(path, start_line=None, max_lines=None):
             },
         },
     groups=['📁 文件与目录'],
-    phrases='写入文件',
+    phrases='写入文件/写代码',
     preactivate=(('写', '保存', '创建', '生成'), ('修改', '编辑', '改动', '改一下', '改一次', '改成', '改为', '改下', '改改', '改掉', '更新', '替换', '重写', '覆盖', '重命名', '改名', '删掉', '删除')),
     hooks=('snapshot',),  # 覆盖已存在文件前自动快照（P0-1：横切关注点声明式，不再内联）
 )
@@ -385,7 +385,7 @@ def write_file(path, content):
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "编辑文件：按文本替换或正则替换（自动备份 .bak），支持 replacements 一次批量替换多处",
+                "description": "编辑代码/文本文件（局部修改首选）：文本或正则替换，支持 replacements 批量多处修改（自动备份 .bak）；勿用 run_python 写补丁脚本",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -401,7 +401,7 @@ def write_file(path, content):
             },
         },
     groups=['📁 文件与目录'],
-    phrases='编辑文件（局部修改）',
+    phrases='编辑文件/修改代码（局部替换）',
     preactivate=(('修改', '编辑', '改动', '改一下', '改一次', '改成', '改为', '改下', '改改', '改掉', '更新', '替换', '重写', '覆盖', '重命名', '改名', '删掉', '删除'),),
     hooks=('snapshot',),  # 改写前自动快照（P0-1：横切关注点声明式，不再内联）
 )

@@ -5204,6 +5204,8 @@ def build_smart_hint(loaded=None, tools=None):
         "组名：%s。\n"
         "重要：不要因为工具列表里看不到就声称自己没有某项能力或做不到某件事"
         "（例如修改/写入文件、执行命令、截图），先激活对应能力再执行。\n"
+        "改代码/改已有文件：激活「文件与目录」组，用 read_file 读、edit_file 局部改（新建或整体重写用 write_file）；"
+        "不要用 run_python 写 _patch_*.py 补丁脚本。\n"
         "扩展：给鲸语新增可复用工具/接口/命令能力（实现功能/新增功能）优先用 "
         "create_capability 做成能力包；做带界面的独立应用/网站/小游戏/动画/视频/音乐/浏览器/编辑器/爬虫/自动化等"
         "用 create_plugin 生成插件（可调用鲸语 AI/对话/工具；后端 AI 用 ctx.ai_complete，长任务用 ctx.start_job + __job_status），管理用 plugin_manage。"
