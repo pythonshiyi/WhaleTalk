@@ -383,6 +383,7 @@ def cancel_schedule(target=""):
                         "status": {"type": "string", "description": "可选：状态（进行中/已完成/阻塞等）"},
                         "pending": {"type": "array", "description": "可选：剩余待办步骤列表", "items": {"type": "string"}},
                         "notes": {"type": "string", "description": "可选：进度备注"},
+                        "state": {"type": "object", "description": "可选：小型 key-value 状态（JSON 对象，如 {\"stage\":\"2\",\"last_file\":\"...\"}，适合长任务跨轮续接）"},
                         "auto": {"type": "boolean", "description": "可选：true 时自动保存（调用方内部使用，默认 false）"},
                     },
                     "required": ["name"],
@@ -393,14 +394,26 @@ def cancel_schedule(target=""):
     phrases='保存任务断点',
     preactivate=(('断点', '检查点', '保存进度', '恢复进度', '继续上次'),),
 )
-def task_checkpoint_save(name="", status="进行中", pending=None, notes="", auto=False):
-    """保存任务进度检查点（崩溃/重启后可从此继续）。
+def task_checkpoint_save(name="", status="进行中", pending=None, notes="", state=None, auto=False):
+    """保存任务进度检查点（崩溃/重启后可从此继续；state 可存小型 key-value 状态）。
 
     auto=True：鲸语工具链执行中的自动断点（main 每步工具后写入），
     任务正常完成时由 task_checkpoint_clear 自动清除；手动断点不受影响。
     """
-    if not str(name or "").strip() and not str(notes or "").strip():
+    if not str(name or "").strip() and not str(notes or "").strip() and not state:
         return "错误：name 或 notes 必填"
+    kv = None
+    if isinstance(state, dict) and state:
+        try:
+            _raw = json.dumps(state, ensure_ascii=False)
+        except Exception:
+            _raw = ""
+        if _raw:
+            if len(_raw) > 4000:
+                return "错误：state 过大（上限 4000 字符），请只存关键状态键值"
+            kv = state
+    elif state not in (None, "", {}):
+        return "错误：state 必须是 JSON 对象（key-value）"
     data = {
         "name": str(name or "未命名任务")[:60],
         "status": str(status or "进行中")[:20],
@@ -408,6 +421,8 @@ def task_checkpoint_save(name="", status="进行中", pending=None, notes="", au
         "notes": str(notes or "")[:2000],
         "saved_at": datetime.now().isoformat(timespec="seconds"),
     }
+    if kv:
+        data["state"] = kv
     if auto:
         data["auto"] = True
     if not _dc.CHECKPOINT_FILE:
@@ -455,6 +470,11 @@ def task_checkpoint_load():
             lines.append("待办步骤：\n" + "\n".join(f"- {p}" for p in data["pending"]))
         if data.get("notes"):
             lines.append(f"备注：{data['notes']}")
+        if data.get("state"):
+            try:
+                lines.append("状态数据：" + json.dumps(data["state"], ensure_ascii=False))
+            except Exception:
+                lines.append(f"状态数据：{data['state']}")
         return "\n".join(lines)
     except Exception:
         logging.exception("读取检查点失败")

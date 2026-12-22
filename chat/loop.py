@@ -257,13 +257,36 @@ def _message_chars(messages):
     return total
 
 
+def _persist_compacted_tool_result(content, index=0):
+    """旧工具结果被压缩前把全文落盘（long_results），返回路径；失败返回空串。"""
+    try:
+        import hashlib
+        import os
+        import time
+
+        import permissions
+        ws = str(getattr(permissions, "WORKSPACE_DIR", "") or "").strip()
+        if not ws:
+            return ""
+        d = os.path.join(ws, "long_results")
+        os.makedirs(d, exist_ok=True)
+        digest = hashlib.sha256(str(content).encode("utf-8", "replace")).hexdigest()[:12]
+        fn = f"compact_{index}_{digest}_{int(time.time() * 1000)}.txt"
+        path = os.path.join(d, fn)
+        with open(path, "w", encoding="utf-8", errors="replace") as f:
+            f.write(str(content))
+        return path
+    except Exception:
+        return ""
+
+
 def compact_tool_history(messages, *, soft_chars=120000, keep_recent_tools=8, max_old_chars=2400):
     """工具循环中的上下文滚动压缩（确定性、不调用模型、不修改原列表）。
 
     背景：一个任务可以有很多轮工具调用，旧工具结果（大段源码/命令输出）每轮都随
     请求重发，prompt 很容易从几万涨到 10 万 token，单次响应越来越慢。超过软阈值时，
     只保留**最近 keep_recent_tools 条**工具结果原文，更早且超长的结果压成「首尾摘要
-    + 压缩提示」；需要细节时模型可用 read_file 重新读取文件或重跑最小命令。
+    + 压缩提示」；压缩前全文已落盘到工作区 long_results，模型可用 read_file 按行续读。
     """
     try:
         soft = int(soft_chars or 0)
@@ -289,11 +312,16 @@ def compact_tool_history(messages, *, soft_chars=120000, keep_recent_tools=8, ma
             continue
         if out is None:
             out = list(messages)
+        saved = _persist_compacted_tool_result(c, i)
         head_len = cap // 2
         tail_len = cap - head_len
+        saved_hint = (
+            f"全文已存盘：{saved}（用 read_file 按行分段读，勿凭首尾摘要猜中间）；"
+            if saved else ""
+        )
         short = (
             c[:head_len]
-            + f"\n…[旧工具结果已压缩：原 {len(c)} 字符，仅保留首尾摘要；"
+            + f"\n…[旧工具结果已压缩：原 {len(c)} 字符，仅保留首尾摘要；{saved_hint}"
               "需要细节请用 read_file 重新读取对应文件或重跑最小命令]\n"
             + c[-tail_len:]
         )
@@ -310,7 +338,8 @@ _EXPLORATION_TOOLS = frozenset({
     "read_file", "list_dir", "search_local", "code_lookup", "project_map",
     "find_symbol", "get_status", "environment_info", "project_info",
     "read_project_file", "list_snapshots", "read_csv", "read_excel",
-    "doc_read", "pdf_extract", "pdf_visual_check", "docx_read", "pptx_read",
+    "doc_read", "doc_extract", "doc_tables", "docx_outline", "docx_check",
+    "pdf_extract", "pdf_visual_check", "docx_read", "pptx_read",
     "epub_read", "mobi_read", "msg_read", "archive_list",
     "run_python", "run_command", "run_tests", "run_lint", "verify_project",
     "verify_files", "git", "list_schedules", "get_date", "get_weather",
@@ -430,7 +459,9 @@ class LoopGuard:
             # 只提醒、不拦截：提醒文字附加到本轮各工具结果末尾，让模型自行判断是否空转
             loop_notice = (
                 f"\n（提示：这是第 {reps} 次以相同参数调用「{guard_name}」。"
-                "若你在轮询/重试/等待进展，请继续；若确无新信息，可考虑换参数或换策略。）"
+                "若前几次同样调用已报错/返回空/结果相同，请立即停止重试——"
+                "按纪律第 2 条连续失败 2 次就换路径：换工具/换参数/换编码或直接落盘验证；"
+                "若你在轮询等待进展，请继续。）"
             )
             if on_loop_guard:
                 dc._safe_cb(on_loop_guard, guard_name, reps)

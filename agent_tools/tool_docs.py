@@ -11,9 +11,11 @@ import os
 import queue
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
+import time
 
 import deepseek_client as _dc  # 可变注入配置动态访问（dc.X 注入后立即生效）
 import permissions
@@ -401,17 +403,583 @@ def mobi_read(path, max_chars=20000):
         return f"错误：读取 MOBI 失败: {e}"
 
 
+# ── S15: 文档解析增强（.doc 原生 piece table / 域代码剥离 / 结构索引 / XML 清洗）──
+_XML_ILLEGAL_RE = re.compile(
+    r"[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]"
+)
+_WORD_FIELD_NOISE_RE = re.compile(
+    r"\b(?:HYPERLINK|PAGEREF|TOC|REF|SEQ|PAGE|NUMPAGES|MERGEFIELD|FORMTEXT|EMBED)"
+    r"\s+(?:\\[a-zA-Z*]\s*)?(?:\"[^\"]*\"|_Toc[^\s\r\n\x07]*|[^\r\n\x07]{1,120}?\\[a-zA-Z*])"
+    r"[^\r\n\x07]{0,160}",
+    re.I,
+)
+_DOC_HEADING_RE = re.compile(
+    r"^(?:第[一二三四五六七八九十百千0-9]+[章节部分篇]|[一二三四五六七八九十]+[、.．]|"
+    r"[（(][一二三四五六七八九十0-9]+[）)]|[0-9]+(?:\.[0-9]+){0,3}[、.．\s])"
+)
+
+
+def _sanitize_xml_text(value):
+    """清理 XML 1.0 非法字符（python-docx/lxml 写入时遇到控制字符会抛 ValueError）。"""
+    s = "" if value is None else str(value)
+    s = s.replace("\x0b", "\n").replace("\x0c", "\n")
+    return _XML_ILLEGAL_RE.sub("", s)
+
+
+def _store_long_text(name, text):
+    """把长文本落盘到工作区 long_results，返回路径（失败返回空串，不影响主结果）。"""
+    try:
+        ws = str((getattr(permissions, "WORKSPACE_DIR", "") or _dc.WORKING_DIR or "")).strip()
+        if not ws:
+            return ""
+        os.makedirs(os.path.join(ws, "long_results"), exist_ok=True)
+        safe = re.sub(r"[^\w.\-]+", "_", str(name or "result"))[:40] or "result"
+        fn = f"{safe}_{int(time.time() * 1000)}_{os.getpid()}.txt"
+        path = os.path.join(ws, "long_results", fn)
+        with open(path, "w", encoding="utf-8", errors="replace") as f:
+            f.write(str(text))
+        return path
+    except Exception:
+        return ""
+
+
+def _slice_long_text(text, offset=0, limit=0, name="text"):
+    """返回 [offset, offset+limit) 切片；截断时附 next_offset + 全文存盘路径。"""
+    body = str(text or "")
+    try:
+        start = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        start = 0
+    try:
+        lim = int(limit or 0)
+    except (TypeError, ValueError):
+        lim = 0
+    if start > len(body):
+        start = len(body)
+    chunk = body[start:start + lim] if lim > 0 else body[start:]
+    end = start + len(chunk)
+    if start > 0:
+        chunk = f"[续读：第 {start}-{end} 字符 / 共 {len(body)} 字符]\n" + chunk
+    if end < len(body):
+        saved = _store_long_text(name, body)
+        hint = (
+            f"\n[内容较长已截断：共 {len(body)} 字符，已返回 {start}-{end}；"
+            f"next_offset={end}"
+        )
+        if saved:
+            hint += f"；全文已存盘：{saved}（可用 read_file 按行分段读取）"
+        hint += "]"
+        chunk += hint
+    return chunk
+
+
+def _decode_doc_piece(raw, unicode_piece=False):
+    """piece 字节解码：Unicode 片段 UTF-16LE；压缩片段嗅探 UTF-8 → GB18030 → CP1252。"""
+    if unicode_piece:
+        return raw.decode("utf-16-le", errors="replace"), "utf-16-le"
+    for enc in ("utf-8", "gb18030", "cp1252", "latin-1"):
+        try:
+            return raw.decode(enc), enc
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1", errors="replace"), "latin-1"
+
+
+def _fib_fc_lcb(word, index=33):
+    """从 Word 97-2003 FIB 的 FibRgFcLcb 取出第 index 对 (fc,lcb)。"""
+    pos = 0x20
+    if len(word) < pos + 4:
+        raise ValueError("WordDocument 流过短")
+    csw = struct.unpack_from("<H", word, pos)[0]
+    pos += 2 + csw * 2
+    cslw = struct.unpack_from("<H", word, pos)[0]
+    pos += 2 + cslw * 4
+    cb = struct.unpack_from("<H", word, pos)[0]
+    pos += 2
+    if not cb or index >= cb:
+        raise ValueError("FIB 缺少 piece table 索引")
+    fc, lcb = struct.unpack_from("<II", word, pos + index * 8)
+    return int(fc), int(lcb)
+
+
+def _parse_doc_clx(word, table, fc_clx, lcb_clx):
+    """解析 CLX 的 Pcdt → [(cp_start, cp_end, fc_raw)] 与 piece 原始流。"""
+    if lcb_clx <= 0 or fc_clx < 0 or fc_clx + lcb_clx > len(table):
+        raise ValueError("CLX 偏移越界")
+    clx = table[fc_clx:fc_clx + lcb_clx]
+    pos = 0
+    plc = b""
+    while pos < len(clx):
+        kind = clx[pos]
+        if kind == 1:
+            if pos + 3 > len(clx):
+                break
+            cb = struct.unpack_from("<H", clx, pos + 1)[0]
+            pos += 3 + cb
+        elif kind == 2:
+            if pos + 5 > len(clx):
+                break
+            lcb = struct.unpack_from("<I", clx, pos + 1)[0]
+            plc = clx[pos + 5:pos + 5 + lcb]
+            break
+        else:
+            break
+    if len(plc) < 16:
+        raise ValueError("PLCPCD 为空或损坏")
+    n = (len(plc) - 4) // 12
+    if n <= 0 or len(plc) < 12 * n + 4:
+        raise ValueError("PLCPCD 片段数非法")
+    cps = struct.unpack_from(f"<{n + 1}I", plc, 0)
+    out = []
+    pcd_base = 4 * (n + 1)
+    for i in range(n):
+        cells = int(cps[i + 1]) - int(cps[i])
+        if cells <= 0:
+            continue
+        fc_raw = struct.unpack_from("<I", plc, pcd_base + i * 8 + 2)[0]
+        out.append((int(cps[i]), int(cps[i + 1]), fc_raw))
+    if not out:
+        raise ValueError("PLCPCD 无可读片段")
+    return out
+
+
+def _read_doc_piece_text(path):
+    """用 olefile 读取 Word 97-2003 .doc 的 piece table，返回 (原文, 编码列表)。"""
+    import olefile
+    with olefile.OleFileIO(path) as ole:
+        if not ole.exists("WordDocument"):
+            raise ValueError("不是有效的 .doc（缺少 WordDocument 流）")
+        word = ole.openstream("WordDocument").read()
+        flags = struct.unpack_from("<H", word, 0x0A)[0] if len(word) > 0x0C else 0
+        tbl = "1Table" if (flags & 0x0200) else "0Table"
+        if not ole.exists(tbl):
+            tbl = "1Table" if ole.exists("1Table") else ("0Table" if ole.exists("0Table") else "")
+        if not tbl:
+            raise ValueError("缺少 0Table/1Table 流")
+        table = ole.openstream(tbl).read()
+    fc_clx, lcb_clx = _fib_fc_lcb(word, 33)
+    pieces = _parse_doc_clx(word, table, fc_clx, lcb_clx)
+    chunks = []
+    encs = []
+    for _cp0, _cp1, fc_raw in pieces:
+        cp_len = _cp1 - _cp0
+        if fc_raw & 0x40000000:
+            fc = (fc_raw & 0x3FFFFFFF) // 2
+            raw = word[fc:fc + cp_len]
+            txt, enc = _decode_doc_piece(raw, False)
+        else:
+            fc = fc_raw & 0x3FFFFFFF
+            raw = word[fc:fc + cp_len * 2]
+            txt, enc = _decode_doc_piece(raw, True)
+        if enc not in encs:
+            encs.append(enc)
+        chunks.append(txt)
+    return "".join(chunks), encs
+
+
+def _strip_word_fields(text):
+    """剥离 Word 域代码（\\x13 指令 \\x14 结果 \\x15）：保留结果文本，丢弃指令与残留噪音。"""
+    s = str(text or "")
+    out = []
+    stack = []
+    for ch in s:
+        if ch == "\x13":
+            stack.append("code")
+        elif ch == "\x14":
+            if stack:
+                stack[-1] = "result"
+        elif ch == "\x15":
+            if stack:
+                stack.pop()
+        else:
+            if not any(st == "code" for st in stack):
+                out.append(ch)
+    cleaned = "".join(out)
+    cleaned = _WORD_FIELD_NOISE_RE.sub("", cleaned)
+    return cleaned
+
+
+def _doc_clean_para(s):
+    """清理段落/单元格文本中的控制符；\\r 保留为段内换行。"""
+    s = str(s or "")
+    s = s.replace("\x0b", "\n").replace("\x1e", "-").replace("\x1f", "")
+    s = "".join(ch for ch in s if ch in ("\n", "\t") or ord(ch) >= 32)
+    lines = []
+    for ln in re.split(r"\r\n?|\n", s):
+        t = ln.replace("\xa0", " ").strip()
+        if t:
+            lines.append(t)
+    return "\n".join(lines).strip()
+
+
+def _parse_doc_table(text, mark_pos, first_cell):
+    """从首个 \x07 起解析一张 Word 表格；按首行列数对齐后续行（空单元格不误判行结束）。
+
+    Word 二进制：单元格结束 \x07，行结束再多一个 \x07（末尾连续三个 \x07 表示最后
+    一格为空）。首行推断列数 N，后续每行固定取 N 格再吃一个行结束标记。
+    返回 (rows, next_pos)；不像合法表格返回 (None, mark_pos + 1)。
+    """
+    n = len(text)
+    cells = [_doc_clean_para(first_cell)]
+    j = mark_pos + 1  # 跳过首格结束标记
+    # 扫描首行：直到遇到连续两个 \x07（当前格 + 行结束）或发现分页符
+    while j < n:
+        if text[j] == "\x07":
+            j += 1
+            break
+        k = text.find("\x07", j)
+        if k == -1:
+            return None, mark_pos + 1
+        seg = text[j:k]
+        if "\x0c" in seg:
+            return None, mark_pos + 1
+        cells.append(_doc_clean_para(seg))
+        j = k + 1
+    else:
+        return None, mark_pos + 1
+    # 首行若只有一个空单元格/无内容，不视为表格
+    if not cells or not any(c.strip() for c in cells):
+        return None, mark_pos + 1
+    if len(cells) == 1 and not cells[0].strip():
+        return None, mark_pos + 1
+    ncols = len(cells)
+    rows = [cells]
+    # 后续行：固定列数 + 一个行结束 \x07
+    while j < n:
+        save = j
+        pos = j
+        row = []
+        ok = True
+        for c in range(ncols):
+            k = text.find("\x07", pos)
+            if k == -1:
+                ok = False
+                break
+            seg = text[pos:k]
+            if "\x0c" in seg:
+                ok = False
+                break
+            # 表后正文误当首格：首格通常是短字段名（允许少量单元格内换行）
+            if c == 0 and (len(seg) > 1000 or seg.count("\r") > 8):
+                ok = False
+                break
+            row.append(_doc_clean_para(seg))
+            pos = k + 1
+        if not ok or pos >= n or text[pos] != "\x07":
+            j = save
+            break
+        j = pos + 1  # 跳过行结束标记
+        rows.append(row)
+    return rows, j
+
+
+def _doc_text_to_blocks(text):
+    """把 .doc piece 文本解析为有序段落/表格块：\\x07=单元格，\\x07\\x07=行结束，\\r=换行。"""
+    text = str(text or "")
+    # Word 常见变体：行结束标记被段落符隔开（\x07\r\x07 / \x07\n\x07）→ 去掉中间换行
+    text = re.sub(r"\x07[ \t]*\r?\n?[ \t]*\x07", "\x07\x07", text)
+    text = text.replace("\x0b", "\n")
+    blocks = []
+    buf = []
+
+    def flush_para():
+        nonlocal buf
+        content = "".join(buf)
+        buf = []
+        for part in re.split(r"\r+", content):
+            t = _doc_clean_para(part)
+            if t:
+                blocks.append(("p", t))
+
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\x07":
+            first = "".join(buf)
+            buf = []
+            rows, nxt = _parse_doc_table(text, i, first)
+            if rows:
+                blocks.append(("table", rows))
+                i = nxt
+                continue
+            # 非表格的孤立 \x07：保留其前文本，标记本身忽略
+            i = max(nxt, i + 1)
+            continue
+        if ch in ("\r", "\x0c"):
+            flush_para()
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    flush_para()
+    return blocks
+
+
+def _doc_blocks_to_text(blocks):
+    parts = []
+    for kind, val in blocks:
+        if kind == "p":
+            parts.append(val)
+        elif kind == "table":
+            parts.append(_table_to_md(val))
+    return "\n\n".join(p for p in parts if p)
+
+
+def _parse_doc_blocks(path):
+    """读取 .doc：优先 olefile 原生解析；失败/缺库时尝试 antiword/catdoc。"""
+    errors = []
+    try:
+        raw, encs = _read_doc_piece_text(path)
+        cleaned = _strip_word_fields(raw)
+        blocks = _doc_text_to_blocks(cleaned)
+        if blocks:
+            return blocks, encs
+        errors.append("原生解析无正文")
+    except ImportError:
+        errors.append("未安装 olefile")
+    except Exception as e:
+        errors.append(f"原生解析失败: {e}")
+    for exe in ("antiword", "catdoc"):
+        if shutil.which(exe):
+            try:
+                proc = subprocess.run(
+                    [exe, path], capture_output=True, text=True, timeout=30,
+                    errors="replace",
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                )
+                text = _strip_word_fields((proc.stdout or "").strip())
+                if text:
+                    return _doc_text_to_blocks(text), [exe]
+                errors.append(f"{exe} 无输出")
+            except Exception as e:
+                errors.append(f"{exe} 失败: {e}")
+    raise RuntimeError("；".join(errors) or "无法读取 .doc")
+
+
+def _doc_heading_level(text):
+    t = str(text or "").strip()
+    if re.match(r"^第[一二三四五六七八九十百千0-9]+[章篇部分]", t):
+        return 1
+    if re.match(r"^第[一二三四五六七八九十百千0-9]+节", t):
+        return 2
+    m = re.match(r"^([0-9]+(?:\.[0-9]+){0,3})[、.．\s]", t)
+    if m:
+        return min(6, m.group(1).count(".") + 1)
+    if re.match(r"^[一二三四五六七八九十]+[、.．]", t):
+        return 1
+    if re.match(r"^[（(][一二三四五六七八九十0-9]+[）)]", t):
+        return 2
+    return 0
+
+
+def _looks_doc_heading(text):
+    t = str(text or "").strip()
+    if not t or "\n" in t or len(t) > 60:
+        return False
+    if t.endswith(("。", "；", ";", "，", ",")):
+        return False
+    if _DOC_HEADING_RE.match(t):
+        return True
+    return bool(re.match(r"^[A-Z][A-Z0-9 _\-/&]{3,40}$", t))
+
+
+def _outline_from_sections(sections):
+    out = []
+    for s in sections:
+        if s.get("level") == 0 and not (s.get("chars") or s.get("tables") or s.get("paragraphs")):
+            continue
+        out.append({
+            "level": int(s.get("level") or 0),
+            "title": str(s.get("title") or ""),
+            "chars": int(s.get("chars") or 0),
+            "tables": int(s.get("tables") or 0),
+            "table_headers": list(s.get("table_headers") or []),
+            "paragraphs": int(s.get("paragraphs") or 0),
+            "images": int(s.get("images") or 0),
+        })
+    return out
+
+
+def _nest_outline(items):
+    roots = []
+    stack = []
+    for it in items:
+        node = dict(it)
+        node["children"] = []
+        while stack and int(stack[-1].get("level") or 0) >= int(node.get("level") or 0):
+            stack.pop()
+        if stack:
+            stack[-1]["children"].append(node)
+        else:
+            roots.append(node)
+        stack.append(node)
+    return roots
+
+
+def _new_section(level, title):
+    return {
+        "level": int(level), "title": str(title or ""), "chars": 0,
+        "tables": 0, "table_headers": [], "paragraphs": 0, "images": 0,
+    }
+
+
+def _extract_docx_data(path):
+    """解析 .docx 为结构数据：正文 Markdown / 分节统计 / 表格 / 图片数。"""
+    from docx import Document
+    from docx.oxml.ns import qn
+    from docx.table import Table as _Table
+    from docx.text.paragraph import Paragraph as _Para
+
+    doc = Document(path)
+    sections = [_new_section(0, "(正文开头)")]
+    cur = sections[0]
+    parts = []
+    tables = []
+    img_total = 0
+    para_total = 0
+    for child in doc.element.body.iterchildren():
+        tag = child.tag.split("}")[-1]
+        if tag == "p":
+            para = _Para(child, doc)
+            text = (para.text or "").strip()
+            drawings = child.findall(".//" + qn("w:drawing"))
+            if drawings:
+                n = len(drawings)
+                img_total += n
+                cur["images"] += n
+            if not text:
+                continue
+            para_total += 1
+            style = str(para.style.name or "")
+            sl = style.lower()
+            level = 0
+            md_text = text
+            if sl.startswith("title"):
+                level = 1
+                md_text = "# " + text
+            elif sl.startswith("heading"):
+                m = re.search(r"(\d+)\s*$", style)
+                level = int(m.group(1)) if m else 1
+                level = max(1, min(level, 6))
+                md_text = "#" * level + " " + text
+            elif "list bullet" in sl:
+                md_text = "- " + text
+            elif "list number" in sl:
+                md_text = "1. " + text
+            if level:
+                cur = _new_section(level, text)
+                sections.append(cur)
+            else:
+                cur["paragraphs"] += 1
+            cur["chars"] += len(text)
+            parts.append(md_text)
+        elif tag == "tbl":
+            table = _Table(child, doc)
+            rows = [[_sanitize_xml_text(c.text).strip() for c in r.cells] for r in table.rows]
+            rows = [r for r in rows if any(c for c in r)]
+            if not rows:
+                continue
+            cur["tables"] += 1
+            cur["chars"] += sum(len(c) for r in rows for c in r)
+            header = rows[0]
+            cur["table_headers"].append(header)
+            tables.append({"section": cur["title"], "header": header, "rows": rows})
+            parts.append(_table_to_md(rows))
+    text = "\n\n".join(parts)
+    if img_total:
+        text += f"\n\n[图片: 共 {img_total} 张（占位标注，未提取图片本身）]"
+    return {
+        "text": text, "sections": sections, "tables": tables,
+        "images": img_total, "paragraphs": para_total,
+        "tables_count": len(tables),
+    }
+
+
+def _extract_doc_blocks_data(blocks, encs):
+    sections = [_new_section(0, "(正文开头)")]
+    cur = sections[0]
+    parts = []
+    tables = []
+    for kind, val in blocks:
+        if kind == "p":
+            if _looks_doc_heading(val):
+                level = _doc_heading_level(val) or 1
+                cur = _new_section(level, val)
+                sections.append(cur)
+                parts.append("#" * min(level, 6) + " " + val)
+            else:
+                cur["paragraphs"] += 1
+                cur["chars"] += len(val)
+                parts.append(val)
+        elif kind == "table":
+            rows = val
+            cur["tables"] += 1
+            cur["chars"] += sum(len(c) for r in rows for c in r)
+            header = rows[0] if rows else []
+            cur["table_headers"].append(header)
+            tables.append({"section": cur["title"], "header": header, "rows": rows})
+            parts.append(_table_to_md(rows))
+    return {
+        "text": "\n\n".join(p for p in parts if p),
+        "sections": sections, "tables": tables,
+        "images": 0, "paragraphs": sum(1 for b in blocks if b[0] == "p"),
+        "tables_count": len(tables), "encodings": encs,
+    }
+
+
+def _docx_check_data(path):
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    doc = Document(path)
+    paras = list(doc.paragraphs)
+    tables = list(doc.tables)
+    headings = sum(
+        1 for p in paras
+        if str(p.style.name or "").lower().startswith(("heading", "title"))
+    )
+    chars = sum(len(p.text or "") for p in paras)
+    for t in tables:
+        for row in t.rows:
+            for cell in row.cells:
+                chars += len(cell.text or "")
+    images = len(doc.element.body.findall(".//" + qn("w:drawing")))
+    return {
+        "ok": True,
+        "paragraphs": len(paras),
+        "tables": len(tables),
+        "headings": headings,
+        "chars": chars,
+        "images": images,
+        "sections": len(doc.sections),
+        "readable": True,
+    }
+
+
+def _docx_check_summary(path):
+    try:
+        d = _docx_check_data(path)
+        return (
+            f"段落 {d['paragraphs']} · 表格 {d['tables']} · 标题 {d['headings']} · "
+            f"字数 {d['chars']} · 图片 {d['images']} · 可读回 是"
+        )
+    except Exception:
+        return "验收失败（文件可能无法打开）"
+
+
 @tool(
         {
             "type": "function",
             "function": {
                 "name": "doc_read",
-                "description": "读取旧版 .doc 二进制文档正文（依赖本机 antiword/catdoc 命令行工具）",
+                "description": "读取旧版 .doc 二进制文档正文：内建 olefile piece table 原生解析（剥离 HYPERLINK/PAGEREF 域代码、编码嗅探、表格转 Markdown）；缺 olefile 或非标准文档才回退 antiword/catdoc。勿用 aspose（评估版截断）",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": ".doc 文件绝对路径"},
                         "max_chars": {"type": "integer", "description": "可选：最多返回字符数（默认 20000）"},
+                        "offset": {"type": "integer", "description": "可选：起始字符偏移（默认 0；截断后按 next_offset 续读）"},
                     },
                     "required": ["path"],
                 },
@@ -421,28 +989,319 @@ def mobi_read(path, max_chars=20000):
     phrases='读取 doc/rtf 等旧格式',
     preactivate=(('outlook', 'msg邮件', 'msg文件', '旧版doc', 'rtf'),),
 )
-def doc_read(path, max_chars=20000):
-    """读取旧版 .doc 二进制文档（优先 antiword，其次 catdoc）。"""
+def doc_read(path, max_chars=20000, offset=0):
+    """读取旧版 .doc 二进制文档（olefile 原生 piece table，回退 antiword/catdoc）。"""
     p_or_err = _read_optional_text(path, max_chars)
     if p_or_err[0] is None:
         return p_or_err[1]
     p, limit = p_or_err
-    import shutil as _shutil
-    for exe in ("antiword", "catdoc"):
-        if _shutil.which(exe):
+    try:
+        blocks, _encs = _parse_doc_blocks(p)
+        text = _doc_blocks_to_text(blocks)
+    except Exception as e:
+        return (
+            f"错误：读取 .doc 失败：{e}。"
+            "建议 pip_install olefile（原生解析）；Windows 也可安装 antiword/catdoc 或先用 Word 另存为 .docx。"
+            "注意不要安装 aspose-words（评估版会截断正文）。"
+        )
+    if not text.strip():
+        return "（文档无可见文本）"
+    return _slice_long_text(text, offset=offset, limit=limit, name=os.path.basename(p))
+
+
+@tool(
+        {
+            "type": "function",
+            "function": {
+                "name": "doc_extract",
+                "description": "统一提取 .doc/.docx 结构为 JSON：outline 标题/每节字数表格数表头、tables 表格（表头+行数组）、text 正文；自动域代码剥离/编码嗅探/XML 非法字符清洗，超长带 next_offset 与全文存盘路径；不依赖 antiword/aspose",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": ".doc 或 .docx 文件绝对路径"},
+                        "tables": {"type": "boolean", "description": "可选：是否返回 tables（默认 true）"},
+                        "include_text": {"type": "boolean", "description": "可选：是否返回正文 text（默认 true）"},
+                        "offset": {"type": "integer", "description": "可选：正文起始字符偏移（默认 0）"},
+                        "max_chars": {"type": "integer", "description": "可选：正文最多返回字符数（默认 20000）"},
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+    groups=['📊 数据与文档'],
+    phrases='提取文档结构与表格（doc/docx）',
+    preactivate=(('word', 'docx', '旧版doc', '读取文档', '提取表格', '字段表'),),
+)
+def doc_extract(path, tables=True, include_text=True, offset=0, max_chars=20000):
+    """统一提取 .doc/.docx：标题结构 + 表格 + 正文 JSON（带游标续读与全文落盘）。"""
+    if not str(path or "").strip():
+        return "错误：path 必填"
+    ok, reason = permissions.check_filesystem(path, write=False)
+    if not ok:
+        return reason
+    p = permissions.resolve(path)
+    if not p or not os.path.isfile(p):
+        return f"错误：文件不存在：{path}"
+    ext = os.path.splitext(p)[1].lower()
+    try:
+        if ext == ".docx":
+            data = _extract_docx_data(p)
+            fmt, encs = "docx", ["zip/xml"]
+        elif ext == ".doc":
+            blocks, encs = _parse_doc_blocks(p)
+            data = _extract_doc_blocks_data(blocks, encs)
+            fmt = "doc"
+        else:
+            return "错误：doc_extract 仅支持 .doc / .docx（其他格式用 read_file / pdf_extract / read_excel）"
+    except ImportError as e:
+        pkg = "olefile" if ext == ".doc" else "python-docx"
+        return f"错误：缺少 {pkg}（请 pip_install {pkg}；勿装 aspose-words 评估版会截断）：{e}"
+    except Exception as e:
+        return f"错误：文档提取失败：{e}"
+    outline = _outline_from_sections(data.get("sections") or [])
+    body = data.get("text") or ""
+    try:
+        start = max(0, min(int(offset or 0), len(body)))
+    except (TypeError, ValueError):
+        start = 0
+    try:
+        limit = int(max_chars or 20000)
+    except (TypeError, ValueError):
+        limit = 20000
+    if limit <= 0:
+        limit = 20000
+    if include_text:
+        chunk = body[start:start + limit]
+        end = start + len(chunk)
+    else:
+        chunk, end = "", 0
+    truncated = bool(include_text and end < len(body))
+    result = {
+        "path": p,
+        "format": fmt,
+        "encoding": ",".join(encs),
+        "outline": outline,
+        "tables": data.get("tables") if tables else [],
+        "text": chunk if include_text else "",
+        "total_chars": len(body),
+        "offset": start if include_text else 0,
+        "next_offset": end if truncated else None,
+        "truncated": truncated,
+        "paragraphs": data.get("paragraphs", 0),
+        "images": data.get("images", 0),
+    }
+    if truncated:
+        full_payload = dict(result)
+        full_payload["text"] = body
+        full_payload["truncated"] = False
+        full_payload["next_offset"] = None
+        saved = _store_long_text(
+            os.path.basename(p) + ".extract.json",
+            json.dumps(full_payload, ensure_ascii=False),
+        )
+        if saved:
+            result["saved_to"] = saved
+    return json.dumps(result, ensure_ascii=False)
+
+
+@tool(
+        {
+            "type": "function",
+            "function": {
+                "name": "doc_tables",
+                "description": "提取 .doc/.docx 全部表格为 JSON 二维数组（tables: [ [ [单元格...], ... ], ... ]），字段/类型/长度/空值/备注类表格直接读取，不用正则猜",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": ".doc 或 .docx 文件绝对路径"},
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+    groups=['📊 数据与文档'],
+    phrases='提取 doc/docx 表格为数组',
+    preactivate=(('word', 'docx', '旧版doc', '读取文档', '提取表格', '字段表'),),
+)
+def doc_tables(path):
+    """提取 .doc/.docx 全部表格为 JSON 二维数组（按文档顺序）。"""
+    if not str(path or "").strip():
+        return "错误：path 必填"
+    ok, reason = permissions.check_filesystem(path, write=False)
+    if not ok:
+        return reason
+    p = permissions.resolve(path)
+    if not p or not os.path.isfile(p):
+        return f"错误：文件不存在：{path}"
+    ext = os.path.splitext(p)[1].lower()
+    try:
+        if ext == ".docx":
+            data = _extract_docx_data(p)
+            fmt = "docx"
+        elif ext == ".doc":
+            blocks, encs = _parse_doc_blocks(p)
+            data = _extract_doc_blocks_data(blocks, encs)
+            fmt = "doc"
+        else:
+            return "错误：doc_tables 仅支持 .doc / .docx"
+    except ImportError as e:
+        pkg = "olefile" if ext == ".doc" else "python-docx"
+        return f"错误：缺少 {pkg}（请 pip_install {pkg}）：{e}"
+    except Exception as e:
+        return f"错误：表格提取失败：{e}"
+    arrays = [t.get("rows") or [] for t in data.get("tables") or []]
+    return json.dumps(
+        {"path": p, "format": fmt, "count": len(arrays), "tables": arrays},
+        ensure_ascii=False,
+    )
+
+
+@tool(
+        {
+            "type": "function",
+            "function": {
+                "name": "docx_outline",
+                "description": "读取 .docx 标题结构索引 JSON：每节标题层级、字符数、段落数、表格数、表头列（含嵌套标题树）；先看结构再按节精读，长文档不必全文盲读",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": ".docx 文件绝对路径"},
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+    groups=['📊 数据与文档'],
+    phrases='读取 Word 标题结构索引',
+    preactivate=(('word', 'docx', '读取文档', '目录', '大纲', '结构'),),
+)
+def docx_outline(path):
+    """读取 .docx 标题结构索引（标题树 + 每节字符/表格/表头统计）。"""
+    if not str(path or "").strip():
+        return "错误：path 必填"
+    ok, reason = permissions.check_filesystem(path, write=False)
+    if not ok:
+        return reason
+    p = permissions.resolve(path)
+    if not p or not os.path.isfile(p):
+        return f"错误：文件不存在：{path}"
+    if not p.lower().endswith(".docx"):
+        return "错误：docx_outline 仅支持 .docx（旧版 .doc 请用 doc_extract）"
+    try:
+        data = _extract_docx_data(p)
+    except ImportError:
+        return "错误：缺少 python-docx（请 pip_install python-docx）"
+    except Exception as e:
+        return f"错误：docx_outline 失败：{e}"
+    items = _outline_from_sections(data.get("sections") or [])
+    return json.dumps(
+        {
+            "path": p, "format": "docx",
+            "total_chars": len(data.get("text") or ""),
+            "paragraphs": data.get("paragraphs", 0),
+            "tables": data.get("tables_count", 0),
+            "images": data.get("images", 0),
+            "outline": items,
+            "tree": _nest_outline(items),
+        },
+        ensure_ascii=False,
+    )
+
+
+@tool(
+        {
+            "type": "function",
+            "function": {
+                "name": "docx_build",
+                "description": "把 Markdown/数据文本生成为带样式 .docx（标题层级、加粗/斜体/代码、列表、表格 Table Grid、中文字体 EastAsia）；自动清洗 XML 非法字符，生成后自动 docx_check 验收；已有文件先备份 .bak",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": ".docx 输出绝对路径"},
+                        "content": {"type": "string", "description": "Markdown 内容（或整理好的数据文本/表格）"},
+                        "style": {"type": "string", "description": "可选：样式预设 default/formal/blueprint（默认 default）"},
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+        },
+    groups=['📊 数据与文档'],
+    phrases='生成带样式 Word 文档并验收',
+    preactivate=(('word', 'docx', '生成文档', '导出word', '创建文档'),),
+)
+def docx_build(path, content, style="default"):
+    """Markdown → 带样式 .docx：自动清洗 XML 非法字符 + 生成后 docx_check 验收。"""
+    if not str(path or "").strip():
+        return "错误：path 必填"
+    if not str(path).lower().endswith(".docx"):
+        return "错误：docx_build 仅支持 .docx 输出路径（其他格式用 create_doc）"
+    ok, reason = permissions.check_filesystem(path, write=True)
+    if not ok:
+        return reason
+    p = permissions.resolve(path)
+    if not p:
+        return "错误：path 非法"
+    try:
+        from docx import Document  # noqa: F401
+    except ImportError:
+        return "未安装 python-docx，请先执行 pip_install python-docx 后重试"
+    try:
+        created = not os.path.exists(p)
+        if not created:
             try:
-                proc = subprocess.run(
-                    [exe, p], capture_output=True, text=True, timeout=30,
-                    errors="replace", creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-                )
-                text = (proc.stdout or "").strip() or (proc.stderr or "").strip()
-                if text:
-                    if len(text) > limit:
-                        text = text[:limit] + f"\n[正文已截断前 {limit} 字符]"
-                    return text
-            except Exception as e:
-                return f"错误：读取 .doc 失败（{exe}）: {e}"
-    return "错误：读取 .doc 需要 antiword 或 catdoc（Windows 可安装 antiword 或改用 .docx）"
+                shutil.copy2(p, p + ".bak")
+            # silent-except: 已有文件备份失败不阻断生成（覆盖前尽力备份）
+            except Exception:
+                pass
+        _build_docx_markdown(p, _sanitize_xml_text(content or ""), style_name=str(style or "default"))
+        permissions.audit("docx_build", p, f"docx {style}")
+        return (
+            f"已生成 Word 文档 {p}（{'新建' if created else '覆盖并备份 .bak'}，样式 {style}）"
+            f"\n[docx_check] {_docx_check_summary(p)}"
+        )
+    except Exception as e:
+        return f"错误：docx_build 失败：{e}"
+
+
+@tool(
+        {
+            "type": "function",
+            "function": {
+                "name": "docx_check",
+                "description": "验收 .docx 交付物：重新打开并返回段落数/表格数/标题数/字数/图片数/节数 JSON，确认文件能打开、结构没丢",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": ".docx 文件绝对路径"},
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+    groups=['📊 数据与文档'],
+    phrases='验收 Word 交付物结构',
+    preactivate=(('word', 'docx', '文档', '验收', '检查'),),
+)
+def docx_check(path):
+    """验收 .docx：可重新打开 + 段落/表格/标题/字数/图片统计。"""
+    if not str(path or "").strip():
+        return "错误：path 必填"
+    ok, reason = permissions.check_filesystem(path, write=False)
+    if not ok:
+        return reason
+    p = permissions.resolve(path)
+    if not p or not os.path.isfile(p):
+        return f"错误：文件不存在：{path}"
+    if not p.lower().endswith(".docx"):
+        return "错误：docx_check 仅支持 .docx"
+    try:
+        data = _docx_check_data(p)
+    except ImportError:
+        return "错误：缺少 python-docx（请 pip_install python-docx）"
+    except Exception as e:
+        return f"错误：docx_check 失败（文件可能损坏/无法打开）：{e}"
+    data["path"] = p
+    return json.dumps(data, ensure_ascii=False)
 
 
 @tool(
@@ -1842,12 +2701,13 @@ def pdf_visual_check(path, out_dir="", max_pages=20, dpi=90):
             "type": "function",
             "function": {
                 "name": "docx_read",
-                "description": "读取 Word .docx 文档为 Markdown 结构（标题层级/段落/列表/表格），旧版 .doc 会提示转换",
+                "description": "读取 Word .docx 文档为 Markdown 结构（标题层级/段落/列表/表格），支持 offset/max_chars 游标续读；截断时返回 next_offset 与全文存盘路径；旧版 .doc 请用 doc_read/doc_extract",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": ".docx 文件绝对路径"},
                         "max_chars": {"type": "integer", "description": "可选：输出字符上限（不传则用配置 WHALETALK_DOCX_MAX_DEFAULT，默认 50000；0=不限）"},
+                        "offset": {"type": "integer", "description": "可选：起始字符偏移（默认 0；按截断提示的 next_offset 续读）"},
                     },
                     "required": ["path"],
                 },
@@ -1857,7 +2717,7 @@ def pdf_visual_check(path, out_dir="", max_pages=20, dpi=90):
     phrases='读取 Word 文档',
     preactivate=(('word', 'docx', '读word', '读取文档'),),
 )
-def docx_read(path, max_chars=None):
+def docx_read(path, max_chars=None, offset=0):
     """读取 Word .docx 为 Markdown 结构（标题/段落/列表/表格，保持文档顺序）。"""
     try:
         from docx import Document
@@ -1926,11 +2786,29 @@ def docx_read(path, max_chars=None):
         if not parts:
             return "（文档无可见内容）"
         result = "\n\n".join(parts)
+        try:
+            start = max(0, int(offset or 0))
+        except (TypeError, ValueError):
+            start = 0
+        if start > len(result):
+            start = len(result)
+        chunk = result[start:start + limit] if limit and limit > 0 else result[start:]
+        end = start + len(chunk)
+        if start > 0:
+            chunk = f"[续读：第 {start}-{end} 字符 / 共 {len(result)} 字符]\n" + chunk
+        if limit and limit > 0 and end < len(result):
+            saved = _store_long_text(os.path.basename(p) + ".md", result)
+            hint = (
+                f"\n[内容较长已截断：共 {len(result)} 字符，已返回 {start}-{end}；"
+                f"next_offset={end}"
+            )
+            if saved:
+                hint += f"；全文已存盘：{saved}（可用 read_file 按行分段读取）"
+            hint += "]"
+            chunk += hint
         if img_count:
-            result += f"\n\n[图片: 共 {img_count} 张（占位标注，未提取图片本身）]"
-        if limit and limit > 0 and len(result) > limit:
-            result = result[:limit] + f"\n[内容较长已截断前 {limit} 字符]"
-        return result
+            chunk += f"\n\n[图片: 共 {img_count} 张（占位标注，未提取图片本身）]"
+        return chunk
     except Exception as e:
         return f"错误：Word 读取失败: {e}"
 
@@ -1997,7 +2875,7 @@ def docx_edit(path, action="", find="", replace="", anchor="", text=""):
             for para in all_paras:
                 full = "".join(run.text for run in para.runs)
                 if str(find) in full:
-                    new_text = full.replace(str(find), str(replace))
+                    new_text = _sanitize_xml_text(full.replace(str(find), str(replace)))
                     # 清除原有 runs，重建（保留段落样式）
                     for run in list(para.runs):
                         run._r.getparent().remove(run._r)
@@ -2007,7 +2885,10 @@ def docx_edit(path, action="", find="", replace="", anchor="", text=""):
                 return f"未找到包含「{find}」的段落"
             doc.save(p)
             permissions.audit("docx_edit", p, f"replace {hits} 处")
-            return f"已替换 {hits} 处「{find}」→「{replace}」（原文件已备份 .bak）"
+            return (
+                f"已替换 {hits} 处「{find}」→「{replace}」（原文件已备份 .bak）"
+                f"\n[docx_check] {_docx_check_summary(p)}"
+            )
         elif action == "insert":
             if not str(anchor or "").strip() or not str(text or "").strip():
                 return "错误：insert 需要 anchor 与 text"
@@ -2028,18 +2909,24 @@ def docx_edit(path, action="", find="", replace="", anchor="", text=""):
                 new_el.append(_copy.deepcopy(_tgt_pPr))  # 继承样式/对齐/缩进
             target._p.addnext(new_el)
             new_para = _Para2(new_el, doc)
-            _md_inline_to_runs(new_para, str(text))
+            _md_inline_to_runs(new_para, _sanitize_xml_text(str(text)))
             doc.save(p)
             permissions.audit("docx_edit", p, "insert after anchor")
-            return f"已在「{anchor}」段后插入段落（原文件已备份 .bak）"
+            return (
+                f"已在「{anchor}」段后插入段落（原文件已备份 .bak）"
+                f"\n[docx_check] {_docx_check_summary(p)}"
+            )
         else:  # append
             if not str(text or "").strip():
                 return "错误：append 需要 text"
             para = doc.add_paragraph()
-            _md_inline_to_runs(para, str(text))
+            _md_inline_to_runs(para, _sanitize_xml_text(str(text)))
             doc.save(p)
             permissions.audit("docx_edit", p, "append")
-            return "已在文档末尾追加段落（原文件已备份 .bak）"
+            return (
+                "已在文档末尾追加段落（原文件已备份 .bak）"
+                f"\n[docx_check] {_docx_check_summary(p)}"
+            )
     except Exception as e:
         return f"错误：Word 编辑失败: {e}"
 
@@ -3026,7 +3913,8 @@ def create_doc(path, content, doc_type="", style="default"):
                     shutil.copy2(p, p + ".bak")
                 except Exception:
                     pass
-            _build_docx_markdown(p, content or "", style_name=str(style or "default"))
+            _build_docx_markdown(p, _sanitize_xml_text(content or ""), style_name=str(style or "default"))
+            extra_check = f"\n[docx_check] {_docx_check_summary(p)}"
         else:
             body = content or ""
             if ext == "html" and not body.lstrip().startswith("<"):
@@ -3037,8 +3925,9 @@ def create_doc(path, content, doc_type="", style="default"):
                     + "</pre></body></html>"
                 )
             created, _ = _atomic_write(p, body)
+            extra_check = ""
         permissions.audit("create_doc", p, f"{ext} {len(content or '')} 字符")
-        return f"已创建文档 {p}（{'新建' if created else '覆盖并备份 .bak'}，{ext} 格式）"
+        return f"已创建文档 {p}（{'新建' if created else '覆盖并备份 .bak'}，{ext} 格式）" + extra_check
     except Exception as e:
         return f"错误：文档创建失败: {e}"
 
@@ -3048,7 +3937,10 @@ _INLINE_RE = re.compile(r"(\*\*[^*]+\*\*|\*[^*\s][^*]*\*|`[^`]+`|\[[^\]\n]+]\([^
 
 def _md_inline_to_runs(paragraph, text):
     """把 markdown 行内语法写到 docx paragraph 上：**bold** / *italic* / `code` / [t](url)。"""
+    text = _sanitize_xml_text(text)
+
     def emit(seg, bold=False, italic=False, code=False, url=None):
+        seg = _sanitize_xml_text(seg)
         if not seg:
             return
         if url:
@@ -3194,6 +4086,7 @@ def _build_docx_markdown(out_path, content, style_name="default"):
     """把 Markdown 渲染为富 .docx（标题/加粗/列表/表格/代码/引用/图片）。style_name 取自 docx_styles.json。"""
     from docx import Document
     from docx.shared import Pt, RGBColor
+    content = _sanitize_xml_text(content)
     try:
         import mdparse
     except Exception:
@@ -3229,7 +4122,7 @@ def _build_docx_markdown(out_path, content, style_name="default"):
                 p.paragraph_format.left_indent = Pt(18)
                 p.paragraph_format.space_after = Pt(6)
                 for line in str(body).split("\n"):
-                    r = p.add_run(line if not p.runs else "\n" + line)
+                    r = p.add_run(_sanitize_xml_text(line) if not p.runs else "\n" + _sanitize_xml_text(line))
                     r.font.name = "Consolas"
                     r.font.size = Pt(9.5)
                     _set_run_cjk(r)
@@ -3323,7 +4216,8 @@ def _build_docx_markdown(out_path, content, style_name="default"):
         except Exception:
             # 单块失败不中断整文档（降级为纯文本行）
             try:
-                doc.add_paragraph(str(body))
+                doc.add_paragraph(_sanitize_xml_text(str(body)))
+            # silent-except: 单块降级写入失败不影响其它块，最终 doc.save 会暴露硬错误
             except Exception:
                 pass
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
@@ -4788,4 +5682,4 @@ def design_kit(action, html="", path="", name="", data=None):
         return f"错误：design_kit 失败: {e}"
 
 
-__all__ = ['database_query_mysql', 'database_query_postgres', 'read_excel', 'epub_read', 'mobi_read', 'doc_read', 'msg_read', 'archive_list', 'write_excel', 'xlsx_edit', 'chart_data', 'database_query', 'database_execute', 'pdf_extract', 'pdf_create', 'pdf_visual_check', 'docx_read', 'docx_edit', 'pptx_read', 'pptx_create', 'html_render', 'html_to_ppt', 'html_to_pdf', 'ppt_layout_check', 'secret_store', 'kv_store', 'create_doc', 'chart_render', 'pdf_toolkit', 'design_kit']
+__all__ = ['database_query_mysql', 'database_query_postgres', 'read_excel', 'epub_read', 'mobi_read', 'doc_read', 'doc_extract', 'doc_tables', 'docx_outline', 'docx_build', 'docx_check', 'msg_read', 'archive_list', 'write_excel', 'xlsx_edit', 'chart_data', 'database_query', 'database_execute', 'pdf_extract', 'pdf_create', 'pdf_visual_check', 'docx_read', 'docx_edit', 'pptx_read', 'pptx_create', 'html_render', 'html_to_ppt', 'html_to_pdf', 'ppt_layout_check', 'secret_store', 'kv_store', 'create_doc', 'chart_render', 'pdf_toolkit', 'design_kit']

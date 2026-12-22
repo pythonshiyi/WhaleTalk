@@ -14,3 +14,5 @@
   added: ds_agent
 2026-12-20 20:36:15 | WhaleTalk | +2 -0 | 插件是程序第二核心：AI 需在对话内许愿式创建/管理独立应用插件（UI/后端/自动化），属于核心扩展入口而非能力包
   added: create_plugin, plugin_manage
+2026-12-22 11:42:21 | unknown | +5 -0 | 文档解析能力升级：doc_extract/doc_tables/docx_outline/docx_build/docx_check（真实任务 5 份文档→接口需求书反馈，需默认内置可发现）
+  added: doc_extract, doc_tables, docx_build, docx_check, docx_outline

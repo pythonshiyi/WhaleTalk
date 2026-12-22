@@ -150,10 +150,17 @@
           "content_sha": "e343be206986",
           "content_len": 13,
           "has_image": false
+        },
+        {
+          "role": "system",
+          "content": "[轮次上限] 本次任务共可执行 6 轮工具调用（当前第 1 轮）。请按总预算规划：独立读取/写入同轮并行发起、一次批量读取，长文档先用结构索引再按节读；接近上限会提前提醒收尾。",
+          "content_sha": "8e5ba7b8694c",
+          "content_len": 88,
+          "has_image": false
         }
       ],
       "tools": {
-        "count": 166,
+        "count": 171,
         "has": [
           "get_date",
           "write_file"
@@ -216,7 +223,7 @@
         }
       ],
       "tools": {
-        "count": 166,
+        "count": 171,
         "has": [
           "get_date",
           "write_file"
@@ -301,7 +308,7 @@
         }
       ],
       "tools": {
-        "count": 166,
+        "count": 171,
         "has": [
           "get_date",
           "write_file"
@@ -400,15 +407,15 @@
         },
         {
           "role": "tool",
-          "content": "{date} {time} 中国标准时间\n（提示：这是第 3 次以相同参数调用「get_date」。若你在轮询/重试/等待进展，请继续；若确无新信息，可考虑换参数或换策略。）",
-          "content_sha": "4b7e7669688f",
-          "content_len": 87,
+          "content": "{date} {time} 中国标准时间\n（提示：这是第 3 次以相同参数调用「get_date」。若前几次同样调用已报错/返回空/结果相同，请立即停止重试——按纪律第 2 条连续失败 2 次就换路径：换工具/换参数/换编码或直接落盘验证；若你在轮询等待进展，请继续。）",
+          "content_sha": "54f6c81e95b6",
+          "content_len": 135,
           "has_image": false,
           "tool_call_id": "call_l3"
         }
       ],
       "tools": {
-        "count": 166,
+        "count": 171,
         "has": [
           "get_date",
           "write_file"
@@ -492,9 +499,9 @@
     },
     {
       "role": "tool",
-      "content": "{date} {time} 中国标准时间\n（提示：这是第 3 次以相同参数调用「get_date」。若你在轮询/重试/等待进展，请继续；若确无新信息，可考虑换参数或换策略。）",
-      "content_sha": "4b7e7669688f",
-      "content_len": 87,
+      "content": "{date} {time} 中国标准时间\n（提示：这是第 3 次以相同参数调用「get_date」。若前几次同样调用已报错/返回空/结果相同，请立即停止重试——按纪律第 2 条连续失败 2 次就换路径：换工具/换参数/换编码或直接落盘验证；若你在轮询等待进展，请继续。）",
+      "content_sha": "54f6c81e95b6",
+      "content_len": 135,
       "has_image": false,
       "tool_call_id": "call_l3"
     },

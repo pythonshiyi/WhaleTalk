@@ -2,6 +2,28 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## v3.35.0（2026-12-22）—— 📄 文档解析与长任务执行升级：.doc 原生 piece table · 结构索引/表格/游标 · XML 清洗 · 占用兜底 · 上传去重
+
+### 📄 文档解析能力（真实任务「5 份文档 → HIS 接口需求书」痛点）
+- **旧版 `.doc` 原生读取**：新增 olefile piece table 解析（`struct` 读 FIB/CLX/PLCPCD，UTF-8/GB18030/UTF-16LE 编码嗅探），内建剥离 `\x13 指令 \x14 结果 \x15` 域代码与 `HYPERLINK/PAGEREF/TOC` 残留噪音；`doc_read` 不再依赖 antiword/catdoc（缺失才回退）。
+- **表格还原**：按 Word 二进制 `\x07` 单元格 / `\x07\x07` 行结束 / `\x07\r\x07` 变体解析，并按首行列数对齐空单元格；`doc_tables` 直接输出二维数组 JSON。
+- **结构索引与统一抽取**：新增 `doc_extract`（`{outline[],tables[],text,...}`，含每节字符数/表格数/表头列与编码）；`docx_outline` 返回标题树与每节统计；长文档先看结构再按节读。
+- **游标续读与全文落盘**：`doc_read`/`docx_read`/`doc_extract` 支持 `offset`/`max_chars`，截断时返回 `next_offset` 并落盘到 `workspace/long_results/`。
+- **XML 非法字符清洗**：`docx_build`（新增）/`docx_edit`/`create_doc`/`_build_docx_markdown` 写入前统一清理控制字符与孤立代理字符，避免 python-docx `ValueError: All strings must be XML compatible`。
+- **交付自动验收**：新增 `docx_check`（重新打开并返回段落/表格/标题/字数/图片/可读回），`docx_build`/`create_doc`/`docx_edit` 生成后自动附验收结果。
+- **依赖与提示**：`requirements.txt` / `deps.py` 预装 `olefile`；`pip_install` 对 `aspose-*`/`Spire.*` 明确警告评估版截断/水印，文档工具描述引导改用 python-docx/olefile/PyMuPDF/openpyxl。
+
+### 🧰 工具输出与文件治理
+- **长结果可找回**：`compact_tool_history` 压缩旧工具结果前先把全文落盘到 `workspace/long_results/`，摘要中附路径与 `read_file` 续读提示；`read_file` 按行读取命中上限时给出 `next_start_line`。
+- **文件占用兜底**：`batch_rename` 遇到 Windows 占用（WinError 32/5）时自动复制为新文件保底，并明确提示「原文件仍保留」；`write_file` 对占用类 PermissionError 给出可操作提示。
+- **上传去重与文件名规范化**：`_upload_file` 按内容 SHA-256 去重，重复上传复用已有路径；`_safe_upload_name` 折叠多余空白并清理零宽字符。
+
+### 🧭 任务节奏与状态
+- **轮次预算透明**：工具循环首轮注入 `[轮次上限] 本次任务共可执行 N 轮`，按总预算规划精读/粗读；接近耗尽仍保留收尾提醒。
+- **重复失败更醒目**：`LoopGuard` 提醒明确要求「连续失败 2 次就换路径/换参数」；`ProgressGuard` 将新文档工具识别为探索类。
+- **检查点支持 key-value**：`task_checkpoint_save` 新增 `state` 对象（≤4000 字符）保存小型任务状态，`task_checkpoint_load` 回读；首次调用文档工具前先确认交付对象与脱敏口径已写入任务纪律。
+- **测试与门禁**：新增 `tests/test_doc_extraction_upgrades.py`（10 用例）；工具总数 166→171、`tools/check_docs.py` / `audit_tools.py --strict` / `island_check.py --strict` 全通过。
+
 ## v3.34.0（2026-12-21）—— 🧩 插件系统加固：SDK AI/Job 官方接口 · 超时修复 · 单一事实源 · 安全卸载
 
 ### 🤖 插件 AI / 长任务官方 SDK

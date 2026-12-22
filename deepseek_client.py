@@ -4352,7 +4352,7 @@ _TOOL_ORDER = [
     'rpa_screen_size', 'rpa_click', 'rpa_type', 'rpa_hotkey', 'rpa_move', 'rpa_scroll', 'rpa_screenshot',
     'rpa_windows', 'rpa_controls', 'rpa_control', 'rpa_uia', 'rpa_verify', 'rpa_flow', 'browser_navigate',
     'web_screenshot', 'publish_draft', 'send_webhook', 'im_send', 'telegram_poll_updates', 'download_file', 'epub_read', 'mobi_read',
-    'doc_read', 'msg_read', 'archive_list', 'tts_save', 'image_process', 'ocr_image', 'read_csv', 'write_csv',
+    'doc_read', 'doc_extract', 'doc_tables', 'msg_read', 'archive_list', 'tts_save', 'image_process', 'ocr_image', 'read_csv', 'write_csv',
     'read_excel', 'write_excel', 'xlsx_edit', 'chart_data', 'database_query_mysql', 'database_query_postgres', 'subagent_run', 'ds_agent', 'run_tests', 'verify_output',
     'start_process', 'stop_process', 'list_processes', 'environment_info', 'project_info', 'read_project_file', 'create_evolution', 'self_evolve',
     'verify_files', 'schedule_task', 'list_schedules', 'cancel_schedule', 'notify_desktop', 'clipboard_get', 'clipboard_set', 'delete_file',
@@ -4360,7 +4360,7 @@ _TOOL_ORDER = [
     'screenshot_to_html', 'debug_screenshot', 'scan_read', 'image_batch', 'screen_capture', 'speech_to_text', 'tts_speak', 'tts_stop',
     'app_manage', 'screen_find_click', 'vision_loop', 'voice_chat_loop', 'team_run', 'net_diagnose', 'fetch_url_smart', 'knowledge_index',
     'knowledge_search', 'database_execute', 'read_email', 'email_summary', 'agent_mail', 'task_checkpoint_save', 'task_checkpoint_load', 'task_step_done', 'run_workflow',
-    'image_generate', 'usage_report', 'pdf_extract', 'pdf_create', 'pdf_visual_check', 'docx_read', 'docx_edit', 'pptx_read', 'pptx_create', 'rss_fetch', 'qrcode',
+    'image_generate', 'usage_report', 'pdf_extract', 'pdf_create', 'pdf_visual_check', 'docx_read', 'docx_edit', 'docx_outline', 'docx_build', 'docx_check', 'pptx_read', 'pptx_create', 'rss_fetch', 'qrcode',
     'secret_store', 'kv_store', 'media_ffmpeg', 'mv_compose', 'mv_produce', 'webdav', 'run_wechat_writer', 'daily_brief', 'create_capability', 'create_plugin', 'plugin_manage', 'html_render', 'html_to_ppt', 'html_to_pdf', 'ppt_layout_check',
     'list_my_capabilities',
     'chart_render', 'pdf_toolkit', 'design_kit', 'image_codegen',
@@ -5790,6 +5790,15 @@ class DeepSeekClient:
                 if pending_lang_notice:
                     extra_notices.append(pending_lang_notice)
                     pending_lang_notice = ""
+                # 轮次预算透明化：首轮即告知总可用轮数，让模型按预算决定精读/粗读，
+                # 不写入 work 历史，只影响本轮请求。（标签避开旧测试断言的「轮次预算」收尾提示）
+                if (isinstance(rounds, int) and 2 <= rounds < 10 ** 6
+                        and _round_idx == 0):
+                    extra_notices.append(
+                        f"[轮次上限] 本次任务共可执行 {rounds} 轮工具调用（当前第 1 轮）。"
+                        "请按总预算规划：独立读取/写入同轮并行发起、一次批量读取，"
+                        "长文档先用结构索引再按节读；接近上限会提前提醒收尾。"
+                    )
                 # 轮次预算接近耗尽时提前注入收尾提示（不写入 work 历史，只影响本轮请求）：
                 # 避免模型在最后一轮还继续发工具调用，最终没有总结就被截断。
                 if isinstance(rounds, int) and 8 <= rounds < 10 ** 6:

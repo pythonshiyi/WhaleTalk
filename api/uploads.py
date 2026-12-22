@@ -179,7 +179,8 @@ def _safe_upload_name(name, fallback="file"):
     import re as _re
     base = str(name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
     base = _re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", base)
-    base = base.strip(" .")
+    base = _re.sub(r"[\u200b-\u200f\u202a-\u202e\ufeff]", "", base)
+    base = _re.sub(r"\s+", " ", base).strip(" .")
     if not base:
         base = fallback
     return base[:120]
@@ -209,6 +210,27 @@ def _upload_file(body):
     ext = ext[:16]
     files_dir = _s.os.path.join(_s.DATA_DIR, "uploads", "files")
     _s.os.makedirs(files_dir, exist_ok=True)
+    # 上传去重：同内容（sha256 + 大小）复用已有文件，避免同一份文档被重复上传多份
+    try:
+        import hashlib as _hashlib
+        digest = _hashlib.sha256(raw).hexdigest()
+        for entry in _s.os.scandir(files_dir):
+            if not entry.is_file() or entry.name.startswith("."):
+                continue
+            try:
+                if entry.stat().st_size != len(raw):
+                    continue
+                with open(entry.path, "rb") as _f:
+                    if _hashlib.sha256(_f.read()).hexdigest() == digest:
+                        return {
+                            "path": entry.path, "name": safe, "size": len(raw),
+                            "deduped": True, "sha256": digest[:16],
+                        }, None
+            except OSError:
+                continue
+    # silent-except: 去重扫描异常（目录权限/IO）只影响去重，不阻断正常上传
+    except Exception:
+        pass
     fn = f"{int(_s.time.time() * 1000)}_{_s.secrets_token(3)}_{stem}{ext}"
     path = _s.os.path.join(files_dir, fn)
     try:

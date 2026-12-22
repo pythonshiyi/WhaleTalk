@@ -1145,12 +1145,26 @@ def write_code_project(project_dir, files):
     return "\n".join(lines)
 
 
+_EVAL_LIMITED_HINTS = (
+    ("aspose", "aspose-* 为商业评估版：会截断读取内容（约 3600 字）并加水印，不能作为文档解析依赖。"
+               "Word 请用 python-docx/olefile，PDF 用 PyMuPDF，Excel 用 openpyxl。"),
+    ("spire", "Spire.* 免费版有页数/段落限制与评估水印，请改用 python-docx/olefile/PyMuPDF/openpyxl。"),
+)
+
+
+def _eval_limited_warning(base):
+    for prefix, msg in _EVAL_LIMITED_HINTS:
+        if base.startswith(prefix):
+            return f"\n⚠ 评估版限制警告：{msg}"
+    return ""
+
+
 @tool(
         {
             "type": "function",
             "function": {
                 "name": "pip_install",
-                "description": "安装 Python 库，安装后即可在 run_python 中使用；已装常用库：openpyxl/matplotlib/pymysql/psycopg2/Pillow 等",
+                "description": "安装 Python 库，安装后即可在 run_python 中使用；已装常用库：python-docx/olefile/openpyxl/PyMuPDF 等。文档解析勿装 aspose-*（商业评估版会截断正文约 3600 字并加水印）",
                 "parameters": {
                     "type": "object",
                     "properties": {"package": {"type": "string", "description": "要安装的包名（如 pandas / requests，是否需用户确认由权限配置决定）"}},
@@ -1162,6 +1176,7 @@ def write_code_project(project_dir, files):
     phrases='安装 Python 包',
     preactivate=(('安装库', 'pip安装', '装个包', '缺库', '装依赖'),),
 )
+
 def pip_install(package):
     """安装 Python 库到当前环境（安装后 run_python 直接可用）。
     """
@@ -1176,6 +1191,7 @@ def pip_install(package):
     base = re.split(r"[<>=!~]", pkg)[0].strip().lower()
     if _dc.PIP_ALLOWLIST is not None and base not in _dc.PIP_ALLOWLIST:
         return f"权限拒绝：仅允许安装白名单库：{_dc.PIP_ALLOWLIST}"
+    warn = _eval_limited_warning(base)
     try:
         # A6: 统一走 _run_capture（spool 限流防 OOM、超时 kill、截断读取）
         rc, out_data = _run_capture(
@@ -1183,8 +1199,8 @@ def pip_install(package):
             300, 20000,
         )
         if rc == 0:
-            return f"已安装 {pkg}，run_python 可直接 import 使用。"
-        return f"安装失败：{out_data[-800:]}"
+            return f"已安装 {pkg}，run_python 可直接 import 使用。{warn}"
+        return f"安装失败：{out_data[-800:]}{warn}"
     except TimeoutError:
         return "错误：安装超时（300 秒）"
     except Exception as e:

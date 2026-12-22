@@ -56,10 +56,17 @@
           "content_sha": "3094878a5e59",
           "content_len": 11,
           "has_image": false
+        },
+        {
+          "role": "system",
+          "content": "[轮次上限] 本次任务共可执行 4 轮工具调用（当前第 1 轮）。请按总预算规划：独立读取/写入同轮并行发起、一次批量读取，长文档先用结构索引再按节读；接近上限会提前提醒收尾。",
+          "content_sha": "ad1758ff4504",
+          "content_len": 88,
+          "has_image": false
         }
       ],
       "tools": {
-        "count": 166,
+        "count": 171,
         "has": [
           "get_date",
           "write_file"
@@ -122,7 +129,7 @@
         }
       ],
       "tools": {
-        "count": 166,
+        "count": 171,
         "has": [
           "get_date",
           "write_file"

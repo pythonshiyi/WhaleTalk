@@ -1,6 +1,6 @@
 # 核心工具预算清单（tools/check_tool_budget.py 维护）
 # 每行 = 一个内置工具（源码 @tool() 声明、进 _TOOL_ORDER）。
-# 当前共 166 项。新增/删除都必须走 waive 并留痕，理由见 core_tool_budget_log.txt。
+# 当前共 171 项。新增/删除都必须走 waive 并留痕，理由见 core_tool_budget_log.txt。
 agent_mail
 app_manage
 archive_files
@@ -33,8 +33,13 @@ debug_screenshot
 delete_file
 design_kit
 dev_plan
+doc_extract
 doc_read
+doc_tables
+docx_build
+docx_check
 docx_edit
+docx_outline
 docx_read
 download_file
 ds_agent

@@ -47,6 +47,13 @@
           "content_sha": "d0d6923c057e",
           "content_len": 30,
           "has_image": false
+        },
+        {
+          "role": "system",
+          "content": "[轮次上限] 本次任务共可执行 24 轮工具调用（当前第 1 轮）。请按总预算规划：独立读取/写入同轮并行发起、一次批量读取，长文档先用结构索引再按节读；接近上限会提前提醒收尾。",
+          "content_sha": "7da3123a4fd0",
+          "content_len": 89,
+          "has_image": false
         }
       ],
       "tools": [

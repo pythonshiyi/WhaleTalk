@@ -283,6 +283,7 @@ def read_file(path, start_line=None, max_lines=None):
                     if _linecap and len(ln) >= _linecap and not ln.endswith("\n"):
                         ln = ln.rstrip("\n") + "…[超长行已截断]\n"
                     lines.append(ln)
+                has_more = bool(f.readline(1))
             lines = [ln for ln in lines if ln != ""]
             if not lines:
                 _mark_read(p)
@@ -290,16 +291,22 @@ def read_file(path, start_line=None, max_lines=None):
             body = "".join(lines)
             if not body.endswith("\n"):
                 body += "\n"
-            prefix = f"[按行读取 {path} 第 {start}-{start + len(lines) - 1} 行]\n"
+            end_line = start + len(lines) - 1
+            prefix = f"[按行读取 {path} 第 {start}-{end_line} 行]\n"
+            more_hint = f"\n[仍有后续内容；next_start_line={end_line + 1}]" if has_more else ""
             _mark_read(p)
-            return prefix + body + enc_note
+            return prefix + body + more_hint + enc_note
         _cap = READ_FILE_MAX_BYTES if (READ_FILE_MAX_BYTES and READ_FILE_MAX_BYTES > 0) else None
         # 按**字节**读取并按字节截断：文本 read() 的 cap 是字符数，CJK 可读入远超声明上限
         with open(p, "rb") as f:
             raw = f.read(_cap) if _cap else f.read()
         content = raw.decode(enc, "replace")
         if _cap and len(raw) >= _cap:
-            content += f"\n[文件较大，已截断前 {_cap} 字节；如需后续内容请用 start_line/max_lines 按行续读]"
+            next_line = content.count("\n") + 1
+            content += (
+                f"\n[文件较大，已截断前 {_cap} 字节（约读到第 {next_line - 1} 行）；"
+                f"如需后续内容请用 start_line={next_line}&max_lines=200 按行续读]"
+            )
         _mark_read(p)
         return content + enc_note
     except Exception as e:
@@ -363,6 +370,11 @@ def write_file(path, content):
             f"实际 {real_size} 字节，已核验存在）"
             + _syntax_check(p, content)
             + _auto_lint(p)
+        )
+    except PermissionError as e:
+        return (
+            f"错误：写入失败（文件可能被其他程序占用）：{e}。"
+            "请关闭正在打开该文件的程序（Word/Excel/WPS 等）后重试，或改写到新文件名。"
         )
     except Exception as e:
         return f"错误：写入失败: {e}"
@@ -1141,6 +1153,8 @@ def batch_rename(directory, pattern, replacement, dry_run=False):
     replacement = str(replacement or "")
     try:
         renamed = []
+        copied = []
+        failed = []
         for fn in sorted(os.listdir(d)):
             if pattern in fn:
                 new = fn.replace(pattern, replacement)
@@ -1157,14 +1171,46 @@ def batch_rename(directory, pattern, replacement, dry_run=False):
                     continue
                 if not dry_run:
                     snapshot_mod.snapshot_before("batch_rename", src)
-                    os.rename(src, dst)
+                    try:
+                        os.rename(src, dst)
+                        renamed.append(f"{fn} → {new}")
+                        continue
+                    except PermissionError as e:
+                        # Windows 文件被占用（WinError 32/5）：改名失败时兜底复制成新名，
+                        # 原文件保留并明确告知，避免「以为已改名」留下误发风险。
+                        try:
+                            shutil.copy2(src, dst)
+                        except Exception as e2:
+                            failed.append(f"{fn}（被占用/无法改名：{e}；复制兜底也失败：{e2}）")
+                            continue
+                        copied.append(
+                            f"{fn} → {new}（原文件被占用无法改名，已复制为新文件；"
+                            "原文件仍保留，请关闭占用程序后手动清理原件）"
+                        )
+                        continue
+                    except OSError as e:
+                        failed.append(f"{fn}（改名失败：{e}）")
+                        continue
                 renamed.append(f"{fn} → {new}")
-        if not renamed:
+        total = len(renamed) + len(copied)
+        if not total and not failed:
             return f"目录内没有包含「{pattern}」的文件名"
         note = "（预览，未实际重命名）" if dry_run else ""
+        lines = []
+        if renamed:
+            lines.append(f"共 {len(renamed)} 个文件{note}：")
+            lines.extend(renamed[:20])
+        if copied:
+            lines.append(f"⚠ {len(copied)} 个文件因占用走了复制兜底（原文件仍保留）：")
+            lines.extend(copied[:20])
+        if failed:
+            lines.append(f"⚠ {len(failed)} 个文件改名失败：")
+            lines.extend(failed[:20])
+        if failed and not total:
+            return "错误：批量重命名失败：\n" + "\n".join(failed[:20])
         if not dry_run:
-            permissions.audit("batch_rename", d, f"{len(renamed)} 个文件")
-        return f"共 {len(renamed)} 个文件{note}：\n" + "\n".join(renamed[:20])
+            permissions.audit("batch_rename", d, f"{total} 个文件")
+        return "\n".join(lines)
     except Exception as e:
         return f"错误：批量重命名失败: {e}"
 
