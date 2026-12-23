@@ -30,6 +30,7 @@ from openai import (
 
 import permissions
 import crypto
+from config_defaults import MAX_OUTPUT_TOKENS
 from chat.loop import (
     REASONING_LANGUAGE_NOTICE,
     LoopGuard,
@@ -1120,24 +1121,28 @@ def get_active_client():
 
 
 def get_output_budget(default=16384):
-    """统一输出预算：唯一来源 = 设置里的 max_tokens。
+    """统一输出预算：唯一来源 = 设置里的 max_tokens，并受 MAX_OUTPUT_TOKENS 硬上限约束。
 
     所有「直接调用模型产出内容」的路径（工具/子代理/内部流程）都应使用本函数，
     禁止各自写死 max_tokens 小上限：思考模型下推理会吃满小上限 → content 为空
     或被截断 → 上层反复试错，反而更费 token。返回 >0 的整数；读不到配置退回 default。
+    P0-1：旧配置可能把上下文规模（如 393200）误填进 max_tokens，这里二次 clamp，
+    保证任何调用方拿到的输出预算都不超过 MAX_OUTPUT_TOKENS（65536）。
     """
+    v = 0
     try:
         import config_utils
         v = int(config_utils.load_config().get("max_tokens") or 0)
-        if v > 0:
-            return v
     except Exception:  # noqa: BLE001
-        pass
-    try:
-        d = int(default)
-        return d if d > 0 else 16384
-    except (TypeError, ValueError):
-        return 16384
+        v = 0
+    if v <= 0:
+        try:
+            v = int(default)
+        except (TypeError, ValueError):
+            v = 16384
+        if v <= 0:
+            v = 16384
+    return max(1, min(int(v), int(MAX_OUTPUT_TOKENS)))
 
 
 def get_thinking_extra(default="none"):
@@ -5684,6 +5689,7 @@ class DeepSeekClient:
         on_metrics=None,
         new_messages_out=None,
         on_retry=None,
+        result_out=None,
     ):
         thinking_key = thinking if thinking in THINKING_MODES else "high"
         # 输出预算唯一来源：设置里的 max_tokens（调用方显式传值才覆盖，例如
@@ -5742,6 +5748,36 @@ class DeepSeekClient:
         # 本轮（用户可见的一次回复）计时与速率聚合：跨工具轮次累加。
         # 具体算法在 chat/metrics.py；这里只负责在正常/停止/断线三种出口下发。
         metrics = TurnMetrics()
+        # P0-2：可选结果元信息输出（插件/直调方用于判断截断）。不传时零开销、行为不变。
+        _res = result_out if isinstance(result_out, dict) else None
+        if _res is not None:
+            _res.clear()
+            _res.update({
+                "ok": False, "finish_reason": None, "usage": {},
+                "truncated": False, "timed_out": False, "error": "",
+            })
+
+        def _res_mark(ok, finish_reason=None, error=""):
+            if _res is None:
+                return
+            _res["ok"] = bool(ok)
+            if finish_reason is not None:
+                _res["finish_reason"] = str(finish_reason)
+            if error:
+                _res["error"] = str(error)[:300]
+            if _res.get("finish_reason") == "length":
+                _res["truncated"] = True
+
+        def _res_add_usage(round_usage):
+            if _res is None or not isinstance(round_usage, dict) or not round_usage:
+                return
+            acc = _res.setdefault("usage", {})
+            for _k, _v in round_usage.items():
+                try:
+                    acc[_k] = int(acc.get(_k, 0) or 0) + int(_v or 0)
+                except (TypeError, ValueError):
+                    continue
+
         def _emit_metrics(interrupted=False):
             """下发本轮累计速率统计（正常完成 / 停止 / 断线均可）。"""
             if not on_metrics:
@@ -5774,6 +5810,7 @@ class DeepSeekClient:
         try:
             for _round_idx in range(rounds):
                 if stop_event and stop_event.is_set():
+                    _res_mark(False, "aborted", "stopped")
                     _emit_metrics(interrupted=True)
                     return False
                 # 本轮请求消息：smart_tools 阶段切换 + 裁 reasoning + 动态上下文（trailing）
@@ -5841,6 +5878,7 @@ class DeepSeekClient:
                                        sr.finish_reason, sr.stream_usage, sr.stream_timing)
                     response, round_t0 = sr.response, sr.round_t0
                 except _StopRequested:
+                    _res_mark(False, "aborted", "stopped")
                     _emit_metrics(interrupted=True)  # 停止：仍下发已产生的统计（标注已中断）
                     return False  # 停止请求：干净返回，不把半截内容当异常抛给 UI
                 except _TRANSIENT_NET_ERRORS as e:
@@ -5849,14 +5887,20 @@ class DeepSeekClient:
                     # 向上抛让调用方报错——否则静默 return False 会被 SSE 当成正常 done。
                     if (not (held["reasoning"] or held["content"] or held["tool_calls"])
                             and metrics.rounds == 0):
+                        _res_mark(False, "aborted", f"network: {e}")
                         _emit_metrics(interrupted=True)
                         raise
                     # 已有部分增量送达 UI：不再重试（避免已显示内容重复），
                     # 明确告知本轮未正常完成（finish_reason=aborted 语义）
                     if on_truncated:
                         _safe_cb(on_truncated, "网络中断：本轮回复不完整")
+                    _res_mark(False, "aborted", "network")
                     _emit_metrics(interrupted=True)  # 断线：下发部分统计
                     return False
+                if _res is not None:
+                    _res["finish_reason"] = finish_reason
+                    if finish_reason == "length":
+                        _res["truncated"] = True
                 round_usage = {}
                 if stream_usage is not None:
                     round_usage = self._usage_dict(stream_usage)
@@ -5867,6 +5911,7 @@ class DeepSeekClient:
                     round_usage = self._usage_dict(response.usage)
                     if on_usage:
                         _safe_cb(on_usage, round_usage)
+                _res_add_usage(round_usage)
                 # ── 计时聚合（供前端显示 TTFT / 输出速率 / 输入输出）──
                 try:
                     round_end = time.perf_counter()
@@ -5885,6 +5930,7 @@ class DeepSeekClient:
                 if verdict == "retry_empty":
                     continue
                 if verdict in ("stop_refusal", "stop_empty"):
+                    _res_mark(False, "refusal" if verdict == "stop_refusal" else "empty", verdict)
                     _emit_metrics(interrupted=True)
                     return False
 
@@ -5909,6 +5955,7 @@ class DeepSeekClient:
                     ):
                         json_retried = True
                         continue
+                    _res_mark(True)
                     return True
 
                 # 停止/中断防护：用户已停止或 tool_calls 不完整（缺 id/name，流被中断）
@@ -5925,6 +5972,7 @@ class DeepSeekClient:
                     work[-1].pop("tool_calls", None)
                     if on_truncated and not (stop_event and stop_event.is_set()):
                         _safe_cb(on_truncated, "工具调用流被截断，本轮工具未执行")
+                    _res_mark(False, "aborted", "tool_call_truncated")
                     return False
 
                 if req.smart_avail:
@@ -5939,6 +5987,7 @@ class DeepSeekClient:
                     # 计划确认闸门（chat/loop.py）：异常兜底放行；连续拒绝达上限终止
                     verdict, plan_rejections = run_plan_gate(on_plan, tool_calls, work, plan_rejections)
                     if verdict == "stop":
+                        _res_mark(False, "aborted", "plan_rejected")
                         return False
                     if verdict == "continue":
                         continue
@@ -5946,6 +5995,7 @@ class DeepSeekClient:
                 # 计划确认期间用户可能已点停止：执行前再查一次
                 if stop_event and stop_event.is_set():
                     work[-1].pop("tool_calls", None)
+                    _res_mark(False, "aborted", "stopped")
                     return False
 
                 # 循环「提醒」（不拦截）：同 (name,args) 整轮签名连续重复 + 连续探索无产物提醒
@@ -5971,6 +6021,7 @@ class DeepSeekClient:
                     on_truncated,
                     f"工具调用轮数已达上限（{rounds} 轮），若任务未完成请追加指令继续"
                 )
+            _res_mark(True)
             return True
         finally:
             # work 恒为独立列表：把新增的 assistant/tool 消息同步回调用方，

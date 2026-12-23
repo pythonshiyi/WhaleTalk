@@ -21,6 +21,7 @@ from config_defaults import (
     BUILTIN_TOOL_NAMES,
     DEFAULT_CONFIG,
     DEFAULT_SYSTEM_PROMPT,
+    MAX_OUTPUT_TOKENS,
 )
 from deepseek_client import (
     DEFAULT_BASE_URL,
@@ -141,10 +142,16 @@ def invalidate_config_cache(path=None):
 
 def normalize_config(cfg):
     try:
-        cfg["max_tokens"] = int(cfg.get("max_tokens", 16384))
+        _raw_max_tokens = int(cfg.get("max_tokens", 16384))
     except (TypeError, ValueError):
-        cfg["max_tokens"] = 16384
-    cfg["max_tokens"] = max(1024, min(393216, cfg["max_tokens"]))  # V4 正式版最大输出 384K
+        _raw_max_tokens = 16384
+    if _raw_max_tokens > MAX_OUTPUT_TOKENS:
+        logger.warning(
+            "配置 max_tokens=%s 超过统一输出上限 %s，已按上限生效（上下文规模请填 max_context_tokens）",
+            _raw_max_tokens, MAX_OUTPUT_TOKENS,
+        )
+    # 输出 token 上限统一 clamp 到 MAX_OUTPUT_TOKENS：旧配置误把上下文规模（393200）填进输出预算
+    cfg["max_tokens"] = max(1024, min(MAX_OUTPUT_TOKENS, _raw_max_tokens))
 
     seed = str(cfg.get("seed", "")).strip()
     if seed:

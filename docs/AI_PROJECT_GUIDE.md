@@ -19,7 +19,7 @@
 
 - **版本单一源**：`config_defaults.py` 的 `VERSION`（当前 `3.35.0`）。
 - **能力规模（`tools/check_docs.py` 实测口径）**：**171 个 Agent 工具**（11 组）、
-  **114 个 `/v1` 路由**、**150 个 pytest 文件 / 1452 用例 + 48 个前端 node 套件**、
+  **114 个 `/v1` 路由**、**151 个 pytest 文件 / 1456 用例 + 48 个前端 node 套件**、
   源码约 **8 万余行**（根目录 + `agent_tools/` + `webui/src`）。
   > 数字口径是**实测值**：`python tools/check_docs.py` 会打印当前实测并核对文档；
   > 本文档不再手工维护模块行数，**以该命令输出为准**。
@@ -47,7 +47,7 @@ python web_app.py --no-tray / --no-browser / --no-webui-build / --port X
 python mcp_server.py                     # 作 MCP stdio server（供 Claude/Cline 等外部 host 调工具）
 
 # ── 测试 ──
-python -m pytest -q                      # 后端全量（150 个文件 / 1452 用例，约 73s；CI 同款；pyproject addopts 默认带 --basetemp=.pytest_tmp，Windows teardown 不再误报退出码 1）
+python -m pytest -q                      # 后端全量（151 个文件 / 1456 用例，约 73s；CI 同款；pyproject addopts 默认带 --basetemp=.pytest_tmp，Windows teardown 不再误报退出码 1）
 python -m pytest tests/test_registry.py -q    # 只跑相关文件：日常改动的正确姿势（1–3s；同样自动继承 --basetemp）
 cd webui && npm test                     # 前端 44 个 node 套件（runner 自动发现 tests/*.test.mjs）
 cd webui && npm run test:fast            # 同上，跳过重型渲染套件（日常改前端用）
@@ -209,7 +209,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 | `tools/` | 开发门禁：`audit_tools.py`（六层一致性）、`validate_tools.py`（smart_tools 全链路）、`island_check.py`（十层孤岛）、`check_docs.py`（文档数字校验）、路由生成/校验脚本（`_gen_routes.py` / `_verify_routes.py` / `_verify_route_bodies.py`，P2-8 路由表化的一次性迁移工具，已完成使命）、`_restore_proposals.py`（从会话救回被误删提案）、`check_silent_except.py`（静默吞异常基线差分门禁 + `silent_except_baseline.txt`） |
 | `plugin_system.py` / `whale_plugin.py` | 独立插件系统（`whaletalk.plugin/1`）：manifest 校验、`.wtp` 打包安装升级（失败回滚恢复旧版）、子进程运行时、命令/定时/Webhook 触发、配置/权限/日志、CLI；宿主服务 `host.call_tool` / `host.secret` / `host.ai.complete`（`ctx.ai_complete`，受 `permissions.ai` 约束）；SDK 为 `Plugin`/`PluginContext` + `JobManager`（`ctx.start_job` + 内置 `__job_status`/`__job_cancel`）；目录/许愿安装记录 `origin` 源码目录，`reload` 自动同步并热重载；卸载强制 `confirm`、删数据前自动备份；机制见 [docs/插件系统.md](插件系统.md) |
 | `capabilities/` | 内置能力包（`*.json` manifest，可带同目录 Python 执行体；随包分发、不可卸载） |
-| `tests/` | 后端回归 150 个 pytest 文件 / 1452 用例 |
+| `tests/` | 后端回归 151 个 pytest 文件 / 1456 用例 |
 | `webui/tests/` | 前端 node 测试 22 个 `*.test.mjs` + `ssrRender.mjs`/`ssrEntry.mjs`（vite 8 SSR 渲染回归基建，非测试文件） |
 | `webui/runTests.mjs` | 前端套件跑测器：**自动发现** `tests/*.test.mjs`（`npm test`）。新增套件无需改任何配置 |
 | `trust/` / `evolutions/` | 信任内核数据 / 进化提案（均 `.gitignore`，不入库；**全新检出不存在的目录属预期**） |
@@ -690,7 +690,7 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 理由很直接——缺工具时那两层会以"跳过"形态返回，判定逻辑很容易把它们当成通过，
 那就成了「分支 + 四层假装」。宁可拒绝，也不在证明不了的环境里假装验证过。
 
-## 14. 测试资产速查（tests/，150 个 pytest 文件 / 1452 用例）
+## 14. 测试资产速查（tests/，151 个 pytest 文件 / 1456 用例）
 
 按领域分组（文件名即内容）：
 
@@ -768,5 +768,5 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 
 ---
 
-*本文档由 AI 读取源码后整理，符号名与代码一致；规模数字（171 工具 / 11 组 / 109 路由 / 1452 用例 / 版本 3.35.0）
+*本文档由 AI 读取源码后整理，符号名与代码一致；规模数字（171 工具 / 11 组 / 109 路由 / 1456 用例 / 版本 3.35.0）
 由 `tools/check_docs.py` 实测口径。行号会随迭代漂移，不承诺行号准确性。*

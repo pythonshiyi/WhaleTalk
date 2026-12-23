@@ -199,13 +199,30 @@ class PluginContext:
         """读取鲸语密钥保险箱：需在 permissions.secrets 中声明名称。"""
         return self.plugin._call_host("host.secret", {"name": str(name)})
 
-    def ai_complete(self, messages, *, max_tokens=None, temperature=None, timeout=90.0):
+    def ai_complete(self, messages, *, max_tokens=None, temperature=None, timeout=90.0,
+                    return_meta=False):
         """调用鲸语当前模型补全（host.ai.complete）：官方唯一 AI 入口，勿 import deepseek_client。
 
         需要 permissions.ai 不为 false；messages 可为字符串或 [{role, content}] 数组。
+        return_meta=True 时返回 {ok, text, finish_reason, usage, truncated, timed_out, elapsed_ms, error}，
+        默认仍返回纯文本（向后兼容）。
         """
         return self.plugin.ai_complete(messages, max_tokens=max_tokens,
-                                       temperature=temperature, timeout=timeout)
+                                       temperature=temperature, timeout=timeout,
+                                       return_meta=return_meta)
+
+    def ai_budget(self, target_chars, json_output=True):
+        """向宿主请求建议输出预算（max_tokens），插件无需自行猜字数→token 系数。"""
+        try:
+            chars = max(0, int(target_chars or 0))
+        except (TypeError, ValueError):
+            chars = 0
+        try:
+            return int(self.plugin._call_host(
+                "host.ai.budget", {"target_chars": chars, "json_output": bool(json_output)},
+                timeout=15.0))
+        except Exception:  # noqa: BLE001 - 预算辅助不可用时由插件回退默认
+            return max(1024, int(chars * 1.25) + (800 if json_output else 200))
 
     def start_job(self, kind, fn, meta=None):
         """启动后台任务（fn(job)），返回 PluginJob；用 ``__job_status`` 轮询进度。"""
@@ -291,7 +308,8 @@ class Plugin:
         self._actions[key] = fn
         self._action_meta[key] = _describe_action(fn, key)
 
-    def ai_complete(self, messages, *, max_tokens=None, temperature=None, timeout=90.0):
+    def ai_complete(self, messages, *, max_tokens=None, temperature=None, timeout=90.0,
+                    return_meta=False):
         """调用鲸语当前模型：走宿主 host.ai.complete，受 permissions.ai 约束并统一超时。"""
         if isinstance(messages, str):
             messages = [{"role": "user", "content": messages}]
@@ -304,8 +322,18 @@ class Plugin:
             options["max_tokens"] = int(max_tokens)
         if temperature is not None:
             options["temperature"] = float(temperature)
-        return self._call_host("host.ai.complete", {"messages": messages, "options": options},
-                               timeout=options["timeout"] + 15.0)
+        if return_meta:
+            options["return_meta"] = True
+        res = self._call_host("host.ai.complete", {"messages": messages, "options": options},
+                              timeout=options["timeout"] + 15.0)
+        if return_meta:
+            if isinstance(res, dict):
+                return res
+            return {"ok": True, "text": str(res or ""), "finish_reason": "stop",
+                    "usage": {}, "truncated": False, "timed_out": False}
+        if isinstance(res, dict):
+            return str(res.get("text") or "")
+        return str(res if res is not None else "")
 
     def _action_job_status(self, ctx, args):
         args = args if isinstance(args, dict) else {}

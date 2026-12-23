@@ -49,6 +49,8 @@ from collections import deque
 from datetime import datetime
 from urllib.parse import unquote
 
+from config_defaults import MAX_OUTPUT_TOKENS as _MAX_AI_OUTPUT_TOKENS
+
 logger = logging.getLogger("whaletalk.plugins")
 
 API_VERSION = "whaletalk.plugin/1"
@@ -69,7 +71,6 @@ _MAX_RECENT = 20
 _DEFAULT_TIMEOUT = 30.0
 _MAX_AI_MESSAGES = 40
 _MAX_AI_PROMPT_CHARS = 80_000
-_MAX_AI_OUTPUT_TOKENS = 65_536
 _MAX_AI_TIMEOUT = 600.0
 
 _DATA_DIR = None
@@ -784,17 +785,46 @@ def _normalize_ai_messages(messages):
     return clean
 
 
-def _plugin_ai_complete(manifest, params):
+def _ai_elapsed_ms(t0):
+    try:
+        return round((time.time() - float(t0)) * 1000.0, 1)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _plugin_ai_budget(params):
+    """宿主预算估算（P2-1）：按目标字符数估算建议 max_tokens（中文字符 + JSON 转义 + 余量）。
+
+    插件不再各自猜系数；结果限制在 [1024, _MAX_AI_OUTPUT_TOKENS]。
+    """
+    params = params if isinstance(params, dict) else {}
+    try:
+        target_chars = max(0, int(params.get("target_chars") or params.get("chars") or 0))
+    except (TypeError, ValueError):
+        target_chars = 0
+    json_output = bool(params.get("json_output", True))
+    # 中文约 0.6-1 token/字；JSON 转义与字段包装另计；再留 20% 余量
+    est = int(target_chars * 1.25) + (800 if json_output else 200)
+    if target_chars <= 0:
+        est = 4096
+    return max(1024, min(_MAX_AI_OUTPUT_TOKENS, est))
+
+
+def _plugin_ai_complete(manifest, params, log_fn=None):
     """插件 worker 调用宿主当前模型的唯一官方入口（host.ai.complete）。
 
     为什么放宿主：插件如果自行 import deepseek_client / 读 config.json，会绕过
     permissions.ai、secrets 权限与统一客户端超时，且随宿主内部重构立即失效。
+
+    P0-2：options.return_meta=True 时返回 {ok,text,finish_reason,usage,truncated,
+    timed_out,elapsed_ms}，插件可判断是否被 max_tokens 截断；默认仍只返回纯文本。
     """
     perms = manifest_permissions(manifest)
     if not perms.get("ai", True):
         raise PermissionError("插件未开启 AI 权限（permissions.ai=false）")
     messages = _normalize_ai_messages(params.get("messages"))
     opts = params.get("options") if isinstance(params.get("options"), dict) else {}
+    return_meta = bool(opts.get("return_meta"))
     try:
         timeout = float(opts.get("timeout") or 90.0)
     except (TypeError, ValueError):
@@ -807,7 +837,7 @@ def _plugin_ai_complete(manifest, params):
         raise RuntimeError("未配置可用的模型 API Key（请先在「设置 → 模型与网关」完成配置）")
     raw_max = opts.get("max_tokens")
     if raw_max in (None, ""):
-        max_tokens = dc.get_output_budget()
+        max_tokens = min(int(dc.get_output_budget()), _MAX_AI_OUTPUT_TOKENS)
     else:
         try:
             max_tokens = int(raw_max)
@@ -829,6 +859,17 @@ def _plugin_ai_complete(manifest, params):
     parts = []
     err = {}
     stop_ev = threading.Event()
+    res_box = {}
+    usage_seen = {}
+    started = time.time()
+
+    def _on_usage(u):
+        if isinstance(u, dict):
+            for k, v in u.items():
+                try:
+                    usage_seen[k] = int(usage_seen.get(k, 0) or 0) + int(v or 0)
+                except (TypeError, ValueError):
+                    continue
 
     def _run():
         try:
@@ -836,6 +877,8 @@ def _plugin_ai_complete(manifest, params):
                 messages, thinking="none", max_tokens=max_tokens, temperature=temperature,
                 tools_enabled=False, stop_event=stop_ev,
                 on_content=lambda t: parts.append(str(t or "")),
+                on_usage=_on_usage,
+                result_out=res_box,
             )
         except Exception as e:  # noqa: BLE001 - 交回宿主调用线程统一转成错误响应
             err["e"] = e
@@ -843,15 +886,60 @@ def _plugin_ai_complete(manifest, params):
     th = threading.Thread(target=_run, name="plugin-ai-complete", daemon=True)
     th.start()
     th.join(timeout)
-    if th.is_alive():
+    timed_out = th.is_alive()
+    if timed_out:
         stop_ev.set()
+
+    def _meta(ok, text, error=""):
+        finish_reason = str(res_box.get("finish_reason") or ("timeout" if timed_out else "stop"))
+        truncated = bool(res_box.get("truncated")) or finish_reason == "length" or timed_out
+        usage = dict(res_box.get("usage") or {}) or dict(usage_seen)
+        return {
+            "ok": bool(ok), "text": str(text or ""),
+            "finish_reason": finish_reason,
+            "usage": usage,
+            "truncated": bool(truncated),
+            "timed_out": bool(timed_out),
+            "elapsed_ms": _ai_elapsed_ms(started),
+            "error": str(error or "")[:300],
+        }
+
+    def _log_meta(meta):
+        line = (
+            f"[ai] finish_reason={meta.get('finish_reason')} truncated={bool(meta.get('truncated'))} "
+            f"timed_out={bool(meta.get('timed_out'))} usage={json.dumps(meta.get('usage') or {}, ensure_ascii=False)} "
+            f"max_tokens={max_tokens} elapsed_ms={meta.get('elapsed_ms')}"
+        )
+        try:
+            if callable(log_fn):
+                log_fn(line, source="ai")
+            else:
+                logger.info("插件 AI 调用：%s", line)
+        except Exception:  # silent-except: 留痕失败不影响插件调用结果
+            pass
+
+    text = "".join(parts).strip()
+    if timed_out:
+        meta = _meta(bool(text), text, "timeout")
+        _log_meta(meta)
+        if return_meta:
+            return meta
         raise TimeoutError(f"模型调用超时（>{int(timeout)} 秒）")
     if err.get("e") is not None:
+        meta = _meta(False, text, f"模型调用失败：{err['e']}")
+        _log_meta(meta)
+        if return_meta:
+            return meta
         raise RuntimeError(f"模型调用失败：{err['e']}")
-    text = "".join(parts).strip()
     if not text:
+        meta = _meta(False, "", "模型返回了空内容")
+        _log_meta(meta)
+        if return_meta:
+            return meta
         raise RuntimeError("模型返回了空内容")
-    return text
+    meta = _meta(True, text)
+    _log_meta(meta)
+    return meta if return_meta else text
 
 
 def _backup_plugin_data(plugin_id):
@@ -1067,7 +1155,10 @@ class PluginProcess:
                 self._send({"jsonrpc": "2.0", "id": rid, "ok": True,
                             "result": str(secrets_map.get(name) or "")})
             elif method == "host.ai.complete":
-                result = _plugin_ai_complete(self.manifest, params)
+                result = _plugin_ai_complete(self.manifest, params, log_fn=self._log_line)
+                self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": result})
+            elif method == "host.ai.budget":
+                result = _plugin_ai_budget(params)
                 self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": result})
             else:
                 raise ValueError(f"未知宿主方法：{method}")
