@@ -1,6 +1,6 @@
-# ── 鲸语 WhaleTalk 完整默认依赖（33 项 = 硬核心 2 项 + 能力依赖 31 项；与 deps.py AUTO_INSTALL_DEPS 保持一致）──
+# ── 鲸语 WhaleTalk 完整默认依赖（34 项 = 硬核心 2 项 + 能力依赖 32 项；与 deps.py AUTO_INSTALL_DEPS 保持一致）──
 # 真正硬核心只有 openai / httpx（见 requirements-core.txt，主模块顶层 import，缺则无法启动）。
-# 其余 31 项按能力域分组，bootstrap 默认一并安装；缺失时对应工具显式报错/引导安装，不影响基础对话。
+# 其余 32 项按能力域分组，bootstrap 默认一并安装；缺失时对应工具显式报错/引导安装，不影响基础对话。
 # 大型可选能力（浏览器内核 / 本地语音转写 / Piper 离线语音 / 二维码识别 / RAR 解压）不在此清单：
 # 见 deps.py HEAVY_DEPS，进入程序后在「设置 → 🔌 可选能力」按需一键装。
 # 版本策略（P0）：下限保证能力可用，上限挡住不兼容大版本。`requirements.lock`

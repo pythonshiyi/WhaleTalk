@@ -58,9 +58,95 @@ _SNAPSHOT_TOTAL_MAX = 24 * 1024 * 1024
 
 ACTIVE_STATUSES = ("running", "queued", "paused", "blocked")
 TERMINAL_STATUSES = ("completed", "cancelled")
-STEP_ACTIVE_STATUSES = ("pending", "running", "failed", "blocked", "waiting")
-READY_STATUSES = ("pending", "failed")  # blocked 需用户/自动重规划介入，不算自动可执行
+STEP_ACTIVE_STATUSES = ("pending", "running", "retrying", "failed", "blocked", "waiting")
+READY_STATUSES = ("pending", "failed", "retrying")  # blocked 需用户/自动重规划介入，不算自动可执行
 DONE_STATUSES = ("done", "skipped")
+
+# 步骤类型（P0-2）：code / artifact 属于「有可核验产物」的步骤，done 验收时必须
+# 至少提供 verify_path 或结构化 verification；research / docs / general 才允许纯文字证据。
+STEP_TYPES = ("general", "research", "docs", "code", "artifact")
+VERIFIED_STEP_TYPES = ("code", "artifact")
+
+# 统一「按改动对象选唯一入口」路由表（P1-1 / P2-5）：project_info / README / 文档同口径。
+ROUTING_TABLE_LINES = (
+    "| 改动对象 | 唯一入口 |",
+    "| 插件（data/workspace/plugins/<id>/ 源码） | edit_file 改源码 → py_compile / pytest → plugin_manage(action=\"reload\") 热重载 |",
+    "| 主程序（可被编译/测试证明） | self_evolve（小改动用 tier=auto 自动合入并给回滚点） |",
+    "| 主程序（架构/依赖/授权取舍，无法自动证明） | create_evolution（只写提案，交人拍板） |",
+    "| 文档 / 报告 | write_file 写到工作区，不走进化分支 |",
+)
+
+
+def routing_table_text():
+    return "\n".join(ROUTING_TABLE_LINES)
+
+
+_PLUGIN_TARGET_RE = re.compile(
+    r"(?:workspace[\\/]+plugins[\\/]|plugins[\\/][a-z0-9_-]+|plugin\.json|"
+    r"(?:改|修改|修复|新增|添加|更新|优化|升级|开发|重构|移植|扩展)[^。\n]{0,12}插件)",
+    re.IGNORECASE,
+)
+_MAIN_TARGET_RE = re.compile(
+    r"(?:api_server\.py|deepseek_client\.py|task_plan\.py|plugin_system\.py|"
+    r"config_defaults\.py|tool_[a-z_]+\.py|主程序|鲸语(?:自身|源码|代码库)|self_evolve)",
+    re.IGNORECASE,
+)
+_DOC_TARGET_RE = re.compile(r"(?:报告|文档|README|周报|文章|说明\.md|\.md\b)", re.IGNORECASE)
+
+
+def classify_target(goal: str) -> str:
+    """按目标/路径判断本次改动对象：plugin / main / docs / general。
+
+    判定顺序刻意让「插件」优先：插件源码里也可能出现 .py/测试字样，若先判 main
+    会把插件任务误导向主程序自我进化路径。
+    """
+    text = str(goal or "")
+    if _PLUGIN_TARGET_RE.search(text):
+        return "plugin"
+    if _MAIN_TARGET_RE.search(text):
+        return "main"
+    if _DOC_TARGET_RE.search(text):
+        return "docs"
+    return "general"
+
+
+def infer_step_type(title: str) -> str:
+    """从步骤标题推断 step_type（规划器未显式给定时使用）。"""
+    t = str(title or "")
+    low = t.lower()
+    if any(k in low for k in (
+        "代码", "源码", "补丁", "重构", "修复", "实现", "函数", "模块", "脚本",
+        ".py", "py_compile", "pytest", "单元测试", "bug", "接口", "程序", "热重载",
+    )):
+        return "code"
+    if any(k in low for k in (
+        "产物", "导出", "生成文件", "生成报告", "生成文档", "写入文件", "写出",
+        "保存为", "落盘", ".docx", ".xlsx", ".pdf", ".json", ".csv",
+    )):
+        return "artifact"
+    if any(k in low for k in ("调研", "研究", "核对", "分析", "查阅", "搜索", "梳理", "评估", "检查")):
+        return "research"
+    if any(k in low for k in ("文档", "报告", "readme", "说明")):
+        return "docs"
+    return "general"
+
+
+def route_hint_for(goal: str, target: str = "") -> str:
+    """按目标类型返回单条执行路由提示（插件路由绝不提 self_evolve 字样）。"""
+    kind = target or classify_target(goal)
+    if kind == "plugin":
+        return (
+            "目标路由（插件改造）：用 edit_file 改插件源码 → py_compile / pytest 验证 → "
+            "plugin_manage(action=\"reload\", plugin_id=\"<id>\") 热重载；不要修改主程序文件。"
+        )
+    if kind == "main":
+        return (
+            "目标路由（主程序改动）：能被编译/测试证明的用 self_evolve（tier=auto 小改动自动合入）；"
+            "需要人工取舍的用 create_evolution。"
+        )
+    if kind == "docs":
+        return "目标路由（文档/报告）：直接 write_file 写到工作区，并给出产物路径。"
+    return ""
 
 # 任务队列：条件变量保护，等待槽位时不持 _WRITE_LOCK（避免与落盘互锁）。
 _QUEUE_COND = threading.Condition(threading.RLock())
@@ -75,8 +161,11 @@ PLANNER_PROMPT = (
     "用户明确说不需要确认/全自动时，不要把「先确认/等用户批准」写成步骤；直接执行并验收。"
     "步骤要具体到能判断是否完成；不要写“继续处理”这类空话。"
     "可并行、互不依赖的步骤给同一个 parallel_group；确实要等前一步结果的，用 depends_on 写前置步骤编号（从 1 开始）。"
+    "每步加 step_type：research（只读调研/核对，允许纯文字证据）/ docs（文档）/ code（改代码，需 verify_path 或结构化验收）/ artifact（产出文件，需可核验产物）。"
+    "按目标类型选路：插件（data/workspace/plugins/ 下源码）用 edit_file 改源码 + py_compile/pytest + plugin_manage(action=\"reload\")；"
+    "主程序可被编译/测试证明的用 self_evolve；需要人工取舍的用 create_evolution；文档直接写工作区。"
     "同时给出 strategy：code/docs/data/research/general 之一。"
-    "只输出 JSON：{\"strategy\":\"...\",\"steps\":[{\"title\":\"...\",\"depends_on\":[],\"parallel_group\":\"\"}]}；"
+    "只输出 JSON：{\"strategy\":\"...\",\"steps\":[{\"title\":\"...\",\"step_type\":\"code\",\"depends_on\":[],\"parallel_group\":\"\"}]}；"
     "不需要时 {\"steps\":[]}"
 )
 
@@ -242,6 +331,10 @@ def _norm_step(step: Any, idx: int) -> Dict[str, Any]:
         out["verification"] = {}
     if str(out.get("status") or "") not in STEP_ACTIVE_STATUSES + DONE_STATUSES:
         out["status"] = "pending"
+    _st = str(out.get("step_type") or "").strip().lower()
+    out["step_type"] = _st if _st in STEP_TYPES else "general"
+    if not isinstance(out.get("audit"), list):
+        out["audit"] = []
     return out
 
 
@@ -283,6 +376,7 @@ class TaskPlan:
     artifacts: List[Dict[str, Any]] = field(default_factory=list)
     rollbacks: List[Dict[str, Any]] = field(default_factory=list)
     touched_paths: List[str] = field(default_factory=list)
+    audit: List[Dict[str, Any]] = field(default_factory=list)
     finalized: bool = False  # 收尾是否已执行；与 status 解耦，避免提前 completed 误判
 
     def __post_init__(self):
@@ -313,11 +407,13 @@ class TaskPlan:
         self.artifacts = [a for a in (self.artifacts or []) if isinstance(a, dict)][:200]
         self.rollbacks = [r for r in (self.rollbacks or []) if isinstance(r, dict)][:100]
         self.touched_paths = [str(p) for p in (self.touched_paths or []) if p][:200]
+        self.audit = [a for a in (self.audit or []) if isinstance(a, dict)][-200:]
         self.refresh_dependencies()
 
     # -- 查询 --
     def done_count(self) -> int:
-        return sum(1 for s in self.steps if s.get("status") == "done")
+        # retrying：已验收过、经 control(retry) 重开正在重做；计入进度分子避免展示回退
+        return sum(1 for s in self.steps if s.get("status") in ("done", "retrying"))
 
     def failed_count(self) -> int:
         return sum(1 for s in self.steps if s.get("status") in ("failed", "blocked"))
@@ -367,6 +463,7 @@ class TaskPlan:
                 {
                     "id": s.get("id"),
                     "title": s.get("title", ""),
+                    "step_type": s.get("step_type", "general"),
                     "status": s.get("status", "pending"),
                     "depends_on": s.get("depends_on", []),
                     "parallel_group": s.get("parallel_group", ""),
@@ -388,6 +485,7 @@ class TaskPlan:
             "artifacts": list(self.artifacts),
             "rollbacks": list(self.rollbacks),
             "touched_paths": list(self.touched_paths),
+            "audit": list(self.audit),
             "finalized": bool(self.finalized),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -408,6 +506,7 @@ class TaskPlan:
             "artifacts": self.artifacts,
             "rollbacks": self.rollbacks,
             "touched_paths": self.touched_paths,
+            "audit": self.audit,
             "finalized": bool(self.finalized),
         }
 
@@ -427,6 +526,7 @@ class TaskPlan:
             artifacts=list(data.get("artifacts") or []),
             rollbacks=list(data.get("rollbacks") or []),
             touched_paths=list(data.get("touched_paths") or []),
+            audit=list(data.get("audit") or []),
             finalized=bool(data.get("finalized", False)),
         )
 
@@ -452,6 +552,12 @@ class TaskPlan:
                 break
         if target is None:
             return False, f"错误：步骤 {step} 不存在（共 {len(self.steps)} 步）"
+
+        if target.get("status") == "done" and status == "failed":
+            return False, (
+                f"错误：第 {step} 步已验收完成（done），不能直接改标失败；"
+                f"确需重做请调用 control(retry, step={step}, reason=\"...\") 重新进入进行中并留下审计记录。"
+            )
 
         target["updated_at"] = _now()
         if verification is not None:
@@ -987,6 +1093,31 @@ def verify_evidence(evidence: str, verify_path: str = "",
     return ok, result, "；".join(checks) if checks else "仅提交文字证据"
 
 
+_VERIFY_SPEC_KEYS = (
+    "path", "expect_type", "expect_contains", "expect_not_contains", "expect_headings",
+    "expect_tables", "min_size", "json_keys", "min_len",
+)
+
+
+def _has_verifiable_spec(verify_path, verification):
+    """code / artifact 步骤是否提供了真正的可核验产物（路径或至少一项检查规则）。"""
+    if str(verify_path or "").strip():
+        return True
+    spec = verification
+    if isinstance(spec, str) and spec.strip():
+        try:
+            spec = json.loads(spec)
+        except Exception:
+            return True  # 非法 JSON 交给 verify_evidence 报具体错
+    if not isinstance(spec, dict) or not spec:
+        return False
+    for key in _VERIFY_SPEC_KEYS:
+        val = spec.get(key)
+        if val not in (None, "", [], {}):
+            return True
+    return False
+
+
 def complete_step(plan_id: str, step: int, status: str, evidence: str,
                   verification: Optional[Dict[str, Any]] = None,
                   verify_path: str = "") -> Tuple[Optional[TaskPlan], str]:
@@ -1001,11 +1132,20 @@ def complete_step(plan_id: str, step: int, status: str, evidence: str,
         check_text = ""
         final_status = status
         final_evidence = str(evidence or "").strip()
+        _target = next((s for s in plan.steps if int(s.get("id") or 0) == int(step or 0)), None)
+        _stype = str((_target or {}).get("step_type") or "general").lower()
+        # P0-2：code / artifact 步骤强制可核验产物，缺失直接拒收（不进入 failed、不累计 attempts）
+        if is_done and _target is not None and _stype in VERIFIED_STEP_TYPES:
+            if not _has_verifiable_spec(verify_path, verification):
+                return plan, (
+                    f"错误：第 {step} 步类型为 {_stype}，需要可核验产物，已拒收 done。"
+                    "请传 verify_path（产物文件/目录路径）或 verification"
+                    "（如 {\"path\": \"...\", \"expect_contains\": [\"...\"]}）后重新调用 task_step_done。"
+                )
         if is_done:
             passed, check_result, check_text = verify_evidence(final_evidence, verify_path, verification)
             if not passed:
                 final_status = "failed"
-                _target = next((s for s in plan.steps if int(s.get("id") or 0) == int(step or 0)), None)
                 _cand = _keyword_candidates((_target or {}).get("title") or "")
                 _hint = f"；可参考关键词候选：{'、'.join(_cand)}" if _cand else ""
                 final_evidence = f"{final_evidence}\n[验收失败] {check_text}{_hint}"[:500]
@@ -1014,6 +1154,8 @@ def complete_step(plan_id: str, step: int, status: str, evidence: str,
         if not ok:
             return plan, msg
         save(plan)
+        if check_text == "仅提交文字证据":
+            check_text = "文字证据（未做结构化检查）"
         suffix = f"；验收：{check_text}" if check_text else ""
         art_msg = ""
         artifact_path = str(verify_path or (verification or {}).get("path") or "") if isinstance(verification, dict) else str(verify_path or "")
@@ -1077,17 +1219,40 @@ def control(plan_id: str, action: str, step: int = 0,
             if target is None:
                 return plan, f"错误：步骤 {step} 不存在"
             if act == "retry":
-                target.update({
-                    "status": "pending",
-                    "evidence": "",
-                    "verification": {},
-                    "attempts": 0,
-                    "last_error": "",
-                    "updated_at": _now(),
-                })
+                was_done = target.get("status") == "done"
+                prev_status = str(target.get("status") or "")
+                prev_updated = str(target.get("updated_at") or "")
+                if was_done:
+                    # P0-2：已完成步骤重开只走 control(retry)，进入 retrying；进度分子不倒退
+                    target.update({
+                        "status": "retrying",
+                        "evidence": "",
+                        "verification": {},
+                        "attempts": 0,
+                        "last_error": "",
+                        "updated_at": _now(),
+                    })
+                    plan.audit.append({
+                        "at": _now(), "action": "reopen_done_step", "step": int(step or 0),
+                        "prev_status": prev_status, "done_at": prev_updated or "未知",
+                        "reason": reason or "未填写原因",
+                        "who": "user_or_control",
+                    })
+                    plan.audit = plan.audit[-200:]
+                    msg = f"第 {step} 步原已验收完成，现重开为进行中（retrying），已写入审计轨迹；完成后需重新验收"
+                else:
+                    target.update({
+                        "status": "pending",
+                        "evidence": "",
+                        "verification": {},
+                        "attempts": 0,
+                        "last_error": "",
+                        "updated_at": _now(),
+                    })
+                    msg = f"第 {step} 步已重置，可重新执行"
                 if plan.status in TERMINAL_STATUSES or plan.status == "blocked":
                     plan.status = "running"
-                msg = f"第 {step} 步已重置，可重新执行"
+                plan._sync_status()
             else:
                 if target.get("status") == "skipped":
                     return plan, f"第 {step} 步已跳过"
@@ -1394,7 +1559,7 @@ def _explicit_steps(goal: str) -> List[Dict[str, Any]]:
         seg = re.split(r"每完成一步|每一步都|注意[:：]|请立即用", seg)[0]
         seg = seg.strip(" \t\r\n：:，,；;。！!、")
         if len(seg) >= 4:
-            out.append({"id": len(out) + 1, "title": seg[:120]})
+            out.append({"id": len(out) + 1, "title": seg[:120], "step_type": infer_step_type(seg)})
     return out if len(out) >= 2 else []
 
 
@@ -1409,7 +1574,7 @@ def _heuristic_steps(goal: str) -> List[Dict[str, Any]]:
         for t in titles[:8]:
             t = t.strip(" \t\r\n：:，,；;。！!、")
             if len(t) >= 4:
-                out.append({"id": len(out) + 1, "title": t[:120]})
+                out.append({"id": len(out) + 1, "title": t[:120], "step_type": infer_step_type(t)})
         return out if len(out) >= 2 else []
 
     numbered = []
@@ -1488,8 +1653,33 @@ def _parse_steps(text: str, goal: str) -> Tuple[List[Dict[str, Any]], str]:
             if isinstance(s, dict):
                 item["depends_on"] = _norm_ids(s.get("depends_on") or [])
                 item["parallel_group"] = str(s.get("parallel_group") or "")[:60]
+                _st = str(s.get("step_type") or "").strip().lower()
+                if _st in STEP_TYPES:
+                    item["step_type"] = _st
+            item.setdefault("step_type", infer_step_type(title))
             out.append(item)
     return out, strategy
+
+
+def _apply_target_route(steps: List[Dict[str, Any]], goal: str) -> List[Dict[str, Any]]:
+    """按目标类型归一规划结果（P1-1）：插件任务去掉 self_evolve 文案，补齐 step_type。"""
+    kind = classify_target(goal)
+    out: List[Dict[str, Any]] = []
+    for s in steps or []:
+        item = dict(s) if isinstance(s, dict) else {"title": str(s or "")}
+        title = str(item.get("title") or "")
+        if kind == "plugin":
+            if "self_evolve" in title or "create_evolution" in title:
+                title = re.sub(
+                    r"(?:self_evolve|create_evolution)(?:\([^)]*\))?",
+                    "plugin_manage(action=\"reload\")",
+                    title,
+                )
+                item["title"] = title[:120]
+        _st = str(item.get("step_type") or "").strip().lower()
+        item["step_type"] = _st if _st in STEP_TYPES else infer_step_type(title)
+        out.append(item)
+    return out
 
 
 def create(client, goal: str, session_id: str, priority: Optional[int] = None, on_stage=None) -> TaskPlan:
@@ -1545,6 +1735,7 @@ def create(client, goal: str, session_id: str, priority: Optional[int] = None, o
         steps, strategy = _parse_steps("".join(parts), goal_safe)
     if not steps:
         steps = _heuristic_steps(goal_safe)
+    steps = _apply_target_route(steps, goal_safe)
     plan_id = uuid.uuid4().hex[:12]
     if steps:
         capture_workspace_baseline(plan_id)
@@ -1635,6 +1826,7 @@ def replan_remaining(client, plan: TaskPlan) -> Tuple[Optional[TaskPlan], bool]:
         logger.warning("剩余步骤重规划失败：%s", e)
         return plan, False
     fresh, _strategy = _parse_steps("".join(parts), plan.goal)
+    fresh = _apply_target_route(fresh, plan.goal)
     if not fresh:
         return plan, False
     ids = [int(s.get("id") or 0) for s in undone]
@@ -1667,9 +1859,12 @@ def render_prompt(plan: TaskPlan) -> str:
         f"目标：{plan.goal}",
         f"执行策略：{plan.strategy}；优先级：{plan.priority}",
     ]
+    _route = route_hint_for(plan.goal)
+    if _route:
+        lines.append(_route)
     lines.append("步骤（依赖未满足的标为 waiting，暂时不要执行）：")
     for s in plan.steps:
-        mark = {"done": "✓", "skipped": "↷", "failed": "✕", "blocked": "!", "waiting": "⧗"}.get(s.get("status"), "○")
+        mark = {"done": "✓", "skipped": "↷", "failed": "✕", "blocked": "!", "waiting": "⧗", "retrying": "↻"}.get(s.get("status"), "○")
         deps = _norm_ids(s.get("depends_on") or [])
         dep_text = f"，依赖 {','.join(str(d) for d in deps)}" if deps else ""
         group = str(s.get("parallel_group") or "")
@@ -1685,8 +1880,10 @@ def render_prompt(plan: TaskPlan) -> str:
         "3. 同一个 parallel_group 且无依赖关系的步骤可以在同一轮里批量执行，但每一步都要分别调用 task_step_done 验收。",
         "4. waiting 步骤要等它依赖的步骤 done/skipped 后再执行；某步失败只影响依赖它的步骤，其余分支继续。",
         "5. 某步失败时调用 task_step_done(status=\"failed\", evidence=\"失败原因\")；同一错误最多自动重试 "
-        f"{MAX_STEP_ATTEMPTS} 次，仍失败会阻塞该分支并可能触发剩余步骤重规划。",
-        "6. 完成后汇总产物与验收证据；被用户暂停/取消的计划不得继续执行。",
+        f"{MAX_STEP_ATTEMPTS} 次，仍失败会阻塞该分支并可能触发剩余步骤重规划。已验收完成(done)的步骤不得改标 failed。",
+        "6. step_type 为 code / artifact 的步骤必须提供 verify_path 或结构化 verification，否则拒收；"
+        "research / docs / general 才允许纯文字证据。",
+        "7. 完成后汇总产物与验收证据；被用户暂停/取消的计划不得继续执行。",
     ]
     return "\n".join(lines)
 

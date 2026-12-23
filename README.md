@@ -63,6 +63,15 @@
 | 🧠 知识与任务 | `knowledge_index/search` · `recall_session` · `task_checkpoint_save/load` · `run_workflow` |
 | 🔧 系统与基础 | `get_date` · `get_weather` · `notify_desktop` · `git` · `usage_report` · `list_my_capabilities` · `create_evolution` · `self_evolve` |
 
+### 自我改进 / 任务目标路由表（按改动对象选唯一入口）
+
+| 改动对象 | 唯一入口 |
+|---|---|
+| 插件（data/workspace/plugins/<id>/ 源码） | edit_file 改源码 → py_compile / pytest → plugin_manage(action="reload") 热重载 |
+| 主程序（可被编译/测试证明） | self_evolve（小改动用 tier=auto 自动合入并给回滚点） |
+| 主程序（架构/依赖/授权取舍，无法自动证明） | create_evolution（只写提案，交人拍板） |
+| 文档 / 报告 | write_file 写到工作区，不走进化分支 |
+
 ### 几个代表性能力
 
 - **🎬 一键成片** `mv_compose`：分镜 → 出图 → 配音 → 运镜/转场/字幕/BGM 合成，从素材直接到成片。
@@ -125,7 +134,7 @@
 - **入口**：`web_app.py`（唯一入口）——启动本地 API + 自动打开浏览器 + 系统托盘常驻；`--server` 无头 API，`--no-tray` / `--no-browser` 可选。
 - **数据目录**：默认 `<程序目录>\data\`（可用 `WHALETALK_DATA_DIR` 覆盖；只读盘时回退 `~/Documents/WhaleTalk`），配置 / 会话 / 统计 / 快照都在此，API Key 经 DPAPI 加密。
 - **安全**：仅 `127.0.0.1` 监听 + Bearer token；默认自由权限（黑名单为唯一限制来源 + 一键全放行）。
-- **规模**：171 工具（11 组）· 114 个 `/v1` 路由 · 后端 146 个 pytest 文件 / 1429 用例 · 前端 48 个 node 套件（自动发现，`npm test` 全跑）。
+- **规模**：171 工具（11 组）· 114 个 `/v1` 路由 · 后端 150 个 pytest 文件 / 1452 用例 · 前端 48 个 node 套件（自动发现，`npm test` 全跑）。
 
 ---
 
@@ -143,7 +152,7 @@ python bootstrap.py --offline --wheel-dir wheels   # 内网离线安装
 python bootstrap.py build         # 打包为 dist\WhaleTalk.exe
 
 # 方式二：手动（技术用户）
-pip install -r requirements.txt     # 完整默认依赖（33 项 = 硬核心 openai/httpx + 31 项能力依赖）
+pip install -r requirements.txt     # 完整默认依赖（34 项 = 硬核心 openai/httpx + 32 项能力依赖）
 pip install -r requirements-core.txt  # 最小硬核心（仅 openai/httpx；其余能力缺失时对应工具提示安装）
 python web_app.py                 # 启动本地服务 + 打开浏览器 + 托盘常驻（推荐）
 python web_app.py --server        # 仅启动 API 服务（终端常驻，供远程/开发）
@@ -153,7 +162,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 要求：**Python 3.11+，Windows 10/11**。首次启动会自动准备环境：
 
 - **`bootstrap.py` 逐包自举**：建 `.venv` → 按 `requirements.txt` **逐包**安装（单包失败不阻断其余，超时/重试兜底）→ 启动；安装前做代理预检，系统代理已配置但不可达时自动绕过直连（避免 pip 继承死代理导致全量失败）。
-- **核心组件**零操作自动安装（进度条 + 实时日志），装完自动进入主界面；`requirements.txt` 与 `deps.AUTO_INSTALL_DEPS` 严格一致（硬核心仅 `requirements-core.txt` 的 2 项，其余 31 项为按能力域分层的能力依赖，缺失时对应工具显式报错/引导安装）。
+- **核心组件**零操作自动安装（进度条 + 实时日志），装完自动进入主界面；`requirements.txt` 与 `deps.AUTO_INSTALL_DEPS` 严格一致（硬核心仅 `requirements-core.txt` 的 2 项，其余 32 项为按能力域分层的能力依赖，缺失时对应工具显式报错/引导安装）。
 - **音乐 MV（`mv_produce`）**：**鲸语自建原生引擎 `mv_engine.py`（默认，不依赖任何外部程序）**——本地完成音频分析（BPM/节拍/能量）+ **声学歌词逐句对轴**（faster-whisper 词级时间戳 + 顺序短语映射）+ 卡点分镜 + 确定性 PIL 帧渲染 + ffmpeg 合成；`engine=external` 时才调用可选的外部 AI MV 程序（自动探测 / `AI_MV_HOME`）。返回带**对齐自检门禁**的结果——未 PASS 不得宣称完成。
 - **大型可选能力**（浏览器自动化 / 本地语音转写 / Piper 离线语音 / 二维码识别 / RAR 解压）不强制安装，进入程序后在**设置 → 🔌 可选能力**按需一键装。
 - **前端自动构建**：检测到 `webui/dist` 缺失或源码更新时自动执行 `npm ci/install && npm run build`；打包版已内置前端，无需 Node。前端单独开发：`cd webui && npm i && npm run dev`。

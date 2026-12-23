@@ -239,6 +239,30 @@ class PluginContext:
         return path
 
 
+def _describe_action(fn, name):
+    """从动作函数提取简短描述与参数名（供宿主的 plugin_info.actions 展示）。"""
+    desc = ""
+    try:
+        doc = inspect.getdoc(fn) or ""
+        desc = doc.strip().splitlines()[0].strip() if doc.strip() else ""
+    except Exception:  # noqa: BLE001 - 文档提取失败不影响注册
+        desc = ""
+    params = []
+    try:
+        sig = inspect.signature(fn)
+        for p in list(sig.parameters.values())[2:]:
+            if p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+                continue
+            params.append({
+                "name": p.name,
+                "required": p.default is inspect.Parameter.empty,
+            })
+    # silent-except: 动作函数签名无法内省时只返回名称/描述，不阻断注册
+    except (TypeError, ValueError):
+        pass
+    return {"name": str(name), "description": desc[:200], "params": params[:20]}
+
+
 class Plugin:
     def __init__(self, plugin_id=None):
         self.plugin_id = str(plugin_id or os.environ.get("WHALETALK_PLUGIN_ID") or "plugin")
@@ -246,6 +270,8 @@ class Plugin:
         self.data_dir = os.path.abspath(
             os.environ.get("WHALETALK_PLUGIN_DATA_DIR") or os.path.join(self.plugin_dir, "data"))
         self._actions = {}
+        self._action_meta = {}
+        self._config_migrate_hooks = []
         self._start_hooks = []
         self._stop_hooks = []
         self._write_lock = threading.Lock()
@@ -256,8 +282,14 @@ class Plugin:
         self._running = False
         self.jobs = JobManager()
         # 内置任务动作：插件作者不用每次自己写 job_status / 状态字典 / 轮询协议
-        self._actions.setdefault("__job_status", self._action_job_status)
-        self._actions.setdefault("__job_cancel", self._action_job_cancel)
+        self._register_action("__job_status", self._action_job_status)
+        self._register_action("__job_cancel", self._action_job_cancel)
+        self._register_action("__config_migrate", self._action_config_migrate)
+
+    def _register_action(self, name, fn):
+        key = str(name).strip()
+        self._actions[key] = fn
+        self._action_meta[key] = _describe_action(fn, key)
 
     def ai_complete(self, messages, *, max_tokens=None, temperature=None, timeout=90.0):
         """调用鲸语当前模型：走宿主 host.ai.complete，受 permissions.ai 约束并统一超时。"""
@@ -289,6 +321,24 @@ class Plugin:
             return {"ok": False, "error": "任务不存在"}
         return {"ok": True, "job": job}
 
+    def _action_config_migrate(self, ctx, args):
+        """宿主在 reload 时调用：运行插件 on_config_migrate 钩子迁移旧配置。"""
+        args = args if isinstance(args, dict) else {}
+        old = dict(args.get("config") or {}) if isinstance(args.get("config"), dict) else {}
+        schema = args.get("schema") if isinstance(args.get("schema"), dict) else {}
+        cur = dict(old)
+        for fn in self._config_migrate_hooks:
+            try:
+                res = fn(ctx, dict(cur), schema)
+                if inspect.isawaitable(res):
+                    import asyncio
+                    res = asyncio.run(res)
+                if isinstance(res, dict):
+                    cur = dict(res)
+            except Exception as e:  # noqa: BLE001 - 钩子异常时保留当前配置并记日志
+                self.log(f"on_config_migrate 钩子异常：{type(e).__name__}: {e}", level="error")
+        return {"ok": True, "config": cur}
+
     def _load_config(self):
         path = os.environ.get("WHALETALK_PLUGIN_CONFIG") or os.path.join(self.data_dir, "config.json")
         try:
@@ -302,11 +352,11 @@ class Plugin:
     def action(self, name=None):
         def deco(fn):
             key = str(name or fn.__name__).strip()
-            self._actions[key] = fn
+            self._register_action(key, fn)
             return fn
         if callable(name):
             fn = name
-            self._actions[fn.__name__] = fn
+            self._register_action(fn.__name__, fn)
             return fn
         return deco
 
@@ -328,6 +378,13 @@ class Plugin:
     def on_stop(self, fn=None):
         def deco(f):
             self._stop_hooks.append(f)
+            return f
+        return deco(fn) if callable(fn) else deco
+
+    def on_config_migrate(self, fn=None):
+        """可选钩子：fn(ctx, old_config, schema) -> new_config；reload 时用于自定义配置迁移。"""
+        def deco(f):
+            self._config_migrate_hooks.append(f)
             return f
         return deco(fn) if callable(fn) else deco
 
@@ -407,7 +464,8 @@ class Plugin:
                 self.log(f"on_start 钩子异常：{type(e).__name__}: {e}", level="error")
         self._send({"jsonrpc": "2.0", "method": "ready",
                     "params": {"protocol": PROTOCOL, "plugin_id": self.plugin_id,
-                               "actions": sorted(self._actions)}})
+                               "actions": sorted(self._actions),
+                               "action_meta": dict(self._action_meta)}})
         try:
             for raw in sys.stdin:
                 line = str(raw or "").strip()

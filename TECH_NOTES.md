@@ -33,7 +33,7 @@ DeepSeek 已把全部模型升级为**单一原生多模态模型**，本产品�
 
 Windows 本地 AI 桌面智能体，深度适配 DeepSeek V4 API。核心能力：thinking 思考模式、171 项 Agent 工具（smart_tools 按需调取）、多模态视觉、百万 token 长上下文自动压缩、自我进化（提案分支 + git 分支实施）、能力包体系（取代已移除的 .wtplugin v2 插件体系）、公众号自动写作。
 
-- 运行时：Python 3.11+（开发 3.12/3.15）。**硬核心依赖仅 `openai` / `httpx`**（`requirements-core.txt`，顶层 import，缺则无法启动）；其余 31 项能力依赖按能力域分层列在 `requirements.txt`（`deps.AUTO_INSTALL_DEPS`，bootstrap 默认安装；缺失时对应工具显式报错/引导安装）；重型可选见 `deps.HEAVY_DEPS` 与设置页「可选能力」
+- 运行时：Python 3.11+（开发 3.12/3.15）。**硬核心依赖仅 `openai` / `httpx`**（`requirements-core.txt`，顶层 import，缺则无法启动）；其余 32 项能力依赖按能力域分层列在 `requirements.txt`（`deps.AUTO_INSTALL_DEPS`，bootstrap 默认安装；缺失时对应工具显式报错/引导安装）；重型可选见 `deps.HEAVY_DEPS` 与设置页「可选能力」
 - API 层：标准库 `http.server.ThreadingHTTPServer`（**无 Flask/无框架**）
 - 前端：React 19 + Vite 8（`webui/`），无 UI 框架，纯 CSS 变量主题
 
@@ -281,7 +281,7 @@ text → longTextUtil.unwrapLongText（解除 @long-text 包装）
 
 - **CI**（.github/workflows/ci.yml）：`check`（`ruff check .` 全量 + 入口 py_compile + 依赖/发布门禁）· `test-backend`（`pytest tests/` 全量 + `check_docs`，依赖 `requirements-dev.txt` 锁 pytest 版本）· `webui`（npm ci + build + `npm test` 全部 node 套件 + perf 基准）· 门禁 job（`tools/audit_tools.py --strict` / `tools/validate_tools.py` / `tools/island_check.py` / `tools/check_silent_except.py` / `tools/check_tool_budget.py` / `tools/check_deps.py --check`）· `e2e`（启动/交互冒烟）。pytest 的 `addopts=-p no:asyncio` 在 `pyproject.toml` 固化，本地与 CI 行为一致
 - **本地门禁**：`tools/audit_tools.py`（六层一致性，error 级 `--strict` 返回非 0；warn 级仅提示）· `tools/validate_tools.py`（smart_tools 全链路：能力地图 / compact **无损**校验（描述不得被删减）/ schema 可序列化 / 描述保真与参数覆盖 / 数组参数带 items）· `tools/island_check.py`（十层孤岛对账）· `tools/check_docs.py`（README/TECH_NOTES/MODULES 数字与源码一致，`--fix` 自动修正）
-- **依赖**：`deps.py` 三层（硬核心 2 项 = `requirements-core.txt` 的 `openai`/`httpx`；能力依赖 31 项 = `AUTO_INSTALL_DEPS` 默认安装，缺失降级；重型可选 = `HEAVY_DEPS`）；清华源镜像（`WHALETALK_PIP_MIRROR` 可覆盖）；安装前 `guard_pip_proxy` 代理预检——系统代理不可达则设 `NO_PROXY=*` 自动绕过
+- **依赖**：`deps.py` 三层（硬核心 2 项 = `requirements-core.txt` 的 `openai`/`httpx`；能力依赖 32 项 = `AUTO_INSTALL_DEPS` 默认安装，缺失降级；重型可选 = `HEAVY_DEPS`）；清华源镜像（`WHALETALK_PIP_MIRROR` 可覆盖）；安装前 `guard_pip_proxy` 代理预检——系统代理不可达则设 `NO_PROXY=*` 自动绕过
 - **引导**：`bootstrap.py` 跨平台自举（校验版本 / 建 `.venv` / 逐包安装 / 启动），替代批处理（避免 UTF-8 `chcp 65001` 被 cmd 切行 + 一把梭整批失败）
 - **打包**：`python bootstrap.py build` → PyInstaller（WhaleTalk.spec：webui/dist + capabilities 内置；playwright/faster-whisper/PyMuPDF 等大型依赖排除）
 - **备份**：`backup.py` 源码快照（compresslevel=1；排除 .venv/dist/backups/.git 等）

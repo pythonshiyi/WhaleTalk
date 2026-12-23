@@ -215,7 +215,33 @@ def project_info():
                 lines.append(f"- {fn}（{size_txt}{extra}）")
             except Exception:
                 lines.append(f"- {fn}（读取失败）")
-    lines.append("说明：自我改进请用 create_evolution 写入 evolutions/ 分支，勿修改原文件。")
+    try:
+        import task_plan as _tp
+    except Exception:  # noqa: BLE001 - 计划模块不可用时仍返回基础项目信息
+        _tp = None
+    if _tp is not None:
+        ws = str(getattr(permissions, "WORKSPACE_DIR", "") or "")
+        plugin_root = os.path.join(ws, "plugins") if ws else ""
+        detected = []
+        if plugin_root and os.path.isdir(plugin_root):
+            try:
+                detected = sorted(
+                    d for d in os.listdir(plugin_root)
+                    if not d.startswith(".") and os.path.isdir(os.path.join(plugin_root, d))
+                )[:8]
+            except OSError:
+                detected = []
+        if detected:
+            lines.append(
+                f"目标探测：工作区插件源码目录 {plugin_root}（{len(detected)} 个：{'、'.join(detected)}）"
+                "——改插件走下方路由表的「插件」行，不要改主程序文件。"
+            )
+        else:
+            lines.append("目标探测：未发现工作区插件源码（当前改动对象按下方路由表判定）。")
+        lines.append("自我改进/任务目标路由表（按改动对象选唯一入口）：")
+        lines.extend(_tp.ROUTING_TABLE_LINES)
+    else:
+        lines.append("说明：按改动对象选入口——插件用 plugin_manage 热重载；主程序可自动证明用 self_evolve；需人工取舍用 create_evolution；文档写工作区。")
     return "\n".join(lines)
 
 
@@ -1973,13 +1999,13 @@ def create_plugin(name, id="", description="", files=None, manifest=None, ui=Non
             "type": "function",
             "function": {
                 "name": "plugin_manage",
-                "description": "管理已安装的鲸语插件：list/info/install_path/reload/enable/disable/start/stop/uninstall/invoke/config/export。修改源码目录后调用 reload 会自动从源码目录同步并热重载；调用插件动作、查看/修改配置、启停。卸载是破坏性操作：必须先用 ask_user 或向用户文字确认，再传 confirm=true；keep_data 默认 true（保留私有数据），只有用户明确要求彻底删除数据才传 keep_data=false（删除前仍会自动备份到 data/backups/plugin_data/）。",
+                "description": "管理已安装的鲸语插件：list/info/install_from_path(别名 install_path)/reload/enable/disable/start/stop/uninstall/invoke/config/export。install_from_path 是「把 path 的源码目录或 .wtp 安装进鲸语」不是取安装路径；修改源码目录后调用 reload 会自动从源码目录同步并热重载并返回新增/移除的 action 与配置变化；info 会列出已注册 actions 与配置迁移记录。调用插件动作、查看/修改配置、启停。卸载是破坏性操作：必须先用 ask_user 或向用户文字确认，再传 confirm=true；keep_data 默认 true（保留私有数据），只有用户明确要求彻底删除数据才传 keep_data=false（删除前仍会自动备份到 data/backups/plugin_data/）。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "description": "操作：list|info|install_path|reload|enable|disable|start|stop|uninstall|invoke|config|export", "enum": ["list", "info", "install_path", "reload", "enable", "disable", "start", "stop", "uninstall", "invoke", "config", "export"]},
-                        "plugin_id": {"type": "string", "description": "插件 id（除 list/install_path 外必填）"},
-                        "path": {"type": "string", "description": "install_path 时：插件源码目录或 .wtp 路径"},
+                        "action": {"type": "string", "description": "操作：list|info|install_from_path|install_path|reload|enable|disable|start|stop|uninstall|invoke|config|export", "enum": ["list", "info", "install_from_path", "install_path", "reload", "enable", "disable", "start", "stop", "uninstall", "invoke", "config", "export"]},
+                        "plugin_id": {"type": "string", "description": "插件 id（除 list/install_from_path/install_path 外必填）"},
+                        "path": {"type": "string", "description": "install_from_path / install_path 时：插件源码目录或 .wtp 文件路径"},
                         "call_action": {"type": "string", "description": "invoke 时：插件动作名（可省略取第一个触发器）"},
                         "args": {"type": "object", "description": "invoke 时：传给动作的参数对象"},
                         "config": {"type": "object", "description": "config 时：要保存的配置对象；省略则读取当前配置"},
@@ -2023,15 +2049,22 @@ def plugin_manage(action="list", plugin_id="", path="", call_action="", args=Non
                          + ("，" + "，".join(extra) if extra else "") + "）")
         return "\n".join(lines)
     pid = str(plugin_id or "").strip()
-    if act == "install_path":
+    if act in ("install_path", "install_from_path"):
         if not path:
-            return "错误：install_path 需要 path（源码目录或 .wtp 文件路径）"
+            return (
+                "错误：install_from_path（别名 install_path）需要 path（插件源码目录或 .wtp 文件路径），"
+                "它是「把该路径安装进鲸语」不是获取安装路径。正确示例："
+                "plugin_manage(action=\"install_from_path\", path=\"data/workspace/plugins/<id>\", overwrite=true, enable=true)"
+            )
         res = ps.install_from_payload({"path": path, "overwrite": bool(overwrite), "enable": bool(enable)})
         if not res.get("ok"):
             return "错误：插件安装失败：" + str(res.get("error") or "未知错误")
         return _plugin_summary_text(res.get("plugin") or {})
     if not pid:
-        return "错误：plugin_id 必填"
+        return (
+            "错误：plugin_id 必填（除 list/install_from_path/install_path 外）。"
+            "正确示例：plugin_manage(action=\"info\", plugin_id=\"<插件id>\")；先 list 可查看已安装插件 id"
+        )
     if act == "info":
         info = ps.plugin_info(pid)
         if not info:
@@ -2060,7 +2093,12 @@ def plugin_manage(action="list", plugin_id="", path="", call_action="", args=Non
         if isinstance(config, dict):
             res = ps.set_config(pid, config)
         else:
-            res = {"ok": True, "plugin_id": pid, "config": ps.get_config(pid)}
+            _info = ps.plugin_info(pid) or {}
+            res = {
+                "ok": True, "plugin_id": pid, "config": ps.get_config(pid),
+                "config_version": _info.get("config_version", 0),
+                "config_migration": _info.get("config_migration") or [],
+            }
     elif act == "export":
         res = ps.export_plugin(pid)
         if res.get("ok"):
@@ -2076,14 +2114,31 @@ def plugin_manage(action="list", plugin_id="", path="", call_action="", args=Non
             except Exception as e:  # noqa: BLE001
                 return f"错误：写出导出包失败：{e}"
     else:
-        return f"错误：未知 action：{action}"
+        return (
+            f"错误：未知 action：{action}。可用 action：list / info / install_from_path(install_path) / "
+            "reload / enable / disable / start / stop / uninstall / invoke / config / export"
+        )
     if not isinstance(res, dict):
         return str(res)
     if res.get("ok"):
         if act in ("reload", "enable", "disable", "start", "stop"):
             out = _plugin_summary_text(res.get("plugin") or {})
-            if act == "reload" and res.get("synced_from"):
-                out += f"\n已从源码目录同步并热重载：{res['synced_from']}"
+            if act == "reload":
+                if res.get("synced_from"):
+                    out += f"\n已从源码目录同步并热重载：{res['synced_from']}"
+                extra = []
+                if res.get("added_actions"):
+                    extra.append("新增动作：" + "、".join(str(x) for x in res["added_actions"]))
+                if res.get("removed_actions"):
+                    extra.append("移除动作：" + "、".join(str(x) for x in res["removed_actions"]))
+                if res.get("config_keys_changed"):
+                    extra.append("配置变化键：" + "、".join(str(x) for x in res["config_keys_changed"]))
+                if res.get("config_migration"):
+                    parts = [f"{c.get('key')} {c.get('from')} → {c.get('to')}" for c in res["config_migration"] if isinstance(c, dict)]
+                    if parts:
+                        extra.append("配置已按新版本迁移：" + "；".join(parts))
+                if extra:
+                    out += "\n" + "\n".join(extra)
             return out
         return json.dumps(res, ensure_ascii=False, indent=2)
     return "错误：" + str(res.get("error") or res.get("errors") or "操作失败")

@@ -141,6 +141,46 @@ def freeze(direct_reqs: List[Tuple[str, Requirement, str]]) -> int:
     return 0
 
 
+def doc_count_errors(direct_reqs: List[Tuple[str, Requirement, str]],
+                     core_reqs: List[Tuple[str, Requirement, str]]) -> List[str]:
+    """校验 requirements 注释里的依赖数量文案与实际清单一致（P1-4）。
+
+    历史缺陷：注释写「其余 31 项」而 requirements.txt 实际 34 条（硬核心 2 + 能力 32），
+    文案硬编码且无门禁。这里直接从清单计数并核对常见写法，不一致即 CI 报错。
+    """
+    errors: List[str] = []
+    total_n, core_n = len(direct_reqs), len(core_reqs)
+    cap_n = max(0, total_n - core_n)
+    try:
+        core_text = REQUIREMENTS_CORE.read_text(encoding="utf-8")
+    except OSError:
+        core_text = ""
+    m = re.search(r"其余\s*(\d+)\s*项", core_text)
+    if m and int(m.group(1)) != cap_n:
+        errors.append(
+            f"requirements-core.txt 注释写「其余 {m.group(1)} 项」，"
+            f"实际能力依赖为 {cap_n} 项（总 {total_n} - 硬核心 {core_n}）"
+        )
+    try:
+        req_text = REQUIREMENTS.read_text(encoding="utf-8")
+    except OSError:
+        req_text = ""
+    m = re.search(r"完整默认依赖（(\d+)\s*项\s*=\s*硬核心\s*(\d+)\s*项\s*\+\s*能力依赖\s*(\d+)\s*项", req_text)
+    if m:
+        want_total, want_core, want_cap = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if (want_total, want_core, want_cap) != (total_n, core_n, cap_n):
+            errors.append(
+                f"requirements.txt 注释写「{want_total} 项 = 硬核心 {want_core} + 能力依赖 {want_cap}」，"
+                f"实际为 {total_n} 项 = 硬核心 {core_n} + 能力依赖 {cap_n}"
+            )
+    m = re.search(r"其余\s*(\d+)\s*项", req_text)
+    if m and int(m.group(1)) != cap_n:
+        errors.append(
+            f"requirements.txt 注释写「其余 {m.group(1)} 项」，实际能力依赖为 {cap_n} 项"
+        )
+    return errors
+
+
 def check(direct_reqs: List[Tuple[str, Requirement, str]]) -> int:
     errors: List[str] = []
     bad = missing_upper_bounds(direct_reqs)
@@ -161,6 +201,7 @@ def check(direct_reqs: List[Tuple[str, Requirement, str]]) -> int:
                 errors.append(f"requirements-core.txt 的 {raw} 未出现在 requirements.txt（两层漂移）")
             elif by_name[name] != raw:
                 errors.append(f"requirements-core.txt 与 requirements.txt 版本约束不一致：{raw} vs {by_name[name]}")
+        errors.extend(doc_count_errors(direct_reqs, core_reqs))
     lock = load_lock()
     if not lock:
         errors.append("requirements.lock 不存在或为空；运行 python tools/check_deps.py --freeze")

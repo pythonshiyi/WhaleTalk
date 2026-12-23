@@ -12,7 +12,9 @@ testpaths = ["tests"]
 # 禁用 pytest-asyncio 插件：它与部分 pytest 版本组合会在收集阶段抛
 # INTERNALERROR（AttributeError: 'Package' object has no attribute 'obj'），
 # 而本项目测试全部为同步用例。插件不存在时该选项为空操作，安全。
-addopts = "-p no:asyncio"
+addopts = "-p no:asyncio --basetemp=.pytest_tmp"
+# --basetemp=.pytest_tmp：Windows 下默认系统临时目录（%TEMP%/pytest-of-*）偶发 teardown
+# 清理占用/权限 traceback，导致「全部 passed 但退出码 1」。固定到仓库内可写目录规避。
 # 评测夹具目录里是「被试材料」（buggy.py / 数据文件），不是测试用例。
 # 不加这条时，评测跑一遍就会残留一个 test_*.py，导致下一次 `pytest -q` 收集期直接失败。
 norecursedirs = ["tests/eval/fixtures"]

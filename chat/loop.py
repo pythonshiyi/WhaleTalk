@@ -257,27 +257,50 @@ def _message_chars(messages):
     return total
 
 
-def _persist_compacted_tool_result(content, index=0):
-    """旧工具结果被压缩前把全文落盘（long_results），返回路径；失败返回空串。"""
+def _compact_result_ref(content, index=0, tool_name=""):
+    """旧工具结果被压缩前把全文落盘（long_results），返回 (路径, 短id)；失败返回 ("", "")。"""
     try:
         import hashlib
         import os
-        import time
 
         import permissions
         ws = str(getattr(permissions, "WORKSPACE_DIR", "") or "").strip()
         if not ws:
-            return ""
+            return "", ""
         d = os.path.join(ws, "long_results")
         os.makedirs(d, exist_ok=True)
-        digest = hashlib.sha256(str(content).encode("utf-8", "replace")).hexdigest()[:12]
-        fn = f"compact_{index}_{digest}_{int(time.time() * 1000)}.txt"
+        txt = str(content)
+        digest = hashlib.sha256(txt.encode("utf-8", "replace")).hexdigest()[:8]
+        slug = re.sub(r"[^A-Za-z0-9_-]", "", str(tool_name or "result"))[:24] or "result"
+        fn = f"compact_{slug}_{digest}.txt"
         path = os.path.join(d, fn)
-        with open(path, "w", encoding="utf-8", errors="replace") as f:
-            f.write(str(content))
-        return path
+        if not os.path.isfile(path) or os.path.getsize(path) != len(txt.encode("utf-8", "replace")):
+            with open(path, "w", encoding="utf-8", errors="replace") as f:
+                f.write(txt)
+        return path, digest
     except Exception:
-        return ""
+        return "", ""
+
+
+def _persist_compacted_tool_result(content, index=0):
+    """兼容旧调用：返回落盘路径（失败返回空串）。"""
+    return _compact_result_ref(content, index)[0]
+
+
+def _tool_name_map(messages):
+    """从 assistant.tool_calls 建立 tool_call_id -> 工具名 映射（压缩提示里带工具语义名）。"""
+    out = {}
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        for tc in (m.get("tool_calls") or []):
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            name = str(fn.get("name") or "")
+            if name and tc.get("id") is not None:
+                out[str(tc.get("id"))] = name
+    return out
 
 
 def compact_tool_history(messages, *, soft_chars=120000, keep_recent_tools=8, max_old_chars=2400):
@@ -286,7 +309,8 @@ def compact_tool_history(messages, *, soft_chars=120000, keep_recent_tools=8, ma
     背景：一个任务可以有很多轮工具调用，旧工具结果（大段源码/命令输出）每轮都随
     请求重发，prompt 很容易从几万涨到 10 万 token，单次响应越来越慢。超过软阈值时，
     只保留**最近 keep_recent_tools 条**工具结果原文，更早且超长的结果压成「首尾摘要
-    + 压缩提示」；压缩前全文已落盘到工作区 long_results，模型可用 read_file 按行续读。
+    + 压缩提示」；压缩前全文已落盘到工作区 long_results（短 id + 总行数提示），
+    模型可用 ``read_file(path="compact:<id>", start_line=..., max_lines=...)`` 按行续读。
     """
     try:
         soft = int(soft_chars or 0)
@@ -300,6 +324,7 @@ def compact_tool_history(messages, *, soft_chars=120000, keep_recent_tools=8, ma
         return messages
     out = None
     seen_tools = 0
+    tool_names = _tool_name_map(messages)
     for i in range(len(messages) - 1, -1, -1):
         m = messages[i]
         if not isinstance(m, dict) or m.get("role") != "tool":
@@ -312,17 +337,24 @@ def compact_tool_history(messages, *, soft_chars=120000, keep_recent_tools=8, ma
             continue
         if out is None:
             out = list(messages)
-        saved = _persist_compacted_tool_result(c, i)
+        tname = str(m.get("name") or tool_names.get(str(m.get("tool_call_id") or "")) or "result")
+        saved, short_id = _compact_result_ref(c, i, tool_name=tname)
         head_len = cap // 2
         tail_len = cap - head_len
-        saved_hint = (
-            f"全文已存盘：{saved}（用 read_file 按行分段读，勿凭首尾摘要猜中间）；"
-            if saved else ""
-        )
+        total_lines = c.count("\n") + (0 if c.endswith("\n") else 1)
+        # 首部摘要对应到原内容第几行：告诉模型「从哪里续读」而不是只给路径
+        next_line = max(1, c[:head_len].count("\n") + 1)
+        if saved and short_id:
+            saved_hint = (
+                f"全文已存盘：{saved}（可用 read_file(path=\"compact:{short_id}\", "
+                f"start_line={next_line}, max_lines=200) 从第 {next_line} 行续读；共 {total_lines} 行）；"
+            )
+        else:
+            saved_hint = ""
         short = (
             c[:head_len]
-            + f"\n…[旧工具结果已压缩：原 {len(c)} 字符，仅保留首尾摘要；{saved_hint}"
-              "需要细节请用 read_file 重新读取对应文件或重跑最小命令]\n"
+            + f"\n…[旧工具结果已压缩：原 {len(c)} 字符 / {total_lines} 行，仅保留首尾摘要；{saved_hint}"
+              "需要细节请用 read_file 分段续读对应文件或重跑最小命令]\n"
             + c[-tail_len:]
         )
         nm = dict(m)
@@ -346,32 +378,81 @@ _EXPLORATION_TOOLS = frozenset({
 })
 
 
+# 这些工具本身代表「有进展」：运行测试/校验、改动类工具（即便不在探索集合里也算）
+_PROGRESS_TOOLS = frozenset({
+    "run_tests", "run_lint", "verify_project", "verify_files", "git",
+    "edit_file", "write_file", "create_plugin", "plugin_manage",
+    "create_capability", "create_evolution", "self_evolve",
+})
+
+
 class ProgressGuard:
-    """碎片循环护栏（只提醒不拦截）：连续 N 轮只有探索/试探类工具时附效率提醒。
+    """碎片循环护栏（只提醒不拦截）：连续 N 轮没有新信息/产物落地时才附效率提醒。
 
     与 LoopGuard 的区别：LoopGuard 抓「完全相同的调用重复」，本类抓「参数不同、
     但一直没有产物落地」的渐进式碎片循环（如 80 轮 run_python 读文件/打补丁）。
+
+    P2-1：只读核对/调研步骤常被旧逻辑误伤——每轮都在读不同的行窗口，却被算作
+    「只有读取没有产物」。这里把「带具体参数的新调用」（首次读某文件/某行范围）
+    和测试/校验类工具都视为进展：只有反复进行相同读取、没有新信息时才累计提醒。
     """
 
     def __init__(self, threshold=5):
         self.threshold = max(2, int(threshold or 5))
         self.streak = 0
         self.nudges = 0
+        self._seen = set()
 
-    def check(self, tool_calls):
+    def _reset(self):
+        self.streak = 0
+        self._seen.clear()
+
+    @staticmethod
+    def _sig(tc):
+        """只对带具体参数的调用计签名（无参数的重复调用不提供任何新信息）。"""
+        name = str(tc.get("name") or "")
+        args = tc.get("args")
+        if args in (None, "", "{}", "[]") or args == {}:
+            return None
+        try:
+            text = json.dumps(args, ensure_ascii=False, sort_keys=True, default=str) if not isinstance(args, str) else str(args).strip()
+        except (TypeError, ValueError):
+            text = str(args)
+        if not text or text in ("{}", "[]", '""'):
+            return None
+        return (name, text)
+
+    def check(self, tool_calls, step_type=""):
         names = [str(tc.get("name") or "") for tc in (tool_calls or []) if isinstance(tc, dict)]
         if not names:
             return ""
-        # 任一「产物/修改/分发」类工具出现即视为有实际进展，清零连续计数
-        if any(name not in _EXPLORATION_TOOLS for name in names):
+        # 产物/修改/分发/测试类工具出现即视为有实际进展，清零连续计数
+        if any(name not in _EXPLORATION_TOOLS for name in names) or any(name in _PROGRESS_TOOLS for name in names):
+            self._reset()
+            return ""
+        # 只读核对/调研步骤：不提醒（调用方显式传入步骤类型时）
+        if str(step_type or "").lower() in ("research", "docs"):
+            self._reset()
+            return ""
+        new_info = False
+        for tc in tool_calls or []:
+            if not isinstance(tc, dict):
+                continue
+            sig = self._sig(tc)
+            if sig is not None and sig not in self._seen:
+                self._seen.add(sig)
+                new_info = True
+        if new_info:
+            # 本轮读到了尚未见过的新内容/新行范围 → 属于有效核对，不计空转
             self.streak = 0
             return ""
         self.streak += 1
         if self.streak >= self.threshold and (self.streak - self.threshold) % 2 == 0:
             self.nudges += 1
             return (
-                f"\n\n[效率提醒] 已连续 {self.streak} 轮只有读取/试探/运行脚本，没有实际产物落地。"
-                "请停止碎片尝试：改用 read_file（带行范围）读文件、edit_file 或 write_file 直接改文件"
+                f"\n\n[效率提醒] 已连续 {self.streak} 轮只有重复读取/试探/运行脚本，没有新信息或产物落地。"
+                "若你在做只读核对但一直重复同一读取，请直接给出结论；否则请停止碎片尝试："
+                "改用 read_file（带行范围）读文件、edit_file 或 write_file 直接改文件"
                 "（独立的读写操作在同一轮并行发起）；插件开发/更新用 create_plugin / plugin_manage；"
                 "若已掌握足够信息，请直接完成并给出结论，或明确剩余步骤后再批量执行。"
             )

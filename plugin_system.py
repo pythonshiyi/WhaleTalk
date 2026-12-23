@@ -372,7 +372,11 @@ def validate_manifest(manifest):
             if "icon" in ui and not isinstance(ui.get("icon"), str):
                 errs.append("ui.icon 必须是字符串")
 
-    # 配置 schema
+    # 配置 schema / 配置版本
+    cv = manifest.get("config_version")
+    if cv is not None:
+        if isinstance(cv, bool) or not isinstance(cv, int) or cv < 0:
+            errs.append("config_version 必须是非负整数")
     cs = manifest.get("config_schema")
     if cs is not None:
         if not isinstance(cs, dict):
@@ -1205,6 +1209,161 @@ def get_config(plugin_id):
     return cfg
 
 
+def _config_version(manifest):
+    try:
+        return max(0, int((manifest or {}).get("config_version") or 0))
+    except (TypeError, ValueError, AttributeError):
+        return 0
+
+
+def _schema_props(manifest):
+    schema = manifest.get("config_schema") if isinstance((manifest or {}).get("config_schema"), dict) else {}
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    return props if isinstance(props, dict) else {}
+
+
+def _clamp_config_value(value, meta):
+    """按 schema 的 minimum/maximum 钳值。返回 (新值, 是否改动, 原因)。"""
+    if not isinstance(meta, dict):
+        return value, False, ""
+    typ = str(meta.get("type") or meta.get("type", "")).lower()
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value, False, ""
+    if typ not in ("integer", "number", ""):
+        return value, False, ""
+    lo = meta.get("minimum", meta.get("min"))
+    hi = meta.get("maximum", meta.get("max"))
+    new_val, changed, reason = value, False, ""
+    if lo is not None:
+        try:
+            lo_v = float(lo)
+            if float(value) < lo_v:
+                new_val = int(lo_v) if typ == "integer" or isinstance(lo, int) else lo_v
+                changed, reason = True, f"低于下限 {lo}：{value} → {new_val}"
+        # silent-except: schema 的 minimum 不是数字时忽略该边界，不阻断其他迁移
+        except (TypeError, ValueError):
+            pass
+    if hi is not None:
+        try:
+            hi_v = float(hi)
+            if float(new_val) > hi_v:
+                new_val = int(hi_v) if typ == "integer" or isinstance(hi, int) else hi_v
+                changed, reason = True, f"超过上限 {hi}：{value} → {new_val}"
+        # silent-except: schema 的 maximum 不是数字时忽略该边界，不阻断其他迁移
+        except (TypeError, ValueError):
+            pass
+    return new_val, changed, reason
+
+
+def _read_saved_config(plugin_id):
+    cfg_path = os.path.join(plugin_data_dir(plugin_id), "config.json")
+    try:
+        with open(cfg_path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):  # silent-except: 配置缺失/损坏时按无旧值处理
+        return None
+
+
+def _write_saved_config(plugin_id, cfg):
+    cfg_path = os.path.join(plugin_data_dir(plugin_id), "config.json")
+    try:
+        os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
+        import persistence
+        return bool(persistence.atomic_json_write(cfg_path, cfg, compact=True))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("写入插件迁移配置失败 %s：%s", plugin_id, e)
+        return False
+
+
+def _migrate_config_locked(plugin_id, manifest, *, source="reload"):
+    """按新 manifest 的 config_schema 迁移已保存配置（越界 clamp），写回并记 migration_log。
+
+    返回 {"changes": [...], "config": {...}, "version": int}。
+    调用方需持有 _LOCK。
+    """
+    version = _config_version(manifest)
+    props = _schema_props(manifest)
+    saved = _read_saved_config(plugin_id)
+    changes = []
+    migrated = dict(saved) if isinstance(saved, dict) else {}
+    if isinstance(saved, dict):
+        for key, val in list(saved.items()):
+            meta = props.get(key)
+            if not isinstance(meta, dict):
+                continue
+            new_val, changed, reason = _clamp_config_value(val, meta)
+            if changed:
+                migrated[key] = new_val
+                changes.append({
+                    "key": key, "from": val, "to": new_val, "reason": reason,
+                    "config_version": version, "source": source,
+                    "at": datetime.now().isoformat(timespec="seconds"),
+                })
+        if changes:
+            _write_saved_config(plugin_id, migrated)
+    state = _load_state()
+    entry = dict(state.get(plugin_id) or {}) if isinstance(state.get(plugin_id), dict) else {}
+    old_version = entry.get("config_version")
+    need_state = bool(changes) or old_version != version
+    if need_state:
+        if changes:
+            log = list(entry.get("migration_log") or [])
+            log.extend(changes)
+            entry["migration_log"] = log[-50:]
+        entry["config_version"] = version
+        state[plugin_id] = entry
+        _save_state(state)
+    return {"changes": changes, "config": get_config(plugin_id), "version": version}
+
+
+def _known_actions(plugin_id, proc=None):
+    """插件已注册动作清单（优先运行中进程的 ready 上报，其次 state 中的上次上报）。"""
+    proc = proc if proc is not None else _RUNTIMES.get(plugin_id)
+    proc_alive = bool(proc is not None and getattr(proc, "alive", lambda: False)())
+    if proc_alive and isinstance(getattr(proc, "ready_info", None), dict):
+        acts = proc.ready_info.get("actions")
+        if isinstance(acts, list) and acts:
+            return [str(a) for a in acts if str(a or "").strip()]
+    try:
+        entry = _load_state().get(plugin_id)
+        if isinstance(entry, dict) and isinstance(entry.get("last_actions"), list):
+            return [str(a) for a in entry["last_actions"] if str(a or "").strip()]
+    # silent-except: 状态读取失败不影响插件信息展示，返回空 action 清单
+    except Exception:
+        pass
+    return []
+
+
+def _actions_info(plugin_id, proc=None):
+    """返回 [{name, description, params}] 动作清单（供 plugin_info / 报错提示使用）。"""
+    proc = proc if proc is not None else _RUNTIMES.get(plugin_id)
+    names = _known_actions(plugin_id, proc)
+    meta = {}
+    proc_alive = bool(proc is not None and getattr(proc, "alive", lambda: False)())
+    if proc_alive and isinstance(getattr(proc, "ready_info", None), dict):
+        raw = proc.ready_info.get("action_meta")
+        if isinstance(raw, dict):
+            meta = raw
+    if not meta:
+        try:
+            entry = _load_state().get(plugin_id)
+            if isinstance(entry, dict) and isinstance(entry.get("last_action_meta"), dict):
+                meta = entry["last_action_meta"]
+        except Exception:  # noqa: BLE001
+            meta = {}
+    out = []
+    for name in names:
+        m = meta.get(name) if isinstance(meta, dict) else None
+        m = m if isinstance(m, dict) else {}
+        out.append({
+            "name": name,
+            "description": str(m.get("description") or "")[:200],
+            "params": list(m.get("params") or [])[:20] if isinstance(m.get("params"), list) else [],
+        })
+    return out
+
+
 def _check_config_value(value, schema):
     typ = str((schema or {}).get("type") or "").lower()
     if typ == "boolean":
@@ -1299,6 +1458,24 @@ def _activate_locked(plugin_id, manifest, path):
     return {"ok": not errors, "errors": errors, "warnings": warnings}
 
 
+def _record_worker_capabilities_locked(plugin_id, proc):
+    """worker ready 上报后把 actions/action_meta 落到 state，停止后 plugin_info 仍可展示。"""
+    try:
+        info = getattr(proc, "ready_info", None)
+        if not isinstance(info, dict):
+            return
+        acts = [str(a) for a in (info.get("actions") or []) if str(a or "").strip()]
+        meta = info.get("action_meta") if isinstance(info.get("action_meta"), dict) else {}
+        state = _load_state()
+        entry = dict(state.get(plugin_id) or {}) if isinstance(state.get(plugin_id), dict) else {}
+        entry["last_actions"] = acts
+        entry["last_action_meta"] = meta
+        state[plugin_id] = entry
+        _save_state(state)
+    except Exception as e:  # noqa: BLE001 - 能力上报失败不影响启动
+        logger.debug("记录插件动作清单失败 %s：%s", plugin_id, e)
+
+
 def _start_worker_locked(plugin_id, manifest, path):
     existing = _RUNTIMES.get(plugin_id)
     if existing is not None and existing.alive():
@@ -1308,6 +1485,7 @@ def _start_worker_locked(plugin_id, manifest, path):
     ok, err = proc.start()
     if not ok:
         return False, err
+    _record_worker_capabilities_locked(plugin_id, proc)
     return True, ""
 
 
@@ -1411,6 +1589,21 @@ def invoke(plugin_id, action=None, args=None, *, trigger="api", timeout=None):
                     _record_recent(pid, {"at": datetime.now().isoformat(timespec="seconds"), "action": act,
                                          "trigger": str(trigger), "ok": False, "error": err[:300], "duration_ms": 0})
                     return {"ok": False, "plugin_id": pid, "action": act, "error": err}
+    avail_actions = _known_actions(pid, proc)
+    if avail_actions and act not in avail_actions:
+        err = f"插件 {pid} 未注册动作：{act}；可用 action：{', '.join(avail_actions)}"
+        _record_recent(pid, {
+            "at": datetime.now().isoformat(timespec="seconds"), "action": act,
+            "trigger": str(trigger or "api"), "ok": False, "error": err[:300], "duration_ms": round((time.time() - t0) * 1000.0, 1),
+        })
+        if oneshot:
+            try:
+                proc.stop()
+            # silent-except: 未知 action 的 oneshot 清理失败不覆盖真实错误
+            except Exception:
+                pass
+        return {"ok": False, "plugin_id": pid, "action": act, "error": err,
+                "available_actions": avail_actions}
     try:
         res = proc.call(act, call_args, trigger=trigger, timeout=wait_s)
     finally:
@@ -1421,7 +1614,12 @@ def invoke(plugin_id, action=None, args=None, *, trigger="api", timeout=None):
            "duration_ms": dur, "result": res.get("result", "") if res.get("ok") else "",
            "trigger": str(trigger or "api")}
     if not res.get("ok"):
-        out["error"] = str(res.get("error") or "插件执行失败")
+        err = str(res.get("error") or "插件执行失败")
+        if "未注册动作" in err and avail_actions and "可用 action" not in err:
+            err += f"；可用 action：{', '.join(avail_actions)}"
+        out["error"] = err
+        if avail_actions:
+            out["available_actions"] = avail_actions
     _record_recent(pid, {
         "at": datetime.now().isoformat(timespec="seconds"),
         "action": act, "trigger": str(trigger or "api"), "ok": bool(res.get("ok")),
@@ -1680,17 +1878,114 @@ def stop_plugin(plugin_id):
         return {"ok": True, "plugin": plugin_info(pid)}
 
 
+def _reload_diff(old_info, new_info):
+    """热重载前后差异：新增/移除的 action 与配置键变化。"""
+    def _acts(info):
+        out = set()
+        for a in (info or {}).get("actions") or []:
+            if isinstance(a, dict) and a.get("name"):
+                out.add(str(a["name"]))
+            elif isinstance(a, str) and a:
+                out.add(a)
+        return out
+    old_actions, new_actions = _acts(old_info), _acts(new_info)
+    old_cfg = (old_info or {}).get("config") if isinstance((old_info or {}).get("config"), dict) else {}
+    new_cfg = (new_info or {}).get("config") if isinstance((new_info or {}).get("config"), dict) else {}
+    cfg_changed = sorted(k for k in (set(old_cfg) | set(new_cfg)) if old_cfg.get(k) != new_cfg.get(k))
+    return {
+        "added_actions": sorted(new_actions - old_actions),
+        "removed_actions": sorted(old_actions - new_actions),
+        "config_keys_changed": cfg_changed,
+    }
+
+
+def _run_config_migrate_hook_locked(plugin_id, manifest, current_cfg):
+    """调用插件可选钩子 on_config_migrate（经 worker 的 __config_migrate 动作）。
+
+    返回变更列表；无钩子/调用失败一律视为无变更，不影响重载成功。
+    """
+    proc = _RUNTIMES.get(plugin_id)
+    if proc is None or not proc.alive() or "__config_migrate" not in _known_actions(plugin_id, proc):
+        return []
+    props = _schema_props(manifest)
+    version = _config_version(manifest)
+    try:
+        wait_s = min(15.0, float(runtime_spec(manifest).get("timeout") or 10.0))
+        res = proc.call(
+            "__config_migrate",
+            {"config": dict(current_cfg or {}), "schema": {"type": "object", "properties": props}},
+            timeout=wait_s,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.debug("插件配置迁移钩子调用失败 %s：%s", plugin_id, e)
+        return []
+    if not res.get("ok"):
+        return []
+    raw = res.get("result")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return []
+    new_cfg = raw.get("config") if isinstance(raw, dict) else None
+    if not isinstance(new_cfg, dict):
+        return []
+    allowed = set(props.keys()) | set((current_cfg or {}).keys())
+    merged = dict(current_cfg or {})
+    changes = []
+    for key, val in new_cfg.items():
+        if key not in allowed:
+            continue
+        if merged.get(key) != val:
+            changes.append({
+                "key": key, "from": merged.get(key), "to": val,
+                "reason": "on_config_migrate 钩子", "config_version": version,
+                "source": "hook", "at": datetime.now().isoformat(timespec="seconds"),
+            })
+            merged[key] = val
+    if changes:
+        _write_saved_config(plugin_id, merged)
+        state = _load_state()
+        entry = dict(state.get(plugin_id) or {}) if isinstance(state.get(plugin_id), dict) else {}
+        log = list(entry.get("migration_log") or [])
+        log.extend(changes)
+        entry["migration_log"] = log[-50:]
+        state[plugin_id] = entry
+        _save_state(state)
+    return changes
+
+
+def _reload_post_activation_locked(plugin_id, manifest, path):
+    """激活后执行配置迁移 + 可选钩子；若配置有变化则重启 worker 使新配置生效。"""
+    changes = list(_migrate_config_locked(plugin_id, manifest, source="reload")["changes"])
+    hook_changes = _run_config_migrate_hook_locked(plugin_id, manifest, get_config(plugin_id))
+    if hook_changes:
+        changes.extend(hook_changes)
+    if changes:
+        try:
+            _stop_runtime_locked(plugin_id)
+            _RUNTIMES.pop(plugin_id, None)
+            _start_worker_locked(plugin_id, manifest, path)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("配置迁移后重启插件失败 %s：%s", plugin_id, e)
+    return changes
+
+
 def reload_plugin(plugin_id):
-    """热重载：停旧进程/注销旧贡献 → 重读磁盘 manifest → 重新注册并启动。
+    """热重载：停旧进程/注销旧贡献 → 重读磁盘 manifest → 迁移配置 → 重新注册并启动。
 
     若该插件由目录/许愿工具生成安装（state.origin 指向源码目录），先自动从源码目录
     重新打包同步到安装目录——避免「改了源码目录但重载的还是安装目录旧代码」或
     「改了安装目录又被下次安装覆盖」的双份代码漂移。
+
+    返回包含重载前后差异：added_actions / removed_actions / config_keys_changed，
+    以及本次配置迁移记录 config_migration（越界旧值按新 schema clamp 并写回）。
     """
     pid = _safe_id(plugin_id)
     with _LOCK:
         if not os.path.isdir(plugin_dir(pid)):
             return {"ok": False, "error": f"插件不存在：{pid}"}
+        old_info = plugin_info(pid) or {}
         state = _load_state()
         entry = state.get(pid) if isinstance(state.get(pid), dict) else {}
         origin = str(entry.get("origin") or "").strip()
@@ -1701,18 +1996,45 @@ def reload_plugin(plugin_id):
             if not res.get("ok"):
                 return {"ok": False, "error": "从源码目录同步失败：" + str(res.get("error") or "未知错误"),
                         "errors": res.get("errors") or []}
-            return {"ok": True, "plugin": res.get("plugin") or plugin_info(pid), "synced_from": origin}
+            mig_changes = []
+            try:
+                _pid, manifest, p = _load_manifest_for(pid)
+                if _is_enabled(pid):
+                    mig_changes = _reload_post_activation_locked(pid, manifest, p)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("源码同步后配置迁移失败 %s：%s", pid, e)
+            new_info = plugin_info(pid) or res.get("plugin") or {}
+            out = {"ok": True, "plugin": new_info, "synced_from": origin, "config_migration": mig_changes}
+            out.update(_reload_diff(old_info, new_info))
+            return out
         _deactivate_locked(pid, keep_state=True)
         try:
             pid, manifest, p = _load_manifest_for(pid)
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
         if not _is_enabled(pid):
-            return {"ok": True, "plugin": plugin_info(pid)}
+            mig_changes = list(_migrate_config_locked(pid, manifest, source="reload")["changes"])
+            new_info = plugin_info(pid) or {}
+            out = {"ok": True, "plugin": new_info, "config_migration": mig_changes}
+            out.update(_reload_diff(old_info, new_info))
+            return out
+        mig_changes = list(_migrate_config_locked(pid, manifest, source="reload")["changes"])
         res = _activate_locked(pid, manifest, p)
         if not res.get("ok"):
             return {"ok": False, "error": "；".join(res.get("errors") or ["重载失败"])}
-        return {"ok": True, "plugin": plugin_info(pid)}
+        hook_changes = _run_config_migrate_hook_locked(pid, manifest, get_config(pid))
+        if hook_changes:
+            mig_changes.extend(hook_changes)
+            try:
+                _stop_runtime_locked(pid)
+                _RUNTIMES.pop(pid, None)
+                _start_worker_locked(pid, manifest, p)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("配置迁移后重启插件失败 %s：%s", pid, e)
+        new_info = plugin_info(pid) or {}
+        out = {"ok": True, "plugin": new_info, "config_migration": mig_changes}
+        out.update(_reload_diff(old_info, new_info))
+        return out
 
 
 def uninstall_plugin(plugin_id, *, keep_data=False):
@@ -1816,6 +2138,9 @@ def plugin_info(plugin_id, *, include_logs=True):
         "ui": ui_spec(manifest),
         "config_schema": manifest.get("config_schema") if isinstance(manifest.get("config_schema"), dict) else None,
         "config": get_config(pid),
+        "config_version": _config_version(manifest),
+        "config_migration": list(entry.get("migration_log") or [])[-20:],
+        "actions": _actions_info(pid, proc),
         "last_error": getattr(proc, "last_error", "") if proc is not None else "",
         "recent": recent,
     }

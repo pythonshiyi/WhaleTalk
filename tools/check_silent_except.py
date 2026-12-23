@@ -35,6 +35,7 @@ BASELINE = Path(__file__).resolve().parent / "silent_except_baseline.txt"
 # ——393 条里有 3 条来自 `data/workspace/`，CI 上那 3 个文件根本不存在，
 # 于是「基线有、实测无」，门禁在 CI 与本机给出两种结论。
 SKIP_DIRS = {"node_modules", ".git", "dist", "build", "__pycache__", "assets",
+             ".pytest_tmp",
              "experiments", "trust",          # trust/ 是内核快照，不参与门禁
              "evolutions",                    # 用户生成的进化提案，不是仓库源码
              "data", "workspace",             # 运行时产物，非源码
@@ -65,8 +66,13 @@ _OPTIONAL_HINTS = ("import ", "__import__", "find_spec", "ImportError", "ModuleN
 
 def _iter_py(root: Path):
     for p in sorted(root.rglob("*.py")):
-        parts = set(p.parts)
-        if parts & SKIP_DIRS:
+        # 只按「相对 root」的路径判断跳过目录：root 自身位于 .pytest_tmp 等目录下时
+        # （pytest --basetemp=.pytest_tmp 的 tmp_path）不能因此把整个扫描目标跳过。
+        try:
+            rel = p.relative_to(root)
+        except ValueError:
+            rel = p
+        if set(rel.parts) & SKIP_DIRS:
             continue
         yield p
 

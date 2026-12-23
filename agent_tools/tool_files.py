@@ -253,16 +253,77 @@ def _auto_lint(path, timeout=30, cap=6000):
     return f"\n⚠ ruff 静态检查发现问题（已自动运行，请修复）：\n{out}"
 
 
+_COMPACT_REF_RE = re.compile(r"^compact:(.+)$", re.IGNORECASE)
+_COMPACT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
+
+
+def _resolve_compact_ref(ref):
+    """把 ``compact:<id>`` 解析为 WORKSPACE_DIR/long_results/compact_*<id>*.txt。
+
+    返回 None 表示不是 compact 引用；"" 表示是 compact 引用但找不到文件。
+    """
+    m = _COMPACT_REF_RE.match(str(ref or "").strip())
+    if not m:
+        return None
+    cid = m.group(1).strip()
+    if not _COMPACT_ID_RE.match(cid):
+        return ""
+    ws = str(getattr(permissions, "WORKSPACE_DIR", "") or "")
+    if not ws:
+        return ""
+    d = os.path.join(ws, "long_results")
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return ""
+    want = cid.lower()
+    for fn in names:
+        low = fn.lower()
+        if low.startswith("compact_") and low.endswith(".txt") and want in low:
+            return os.path.join(d, fn)
+    return ""
+
+
+def _read_total_lines(path):
+    """快速统计文件总行数（按字节块数换行，避免整文件读入内存）。"""
+    try:
+        count = 0
+        last = b"\n"
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                count += chunk.count(b"\n")
+                last = chunk[-1:]
+        if last != b"\n":
+            count += 1
+        return count
+    except OSError:
+        return 0
+
+
+def _clip_utf8_bytes(text, max_bytes):
+    """把文本截到不超过 max_bytes 个 UTF-8 字节（不切断多字节字符）。"""
+    s = str(text)
+    raw = s.encode("utf-8", "replace")
+    if max_bytes <= 0:
+        return "", bool(s)
+    if len(raw) <= max_bytes:
+        return s, False
+    return raw[:max_bytes].decode("utf-8", "ignore"), True
+
+
 @tool(
         {
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "读取本地文本文件（UTF-8，默认前 100KB，须在允许目录内）；可指定 start_line/max_lines 按行读取超大文件",
+                "description": "读取本地文本文件（UTF-8，默认最多约 16KB/300 行，须在允许目录内）；可指定 start_line/max_lines 按行续读",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "文件绝对路径（须在允许目录内）"},
+                        "path": {"type": "string", "description": "文件绝对路径（须在允许目录内）；或压缩摘要给出的 compact:<短id>"},
                         "start_line": {"type": "integer", "description": "可选：起始行号（从 1 开始，与 max_lines 配合按行读取）"},
                         "max_lines": {"type": "integer", "description": "可选：读取行数上限（默认 200，最大 2000）"},
                     },
@@ -277,10 +338,17 @@ def _auto_lint(path, timeout=30, cap=6000):
 def read_file(path, start_line=None, max_lines=None):
     if not path or len(str(path)) > 512:
         return "错误：路径为空或过长"
-    # 统一解析相对路径（相对工作区）：write_file 一直这么做，read_file 此前把原始
-    # 相对路径直接交给 open()，会按**进程 cwd**（仓库根）解析，导致「刚写进工作区的
-    # 文件读不到」——评测中实测踩到。权限判定与后续 open 必须用同一个绝对路径。
-    p = permissions.resolve(path)
+    display = str(path).strip()
+    compact_hit = _resolve_compact_ref(display)
+    if compact_hit is not None:
+        if not compact_hit:
+            return f"错误：未找到压缩结果 {display}（可能已清理；请重新读取原文件或检查 compact 短 id）"
+        p = compact_hit
+    else:
+        # 统一解析相对路径（相对工作区）：write_file 一直这么做，read_file 此前把原始
+        # 相对路径直接交给 open()，会按**进程 cwd**（仓库根）解析，导致「刚写进工作区的
+        # 文件读不到」——评测中实测踩到。权限判定与后续 open 必须用同一个绝对路径。
+        p = permissions.resolve(path)
     if not p:
         return "错误：路径非法"
     # 与 list_dir / write_file 等一致：所有路径操作先经权限模型判定
@@ -292,8 +360,13 @@ def read_file(path, start_line=None, max_lines=None):
     enc, is_fallback = _detect_text_encoding(p)
     enc_note = f"\n[编码：{enc}]" if is_fallback else ""
     try:
+        _cap = READ_FILE_MAX_BYTES if (READ_FILE_MAX_BYTES and READ_FILE_MAX_BYTES > 0) else None
+        # 留 ~512B 给行号前缀/续读提示/编码标注，保证单次返回整体贴近上限
+        body_budget = max(1024, _cap - 512) if _cap else None
+        total_lines = _read_total_lines(p)
         if start_line is not None or max_lines is not None:
-            # 按行读取（适合超大文件）：start_line 从 1 开始，max_lines 默认 200
+            # 按行读取（适合大文件分页）：start_line 从 1 开始，max_lines 默认 200；
+            # 同时受字节预算约束，超过即停并给出 next_start_line，避免一次读 100KB+ 被压缩。
             try:
                 start = max(1, int(start_line or 1))
                 count = clamp_int(max_lines, 200, lo=1, hi=2000)
@@ -301,12 +374,16 @@ def read_file(path, start_line=None, max_lines=None):
                 return "错误：start_line / max_lines 必须是正整数"
             if start > 1_000_000:
                 return "错误：start_line 过大（超过 100 万行，请缩小范围）"
+            total_lines = _read_total_lines(p)
+            lines = []
+            used = 0
+            has_more = False
+            long_line_clipped = False
             with open(p, encoding=enc, errors="replace") as f:
                 for _ in range(start - 1):
                     f.readline()
                 # readline(上限)：单行可达数百 MB（minified JSON/日志），
-                # 不设上限会一次撑爆内存；超长行截断到 100KB 并标注
-                lines = []
+                # 不设上限会一次撑爆内存；超长行截断到 READ_LINE_MAX 并标注
                 _linecap = READ_LINE_MAX if (READ_LINE_MAX and READ_LINE_MAX > 0) else None
                 for _ in range(count):
                     ln = f.readline(_linecap) if _linecap else f.readline()
@@ -314,9 +391,18 @@ def read_file(path, start_line=None, max_lines=None):
                         break
                     if _linecap and len(ln) >= _linecap and not ln.endswith("\n"):
                         ln = ln.rstrip("\n") + "…[超长行已截断]\n"
+                    ln_bytes = len(ln.encode("utf-8", "replace"))
+                    if body_budget and used + ln_bytes > body_budget:
+                        if not lines:
+                            clipped, _ = _clip_utf8_bytes(ln, max(1, body_budget - 64))
+                            lines.append(clipped.rstrip("\n") + "…[超长行已截断]\n")
+                            long_line_clipped = True
+                        has_more = True
+                        break
                     lines.append(ln)
-                has_more = bool(f.readline(1))
-            lines = [ln for ln in lines if ln != ""]
+                    used += ln_bytes
+                else:
+                    has_more = bool(f.readline(1))
             if not lines:
                 _mark_read(p)
                 return f"（第 {start} 行起无内容）"
@@ -324,20 +410,30 @@ def read_file(path, start_line=None, max_lines=None):
             if not body.endswith("\n"):
                 body += "\n"
             end_line = start + len(lines) - 1
-            prefix = f"[按行读取 {path} 第 {start}-{end_line} 行]\n"
-            more_hint = f"\n[仍有后续内容；next_start_line={end_line + 1}]" if has_more else ""
+            prefix = f"[按行读取 {display} 第 {start}-{end_line} 行 / 共 {total_lines} 行]\n"
+            more_hint = ""
+            if has_more:
+                more_hint = (
+                    f"\n[已截断：仍有后续内容；用 read_file(path=\"{display}\", "
+                    f"start_line={end_line + 1}, max_lines=200) 续读"
+                    + ("；超长单行中间部分未返回" if long_line_clipped else "")
+                    + "]"
+                )
             _mark_read(p)
             return prefix + body + more_hint + enc_note
-        _cap = READ_FILE_MAX_BYTES if (READ_FILE_MAX_BYTES and READ_FILE_MAX_BYTES > 0) else None
-        # 按**字节**读取并按字节截断：文本 read() 的 cap 是字符数，CJK 可读入远超声明上限
+        # 无行范围：按字节读取前 body_budget 字节并明确标注续读行号
+        read_cap = body_budget if body_budget else None
         with open(p, "rb") as f:
-            raw = f.read(_cap) if _cap else f.read()
+            raw = f.read(read_cap + 1) if read_cap else f.read()
+        truncated = bool(read_cap and len(raw) > read_cap)
+        if truncated:
+            raw = raw[:read_cap]
         content = raw.decode(enc, "replace")
-        if _cap and len(raw) >= _cap:
+        if truncated:
             next_line = content.count("\n") + 1
             content += (
-                f"\n[文件较大，已截断前 {_cap} 字节（约读到第 {next_line - 1} 行）；"
-                f"如需后续内容请用 start_line={next_line}&max_lines=200 按行续读]"
+                f"\n[已截断：仅返回前 {len(raw)} 字节（约读到第 {next_line - 1} 行 / 全文共 {total_lines} 行）；"
+                f"用 read_file(path=\"{display}\", start_line={next_line}, max_lines=200) 续读]"
             )
         _mark_read(p)
         return content + enc_note
@@ -870,7 +966,8 @@ def search_local(path, query, max_results=20):
         # 笼统说「目录不存在」会让模型反复重试同一个错。
         if os.path.isfile(p):
             return (f"错误：{p} 是一个文件，不是目录。search_local 检索的是**目录**下的文本内容；"
-                    f"若要读单个文件请用 read_file，若要找文件名请用 find_images/search_local 的父目录。")
+                    f"若要读单个文件请用 read_file(path=\"{p}\")，若要找文件名请用 find_images/search_local 的父目录。"
+                    f"正确示例：search_local(path=\"{os.path.dirname(p)}\", query=\"关键词\")")
         return f"错误：目录不存在：{p}"
     try:
         limit = clamp_int(max_results, 20, lo=1, hi=200)

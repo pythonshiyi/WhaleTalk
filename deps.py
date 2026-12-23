@@ -77,7 +77,7 @@ AUTO_INSTALL_DEPS = [
 # ── 依赖分层（P1-4）────────────────────────────────────────────────────
 # 真正硬核心 = 「启动 + 对话 + 配置 + 安全底线」必需：只有这两个包在主模块顶层被 import，
 # 缺任一则应用无法启动；对应 requirements-core.txt（tools/check_deps.py 校验子集关系）。
-# AUTO_INSTALL_DEPS 其余 31 项为按能力域分层的能力依赖：bootstrap 默认一并安装，
+# AUTO_INSTALL_DEPS 其余 32 项为按能力域分层的能力依赖：bootstrap 默认一并安装，
 # 缺失时对应工具显式报错/引导安装，不影响基础对话；HEAVY_DEPS 则为重型可选（设置页按需装）。
 CORE_IMPORT_NAMES = ("openai", "httpx")
 CORE_DEPS = [d for d in AUTO_INSTALL_DEPS if d[0] in CORE_IMPORT_NAMES]

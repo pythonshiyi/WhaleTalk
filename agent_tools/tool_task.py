@@ -486,7 +486,7 @@ def task_checkpoint_load():
             "type": "function",
             "function": {
                 "name": "task_step_done",
-                "description": "长任务模式：标记计划中的某一步完成/失败，并提交验收证据；没有证据不算完成（同一步证据一次即可，不必重复取证）；可用 step_ids 批量验收多个无依赖步骤",
+                "description": "长任务模式：标记计划中的某一步完成/失败，并提交验收证据；step_type 为 code/artifact 的步骤必须带 verify_path 或结构化 verification（否则拒收），research/docs/general 可只用文字证据；已验收完成(done)的步骤不能直接改标 failed（需在任务中心 control retry 并留审计）；可用 step_ids 批量验收多个无依赖步骤",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -602,8 +602,11 @@ def task_step_done(plan_id="", step=0, status="done", evidence="", verify_path="
         if plan is None:
             return msg
         last_plan, last_msg = plan, msg
-        permissions.audit("task_step_done", f"{plan.plan_id}#{sid}", str(status))
+        if not str(msg).startswith("错误："):
+            permissions.audit("task_step_done", f"{plan.plan_id}#{sid}", str(status))
         results.append(f"第 {sid} 步：{msg}")
+    if len(step_nos) == 1 and results and "：错误：" in results[0]:
+        return results[0].split("：", 1)[1]
     plan = last_plan
     progress = f"进度 {plan.done_count()}/{len(plan.steps)}"
     if len(step_nos) == 1:

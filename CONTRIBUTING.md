@@ -7,7 +7,7 @@
 ## 开发环境 / Dev Setup
 
 - Python 3.11+（推荐 3.12 / 3.15）
-- 安装依赖：`pip install -r requirements.txt`（完整默认 33 项 = 硬核心 `openai` / `httpx` 2 项 + 31 项按能力域分层的能力依赖；最小核心可用 `pip install -r requirements-core.txt`，其余能力缺失时对应工具会显式提示安装）
+- 安装依赖：`pip install -r requirements.txt`（完整默认 34 项 = 硬核心 `openai` / `httpx` 2 项 + 32 项按能力域分层的能力依赖；最小核心可用 `pip install -r requirements-core.txt`，其余能力缺失时对应工具会显式提示安装）
 - 引导/运行：`python bootstrap.py`（建 `.venv` + 逐包装依赖 + 启动；`--no-venv` 复用当前解释器，`check` 只体检，其余参数透传 `web_app.py`）
 - 运行（跳过引导）：`python web_app.py`（本地 API + 自动打开浏览器 + 托盘常驻；首次启动自动构建 WebUI——`webui/dist` 缺失或源码更新时自动 `npm run build`，已构建则跳过，`--no-webui-build` 可跳过）
 - 打包：`python bootstrap.py build`（产出 `dist\WhaleTalk.exe`）
@@ -51,7 +51,7 @@ python tools/check_docs.py             # 文档数字 vs 源码实测
 - 工具声明是**单一事实源**：新增/修改工具只在函数定义处写一次 `@tool()`（`schema` / `groups` / `phrases` / `preactivate` / `hooks`），六层数据由注册表自动生成。随后把工具名加入 `deepseek_client.py` 的 `_TOOL_ORDER`（涉及分组/预激活时再加 `_GROUP_ORDER` / `_HINT_ORDER`），并在域模块 `__all__` 与 `agent_tools/__init__.py.__all__` re-export
 - 新增工具默认**零审批**（blacklist 主导，`approval_actions` 默认空）。仅当设计上确需让用户可选加严时，才把工具名登记入 `permissions` 的 `approval_actions`（blacklist 模式）或 `ACTION_TOOLS`（旧 whitelist 模式），并在变更说明中写明理由；否则不要登记
 - 工具描述要完整说清「做什么 + 关键约束」，**没有长度上限**——smart 模式不截断描述（描述是工具能力的一部分，不得为省 token 删减）；参数描述必须 100% 覆盖；数组参数必须带 `items`（缺则 API 400）
-- 当前 CI（`.github/workflows/ci.yml`）执行 `ruff check .` 全量静态检查 + 入口编译检查 + 依赖/发布门禁 + WebUI 构建 + `pytest tests/`（146 文件 / 1429 用例）+ 工具系统门禁；前端另有 `npm test`（48 个 node 套件）与 `npm run typecheck`。本地改完先跑相关门禁，再 `python -m pytest -q` 与 `cd webui && npm test`。
+- 当前 CI（`.github/workflows/ci.yml`）执行 `ruff check .` 全量静态检查 + 入口编译检查 + 依赖/发布门禁 + WebUI 构建 + `pytest tests/`（150 文件 / 1452 用例）+ 工具系统门禁；前端另有 `npm test`（48 个 node 套件）与 `npm run typecheck`。本地改完先跑相关门禁，再 `python -m pytest -q` 与 `cd webui && npm test`。Windows 本机已在 `pyproject.toml` 的 pytest `addopts` 默认带 `--basetemp=.pytest_tmp`（仓库内可写目录），避免系统临时目录 teardown 清理占用导致「全部 passed 但退出码 1」。
 
 ### 按改动范围分级验证（不要每次都跑全量）
 
