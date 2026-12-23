@@ -616,6 +616,79 @@ def project_scaffold(project_type, name=None, path=None):
     return f"已生成 {ptype} 脚手架：{proj_dir}\n" + "\n".join(f"  {r}" for r in created)
 
 
+_REQ_LINE = re.compile(r"^\s*(?:\(?\d+[\.\)、）]|[-*]\s+)\s*(.+?)\s*$")
+
+
+def _coverage_tokens(text):
+    """抽取覆盖比对用 token：英文/数字词 + 中文整段与 bigram（不依赖分词库）。"""
+    s = str(text or "").lower()
+    toks = set(re.findall(r"[a-z0-9][a-z0-9._%-]{1,}", s))
+    for seg in re.findall(r"[\u4e00-\u9fff]{2,}", s):
+        toks.add(seg)
+        if len(seg) > 2:
+            for i in range(len(seg) - 1):
+                toks.add(seg[i:i + 2])
+    return toks
+
+
+def _numbered_requirements(text):
+    """从目标文本提取编号条款：1. / 1) / 1、/ - 开头的行。"""
+    reqs = []
+    for line in str(text or "").splitlines():
+        m = _REQ_LINE.match(line.strip())
+        if not m:
+            continue
+        body = m.group(1).strip()
+        if len(body) >= 2:
+            reqs.append((len(reqs) + 1, body[:200]))
+    return reqs
+
+
+def _requirement_coverage(goal, steps, reqs=None):
+    """需求条款全覆盖校验：逐条映射到最相近步骤，未映射的明确列出。"""
+    reqs = _numbered_requirements(goal) if reqs is None else reqs
+    if not reqs:
+        return ["覆盖校验：未在目标文本中检测到编号需求条款"], [], {}
+    step_tokens = [_coverage_tokens(s) for s in steps]
+    mapping = {}
+    lines = [f"覆盖校验：目标含 {len(reqs)} 条编号需求"]
+    uncovered = []
+    for rid, body in reqs:
+        rt = _coverage_tokens(body)
+        best, best_score = 0, 0
+        for i, st in enumerate(step_tokens, 1):
+            score = len(rt & st)
+            if score > best_score:
+                best, best_score = i, score
+        if best and best_score > 0:
+            mapping[str(rid)] = best
+            lines.append(f"  {rid}. → 步骤 {best}（{str(steps[best - 1])[:40]}）")
+        else:
+            uncovered.append((rid, body))
+            lines.append(f"  {rid}. → ⚠ 未映射（{body[:60]}）")
+    if uncovered:
+        lines.append(
+            f"⚠ 有 {len(uncovered)} 条需求未映射到任何步骤，请补充步骤或明确标注「不覆盖」："
+        )
+        for rid, body in uncovered[:20]:
+            lines.append(f"  - {rid}. {body[:80]}")
+    return lines, uncovered, mapping
+
+
+def _quote_missing_hint(text):
+    """检测「报价」缺数量/型号/价格字段的歧义，提示按框架交付或先确认。"""
+    g = str(text or "")
+    if "报价" not in g:
+        return ""
+    missing = [k for k in ("数量", "型号", "单价", "价格") if k not in g]
+    if len(missing) >= 2:
+        return (
+            "⚠ 检测到「报价」但缺少 " + "/".join(missing[:4]) +
+            "：请明确是按框架交付（价格栏留空/标待需方确认），还是先向用户确认参数，不要自行编造估价。"
+        )
+    return ""
+
+
 @tool(
         {
             "type": "function",
@@ -690,17 +763,40 @@ def dev_plan(action, title=None, goal=None, steps=None, step_index=None, path=No
             "created_at": datetime.now().isoformat(timespec="seconds"),
             "updated_at": datetime.now().isoformat(timespec="seconds"),
         }
+        goal_text = str(goal or "")
+        reqs = _numbered_requirements(goal_text)
+        cov_lines, uncovered, mapping = _requirement_coverage(
+            goal_text, [s["desc"] for s in plan["steps"]], reqs=reqs
+        )
+        plan["requirement_coverage"] = {
+            "total": len(reqs),
+            "mapped": mapping,
+            "uncovered": [{"id": rid, "text": body} for rid, body in uncovered],
+            "lines": cov_lines,
+        }
         try:
             _write_plan(plan)
         except Exception as e:
             return f"错误：无法写入开发计划到 {plan_path}：{e}"
-        return f"已初始化开发计划「{plan['title']}」（{len(plan['steps'])} 步）\n" + _plan_text(plan)
+        out = f"已初始化开发计划「{plan['title']}」（{len(plan['steps'])} 步）\n" + _plan_text(plan)
+        out += "\n" + "\n".join(cov_lines)
+        hint = _quote_missing_hint(goal_text)
+        if hint:
+            out += "\n" + hint
+        return out
 
     if act == "show":
         plan = load()
         if not plan:
             return "无进行中的开发计划（用 dev_plan init 初始化）"
-        return _plan_text(plan)
+        out = _plan_text(plan)
+        cov = plan.get("requirement_coverage") or {}
+        if cov.get("lines"):
+            out += "\n" + "\n".join(cov.get("lines") or [])
+        hint = _quote_missing_hint(plan.get("goal"))
+        if hint:
+            out += "\n" + hint
+        return out
 
     if act == "step_done":
         plan = load()

@@ -1208,20 +1208,38 @@ def docx_outline(path):
     )
 
 
+def _read_doc_source(source):
+    """读取待转换的 Markdown/文本源文件（source 为空返回 (None, "")）。"""
+    if not str(source or "").strip():
+        return None, ""
+    ok, reason = permissions.check_filesystem(source, write=False)
+    if not ok:
+        return None, reason
+    sp = permissions.resolve(source)
+    if not sp or not os.path.isfile(sp):
+        return None, f"错误：源文件不存在：{source}"
+    try:
+        with open(sp, encoding="utf-8-sig", errors="replace") as f:
+            return f.read(), ""
+    except Exception as e:
+        return None, f"错误：读取源文件失败：{e}"
+
+
 @tool(
         {
             "type": "function",
             "function": {
                 "name": "docx_build",
-                "description": "把 Markdown/数据文本生成为带样式 .docx（标题层级、加粗/斜体/代码、列表、表格 Table Grid、中文字体 EastAsia）；自动清洗 XML 非法字符，生成后自动 docx_check 验收；已有文件先备份 .bak",
+                "description": "把 Markdown/数据文本生成为带样式 .docx（标题层级、加粗/斜体/代码、列表、表格 Table Grid、中文字体 EastAsia）；支持 source 直接读 .md 转 Word；自动清洗 XML 非法字符，生成后自动 docx_check 验收；已有文件先备份 .bak",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": ".docx 输出绝对路径"},
-                        "content": {"type": "string", "description": "Markdown 内容（或整理好的数据文本/表格）"},
+                        "content": {"type": "string", "description": "Markdown 内容（或整理好的数据文本/表格）；与 source 二选一"},
+                        "source": {"type": "string", "description": "可选：源 Markdown 文件路径（传入后自动读取并转换，content 可留空）"},
                         "style": {"type": "string", "description": "可选：样式预设 default/formal/blueprint（默认 default）"},
                     },
-                    "required": ["path", "content"],
+                    "required": ["path"],
                 },
             },
         },
@@ -1229,8 +1247,8 @@ def docx_outline(path):
     phrases='生成带样式 Word 文档并验收',
     preactivate=(('word', 'docx', '生成文档', '导出word', '创建文档'),),
 )
-def docx_build(path, content, style="default"):
-    """Markdown → 带样式 .docx：自动清洗 XML 非法字符 + 生成后 docx_check 验收。"""
+def docx_build(path, content="", style="default", source=""):
+    """Markdown → 带样式 .docx：支持 content 文本或 source 文件路径；生成后 docx_check 验收。"""
     if not str(path or "").strip():
         return "错误：path 必填"
     if not str(path).lower().endswith(".docx"):
@@ -1241,6 +1259,13 @@ def docx_build(path, content, style="default"):
     p = permissions.resolve(path)
     if not p:
         return "错误：path 非法"
+    src_text, serr = _read_doc_source(source)
+    if serr:
+        return serr
+    if src_text is not None:
+        content = src_text
+    if not str(content or "").strip():
+        return "错误：需要提供 content（Markdown 内容）或 source（Markdown 文件路径）"
     try:
         from docx import Document  # noqa: F401
     except ImportError:
@@ -3870,16 +3895,17 @@ def kv_store(action="get", key="", value="", pattern="", ttl_seconds=0):
             "type": "function",
             "function": {
                 "name": "create_doc",
-                "description": "创建文档。.md/.html 原生；.docx 用 python-docx 渲染 Markdown 富文本(标题/加粗/列表/表格/代码)，中文字体自动处理，可设 style。不支持 .pptx/.pdf，分别用 pptx_create/pdf_create",
+                "description": "创建文档。.md/.html 原生；.docx 用 python-docx 渲染 Markdown 富文本(标题/加粗/列表/表格/代码，内置 md→docx 导出)，中文字体自动处理，可设 style；支持 source 直接读取 .md 文件转换。不支持 .pptx/.pdf，分别用 pptx_create/pdf_create",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "文档绝对路径"},
-                        "content": {"type": "string", "description": "文档内容（Markdown 或 HTML 文本）"},
+                        "content": {"type": "string", "description": "文档内容（Markdown 或 HTML 文本）；与 source 二选一"},
+                        "source": {"type": "string", "description": "可选：源文件路径（如 .md）；传入后读取其内容作为 content"},
                         "doc_type": {"type": "string", "description": "md / html / docx，默认按扩展名推断"},
                         "style": {"type": "string", "description": "docx 可选：样式预设 default/formal/blueprint（默认 default）"},
                     },
-                    "required": ["path", "content"],
+                    "required": ["path"],
                 },
             },
         },
@@ -3887,15 +3913,22 @@ def kv_store(action="get", key="", value="", pattern="", ttl_seconds=0):
     phrases='创建文档（md/html/docx）',
     preactivate=(('写', '保存', '创建', '生成'),),
 )
-def create_doc(path, content, doc_type="", style="default"):
+def create_doc(path, content="", doc_type="", style="default", source=""):
     """创建文档：.md/.html 原生；.docx 用 markdown→Word 富文本（标题/加粗/列表/表格/代码/图片）。
-    style 为 docx 样式预设名（default/formal/blueprint 等，可扩展 assets/templates/docx_styles.json）。"""
+    source 可直接指向 .md 文件实现 md→docx 导出；style 为 docx 样式预设名（default/formal/blueprint 等，可扩展 assets/templates/docx_styles.json）。"""
     if not str(path or "").strip():
         return "错误：path 必填"
     ok, reason = permissions.check_filesystem(path, write=True)
     if not ok:
         return reason
     p = permissions.resolve(path)
+    src_text, serr = _read_doc_source(source)
+    if serr:
+        return serr
+    if src_text is not None:
+        content = src_text
+    if not str(content or "").strip() and not str(source or "").strip():
+        return "错误：需要提供 content（文档内容）或 source（源文件路径）"
     ext = (doc_type or "").lower() or os.path.splitext(p)[1].lstrip(".").lower()
     if ext not in ("md", "html", "htm", "docx"):
         return (

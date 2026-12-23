@@ -133,6 +133,38 @@ def _write_with_encoding(path, content, enc):
 _READ_STATE = {}                      # abspath(normcase) -> (mtime_ns, size)
 _READ_STATE_LOCK = threading.Lock()
 
+# 同文件并发写保护：按规范路径串行化 edit_file 的「读-改-写」临界区，
+# 避免两个并行调用都基于旧内容写回导致后写覆盖前写（P0-2）。
+_EDIT_PATH_LOCKS = {}
+_EDIT_ACTIVE = {}                     # key -> 正在写入的调用数（用于提示已串行）
+_EDIT_LOCK_GUARD = threading.Lock()
+
+
+def _edit_path_lock(key):
+    with _EDIT_LOCK_GUARD:
+        lock = _EDIT_PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _EDIT_PATH_LOCKS[key] = lock
+        return lock
+
+
+def _edit_begin(key):
+    """返回是否因同文件另一调用正在写而需要等待（用于结果提示）。"""
+    with _EDIT_LOCK_GUARD:
+        waited = _EDIT_ACTIVE.get(key, 0) > 0
+        _EDIT_ACTIVE[key] = _EDIT_ACTIVE.get(key, 0) + 1
+        return waited
+
+
+def _edit_end(key):
+    with _EDIT_LOCK_GUARD:
+        left = _EDIT_ACTIVE.get(key, 1) - 1
+        if left > 0:
+            _EDIT_ACTIVE[key] = left
+        else:
+            _EDIT_ACTIVE.pop(key, None)
+
 def _read_before_write_enabled():
     return os.environ.get("WHALETALK_READ_BEFORE_WRITE", "1").strip().lower() not in ("0", "false", "no", "")
 
@@ -380,21 +412,104 @@ def write_file(path, content):
         return f"错误：写入失败: {e}"
 
 
+def _tolerant_json_loads(raw):
+    """容忍常见模型手写 JSON：全角引号、单引号、末尾多余逗号。返回 (value, err)。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None, "空字符串"
+    try:
+        return json.loads(text), None
+    except Exception as e0:
+        first_err = e0
+    norm = (
+        text.replace("“", '"').replace("”", '"')
+        .replace("‘", "'").replace("’", "'")
+    )
+    norm = re.sub(r",\s*([}\]])", r"\1", norm)
+    try:
+        return json.loads(norm), None
+    except Exception:
+        try:
+            return ast.literal_eval(norm), None
+        except Exception:
+            return None, str(first_err)
+
+
+def _parse_replacements(value):
+    """replacements 解析：原生数组直接用；字符串兼容 JSON / 单引号 / 全角引号 / 末尾逗号。"""
+    if isinstance(value, list):
+        return value, None
+    if isinstance(value, (dict, tuple)):
+        value = list(value) if isinstance(value, tuple) else [value]
+        return value, None
+    if not isinstance(value, str):
+        return None, "replacements 需为数组（原生数组或 JSON 字符串）"
+    parsed, err = _tolerant_json_loads(value)
+    if err is None and isinstance(parsed, str):
+        parsed, err = _tolerant_json_loads(parsed)
+    if err is not None:
+        return None, f"解析失败：{err}"
+    if not isinstance(parsed, list):
+        return None, "replacements 需为非空数组"
+    return parsed, None
+
+
+def _edit_diff_summary(before, after, max_items=6):
+    """生成替换处的行级 diff 摘要（1 行级），便于模型核对落点是否正确。"""
+    import difflib
+    a = str(before or "").splitlines()
+    b = str(after or "").splitlines()
+    if a == b:
+        return ""
+    items = []
+    sm = difflib.SequenceMatcher(None, a, b)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag in ("replace", "delete"):
+            for k in range(i1, min(i2, i1 + 3)):
+                items.append(f"L{k + 1} - {a[k][:100]}")
+        if tag in ("replace", "insert"):
+            for k in range(j1, min(j2, j1 + 3)):
+                items.append(f"L{k + 1} + {b[k][:100]}")
+        if len(items) >= max_items:
+            break
+    if not items:
+        return ""
+    extra = " …" if len(items) >= max_items else ""
+    return "\n[改动位置]\n" + "\n".join(items[:max_items]) + extra
+
+
 @tool(
         {
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "编辑代码/文本文件（局部修改首选）：文本或正则替换，支持 replacements 批量多处修改（自动备份 .bak）；勿用 run_python 写补丁脚本",
+                "description": "编辑代码/文本文件（局部修改首选）：文本或正则替换，支持 replacements 批量多处修改（自动备份 .bak）、锚点插入；勿用 run_python 写补丁脚本",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "文件绝对路径（须在允许目录内，且文件必须已存在；不存在请改用 write_file）"},
                         "old": {"type": "string", "description": "要替换的原文（与 regex 二选一，至少提供一个）"},
-                        "new": {"type": "string", "description": "替换后的新文本"},
+                        "new": {"type": "string", "description": "替换后的新文本（插入模式时为要插入的文本）"},
                         "regex": {"type": "string", "description": "可选：正则表达式模式（Python re 语法）"},
-                        "replacements": {"type": "string", "description": "可选：批量替换列表（JSON 数组，如 [{\"old\":\"旧文本\",\"new\":\"新文本\"},{\"regex\":\"正则\",\"new\":\"替换\"}]，按顺序逐项替换；与 old/regex 互斥）"},
+                        "replacements": {
+                            "type": "array",
+                            "description": "可选：批量替换列表（原生数组，不要传 JSON 字符串；如 [{\"old\":\"旧文本\",\"new\":\"新文本\"},{\"regex\":\"正则\",\"new\":\"替换\"}]，按顺序逐项替换；与 old/regex 互斥）",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "old": {"type": "string", "description": "要替换的原文"},
+                                    "regex": {"type": "string", "description": "正则表达式（与 old 二选一）"},
+                                    "new": {"type": "string", "description": "替换后的新文本"},
+                                    "replace_all": {"type": "boolean", "description": "可选：该项是否全部替换"},
+                                },
+                            },
+                        },
                         "replace_all": {"type": "boolean", "description": "可选：当 old 在文件中出现多次时是否全部替换；默认 false——多处命中会报错，须先扩长上下文使其唯一"},
+                        "insert_append": {"type": "boolean", "description": "可选：true 时把 new 严格追加到文件末尾（不要同时传 old/regex/replacements）"},
+                        "insert_before": {"type": "string", "description": "可选：锚点文本；把 new 插入到该锚点第一次出现之前（锚点必须存在）"},
+                        "insert_after": {"type": "string", "description": "可选：锚点文本；把 new 插入到该锚点第一次出现之后（锚点必须存在）"},
                     },
                     "required": ["path", "new"],
                 },
@@ -405,17 +520,47 @@ def write_file(path, content):
     preactivate=(('修改', '编辑', '改动', '改一下', '改一次', '改成', '改为', '改下', '改改', '改掉', '更新', '替换', '重写', '覆盖', '重命名', '改名', '删掉', '删除'),),
     hooks=('snapshot',),  # 改写前自动快照（P0-1：横切关注点声明式，不再内联）
 )
-def edit_file(path, old="", new="", regex=None, replacements=None, replace_all=False):
+def edit_file(path, old="", new="", regex=None, replacements=None, replace_all=False,
+              insert_append=False, insert_before="", insert_after=""):
     """编辑文件：按文本/正则替换（自动备份 .bak）；replacements 支持一次批量替换多处。
 
+    同文件并发写自动串行；支持锚点插入（insert_append/insert_before/insert_after）。
     快照与信任内核声明由 tool_hooks 的钩子统一处理，见 tool_hooks.py。
     """
+    key = os.path.normcase(os.path.abspath(permissions.resolve(path) or str(path or "")))
+    lock = _edit_path_lock(key)
+    waited = _edit_begin(key)
+    try:
+        with lock:
+            out = _edit_file_impl(
+                path, old=old, new=new, regex=regex, replacements=replacements,
+                replace_all=replace_all, insert_append=insert_append,
+                insert_before=insert_before, insert_after=insert_after,
+            )
+    finally:
+        _edit_end(key)
+    if waited and not str(out).startswith("错误"):
+        out += "\n[提示] 检测到同文件并发写入，已自动串行执行（后到者基于最新内容修改）。"
+    return out
+
+
+def _edit_file_impl(path, old="", new="", regex=None, replacements=None, replace_all=False,
+                    insert_append=False, insert_before="", insert_after=""):
     ok, reason = permissions.check_filesystem(path, write=True)
     if not ok:
         return reason
     p = permissions.resolve(path)
     if not os.path.isfile(p):
         return f"错误：文件不存在：{p}"
+    insert_append = insert_append is True or str(insert_append).strip().lower() in ("true", "1", "yes")
+    insert_before = str(insert_before or "")
+    insert_after = str(insert_after or "")
+    modes = sum((bool(insert_append), bool(insert_before.strip()), bool(insert_after.strip())))
+    insert_mode = modes > 0
+    if modes > 1:
+        return "错误：insert_append / insert_before / insert_after 只能使用一种"
+    if insert_mode and (replacements or old or regex):
+        return "错误：插入模式（insert_*）与 old/regex/replacements 不能同时使用"
     if replacements and (old or regex):
         return "错误：replacements 与 old/regex 不能同时使用"
     _pre = _precheck_read(p, "编辑")
@@ -431,15 +576,38 @@ def edit_file(path, old="", new="", regex=None, replacements=None, replace_all=F
             content = f.read()
     except Exception as e:
         return f"错误：读取失败: {e}"
+    orig_content = content
     n = 0
-    # L6: 批量替换（JSON 数组，按顺序逐项应用；单项不匹配跳过不视为失败）
-    if replacements:
-        try:
-            reps = json.loads(str(replacements))
-        except Exception as e:
-            return f"错误：replacements 不是合法 JSON: {e}"
-        if not isinstance(reps, list) or not reps:
-            return "错误：replacements 需为非空 JSON 数组"
+    if insert_mode:
+        ins = str(new or "")
+        if not ins:
+            return "错误：插入模式需要提供 new（要插入的文本）"
+        if insert_append:
+            if content and not content.endswith("\n"):
+                content += "\n"
+            content += ins
+        else:
+            anchor = insert_before if insert_before.strip() else insert_after
+            idx = content.find(anchor)
+            if idx < 0:
+                return f"错误：锚点未找到（未做任何修改）：{anchor[:60]}"
+            if insert_before.strip():
+                content = content[:idx] + ins + content[idx:]
+            else:
+                pos = idx + len(anchor)
+                content = content[:pos] + ins + content[pos:]
+        n = 1
+    # L6: 批量替换（原生数组或 JSON 字符串，按顺序逐项应用）
+    elif replacements:
+        reps, perr = _parse_replacements(replacements)
+        if perr:
+            raw_preview = str(replacements)[:80]
+            return (
+                '错误：replacements 需为原生数组，如 [{"old":"旧文本","new":"新文本"}]（不要传 JSON 字符串）；'
+                f"{perr}；实际收到前 80 字符：{raw_preview!r}"
+            )
+        if not reps:
+            return "错误：replacements 需为非空数组"
         for i, rep in enumerate(reps):
             if not isinstance(rep, dict):
                 return f"错误：replacements[{i}] 需为对象（含 old 或 regex + new）"
@@ -494,6 +662,7 @@ def edit_file(path, old="", new="", regex=None, replacements=None, replace_all=F
         content = content.replace(old, new or "")
     if n == 0:
         return "错误：无匹配内容，未做修改"
+    action = "插入" if insert_mode else "替换"
     try:
         if src_enc in ("utf-8", "utf-8-sig"):
             _atomic_write(p, content)
@@ -503,9 +672,11 @@ def edit_file(path, old="", new="", regex=None, replacements=None, replace_all=F
         if not os.path.exists(p):
             return f"错误：写入后核验失败，文件不存在：{p}"
         _mark_read(p)
-        permissions.audit("edit_file", p, f"替换 {n} 处")
+        permissions.audit("edit_file", p, f"{action} {n} 处")
+        diff_note = _edit_diff_summary(orig_content, content)
         return (
-            f"已替换 {n} 处，写入 {p}（已核验存在）"
+            f"已{action} {n} 处，写入 {p}（已核验存在）"
+            + diff_note
             + _syntax_check(p, content) + _auto_lint(p)
         )
     except Exception as e:

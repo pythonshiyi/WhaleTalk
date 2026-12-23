@@ -486,12 +486,13 @@ def task_checkpoint_load():
             "type": "function",
             "function": {
                 "name": "task_step_done",
-                "description": "长任务模式：标记计划中的某一步完成/失败，并提交验收证据；没有证据不算完成（同一步证据一次即可，不必重复取证）",
+                "description": "长任务模式：标记计划中的某一步完成/失败，并提交验收证据；没有证据不算完成（同一步证据一次即可，不必重复取证）；可用 step_ids 批量验收多个无依赖步骤",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "plan_id": {"type": "string", "description": "任务计划 ID（系统提示里给出）"},
-                        "step": {"type": "integer", "description": "步骤序号（从 1 开始）"},
+                        "step": {"type": "integer", "description": "步骤序号（从 1 开始；批量验收时改用 step_ids）"},
+                        "step_ids": {"type": "array", "items": {"type": "integer"}, "description": "可选：批量验收的步骤编号数组（并行组/无依赖步骤一次验收）"},
                         "status": {"type": "string", "enum": ["done", "failed"], "description": "done=完成，failed=失败"},
                         "evidence": {"type": "string", "description": "可核验的证据：文件路径、命令输出、URL 或验收结论"},
                         "verify_path": {"type": "string", "description": "可选：产物路径；给出后会检查文件/目录是否存在"},
@@ -503,13 +504,15 @@ def task_checkpoint_load():
                                 "expect_type": {"type": "string", "enum": ["file", "dir"], "description": "期望产物类型"},
                                 "expect_contains": {"type": "array", "items": {"type": "string"}, "description": "产物文本必须包含的片段"},
                                 "expect_not_contains": {"type": "array", "items": {"type": "string"}, "description": "产物文本不得包含的片段"},
+                                "expect_headings": {"type": "array", "items": {"type": "string"}, "description": "产物必须按顺序出现的标题/章节文本（结构顺序校验）"},
+                                "expect_tables": {"type": "integer", "description": "产物至少包含的表格数（.docx 自动解析真实表格）"},
                                 "min_size": {"type": "integer", "description": "文件最小字节数"},
                                 "json_keys": {"type": "array", "items": {"type": "string"}, "description": "JSON 必须包含的字段（支持 a.b 点路径）"},
                                 "min_len": {"type": "integer", "description": "JSON 列表/对象最小条目数"},
                             },
                         },
                     },
-                    "required": ["plan_id", "step", "evidence"],
+                    "required": ["plan_id", "evidence"],
                 },
             },
         },
@@ -517,14 +520,40 @@ def task_checkpoint_load():
     phrases='标记任务步骤完成',
     preactivate=(('任务计划', '第几步', '步骤完成', '验收'),),
 )
-def task_step_done(plan_id="", step=0, status="done", evidence="", verify_path="", verification=None):
-    """长任务逐步验收：证据 + 结构化校验，验收失败会自动记为失败/阻塞。"""
+def task_step_done(plan_id="", step=0, status="done", evidence="", verify_path="", verification=None, step_ids=None):
+    """长任务逐步验收：证据 + 结构化校验，验收失败会自动记为失败/阻塞；step_ids 批量验收。"""
     if str(status or "").lower() not in ("done", "failed"):
         return "错误：status 仅支持 done / failed"
-    try:
-        step_no = int(step)
-    except (TypeError, ValueError):
-        return "错误：step 必须是整数"
+    step_nos = []
+    if step_ids is not None:
+        raw_ids = step_ids
+        if isinstance(raw_ids, str):
+            try:
+                parsed = json.loads(raw_ids)
+            except Exception:
+                parsed = [x for x in re.split(r"[,\s，]+", raw_ids) if x]
+            raw_ids = parsed
+        elif isinstance(raw_ids, (int, float)):
+            raw_ids = [raw_ids]
+        if not isinstance(raw_ids, (list, tuple)):
+            return "错误：step_ids 需为非空整数数组"
+        for v in raw_ids:
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                continue
+            if n > 0 and n not in step_nos:
+                step_nos.append(n)
+        if not step_nos:
+            return "错误：step_ids 需为非空整数数组"
+    else:
+        try:
+            step_no = int(step)
+        except (TypeError, ValueError):
+            return "错误：step 必须是整数"
+        if step_no <= 0:
+            return "错误：step 必须为正整数（从 1 开始），或用 step_ids 批量验收"
+        step_nos = [step_no]
     ev = str(evidence or "").strip()
     if not ev:
         return "错误：必须提供 evidence（文件路径/命令输出/URL/验收结论），没有证据不算完成"
@@ -535,15 +564,55 @@ def task_step_done(plan_id="", step=0, status="done", evidence="", verify_path="
             spec["path"] = str(verify_path)
     elif not spec:
         spec = {"path": str(verify_path)} if verify_path else {}
-    try:
-        plan, msg = task_plan.complete_step(plan_id, step_no, status, ev[:500], spec, str(verify_path or ""))
-    except Exception as e:  # noqa: BLE001
-        return f"错误：计划保存失败：{e}"
-    if plan is None:
-        return msg
-    permissions.audit("task_step_done", f"{plan.plan_id}#{step_no}", str(status))
+
+    def _spec_for(sid):
+        raw = verification
+        if isinstance(raw, dict):
+            for key in (str(sid), sid):
+                try:
+                    if key in raw and isinstance(raw.get(key), dict):
+                        s = dict(raw.get(key))
+                        if verify_path and not s.get("path"):
+                            s["path"] = str(verify_path)
+                        return s
+                except TypeError:
+                    continue
+        if isinstance(raw, list):
+            try:
+                idx = step_nos.index(sid)
+            except ValueError:
+                idx = -1
+            if 0 <= idx < len(raw) and isinstance(raw[idx], dict):
+                s = dict(raw[idx])
+                if verify_path and not s.get("path"):
+                    s["path"] = str(verify_path)
+                return s
+        return spec
+
+    results = []
+    last_plan = None
+    last_msg = ""
+    for sid in step_nos:
+        try:
+            plan, msg = task_plan.complete_step(
+                plan_id, sid, status, ev[:500], _spec_for(sid), str(verify_path or "")
+            )
+        except Exception as e:  # noqa: BLE001
+            return f"错误：计划保存失败：{e}"
+        if plan is None:
+            return msg
+        last_plan, last_msg = plan, msg
+        permissions.audit("task_step_done", f"{plan.plan_id}#{sid}", str(status))
+        results.append(f"第 {sid} 步：{msg}")
+    plan = last_plan
     progress = f"进度 {plan.done_count()}/{len(plan.steps)}"
-    return f"{msg}；{progress}" + ("，计划已完成" if plan.all_done() else "")
+    if len(step_nos) == 1:
+        return f"{last_msg}；{progress}" + ("，计划已完成" if plan.all_done() else "")
+    return (
+        f"已批量验收 {len(step_nos)} 步（{progress}）"
+        + ("，计划已完成" if plan.all_done() else "")
+        + "\n" + "\n".join(results)
+    )
 
 
 @tool(

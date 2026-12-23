@@ -775,11 +775,63 @@ def rollback(plan_id: str, paths: Optional[List[str]] = None,
     return plan, results, msg
 
 
+def _docx_text_and_stats(path):
+    """读取 .docx 正文与结构统计（段落/表格/标题），失败返回 ("", {})。"""
+    try:
+        from docx import Document
+        doc = Document(path)
+        paras = list(doc.paragraphs)
+        tables = list(doc.tables)
+        parts = [p.text for p in paras if p.text]
+        for t in tables:
+            for row in t.rows:
+                parts.append(" | ".join(c.text for c in row.cells))
+        headings = sum(
+            1 for p in paras
+            if str(p.style.name or "").lower().startswith(("heading", "title")) and (p.text or "").strip()
+        )
+        stats = {"paragraphs": len(paras), "tables": len(tables), "headings": headings}
+        return "\n".join(parts), stats
+    except Exception:
+        return "", {}
+
+
+def _count_md_tables(text):
+    """统计 Markdown 表格数（表头+分隔行模式）。"""
+    lines = str(text or "").splitlines()
+    count = 0
+    for i in range(1, len(lines)):
+        sep = lines[i].strip()
+        prev = lines[i - 1].strip()
+        if "|" in sep and re.match(r"^\|?\s*:?-{2,}", sep) and "|" in prev:
+            count += 1
+    return count
+
+
+def _keyword_candidates(text, limit=6):
+    """从需求原文抽取验收关键词候选（数字/型号 + 2-4 字中文短语）。"""
+    s = str(text or "")
+    out = []
+    for tok in re.findall(r"[A-Za-z0-9][A-Za-z0-9./_%-]{1,}", s):
+        if tok not in out:
+            out.append(tok)
+    for seg in re.findall(r"[\u4e00-\u9fff]{2,}", s):
+        if len(seg) <= 4 and seg not in out:
+            out.append(seg)
+    for seg in re.findall(r"[\u4e00-\u9fff]{2,}", s):
+        if len(seg) > 4:
+            for i in range(0, len(seg) - 1, 2):
+                piece = seg[i:i + 2]
+                if piece not in out:
+                    out.append(piece)
+    return out[:limit]
+
+
 def verify_evidence(evidence: str, verify_path: str = "",
                     spec: Optional[Dict[str, Any]] = None) -> Tuple[bool, Dict[str, Any], str]:
     """结构化验收：全部通过后才能把步骤标为 done。
 
-    支持：verify_path 存在性、文本包含/不包含、最小体积、JSON key 列表。
+    支持：verify_path 存在性、文本包含/不包含、标题顺序、表格数、最小体积、JSON key 列表。
     不执行用户/模型提供的命令，避免把验收变成任意代码执行。
     """
     checks: List[str] = []
@@ -813,7 +865,21 @@ def verify_evidence(evidence: str, verify_path: str = "",
         checks.append(f"类型：{actual}（期望 {expect_file}）{'✓' if passed else '✗'}")
         ok = ok and passed
 
-    text = _read_text(full) if full and os.path.isfile(full) else ""
+    text = ""
+    docx_stats: Dict[str, Any] = {}
+    if full and os.path.isfile(full):
+        if full.lower().endswith(".docx"):
+            text, docx_stats = _docx_text_and_stats(full)
+            if docx_stats:
+                checks.append(
+                    f"docx 结构：段落 {docx_stats['paragraphs']} · 表格 {docx_stats['tables']} · "
+                    f"标题 {docx_stats['headings']}"
+                )
+                result["docx"] = docx_stats
+            else:
+                text = _read_text(full)
+        else:
+            text = _read_text(full)
     for key, want_pass in (("expect_contains", True), ("expect_not_contains", False)):
         needles = spec.get(key) or []
         if isinstance(needles, str):
@@ -827,6 +893,50 @@ def verify_evidence(evidence: str, verify_path: str = "",
             label = "包含" if want_pass else "不包含"
             checks.append(f"{label}「{needle[:40]}」：{'✓' if passed else '✗'}")
             ok = ok and passed
+
+    headings = spec.get("expect_headings") or []
+    if isinstance(headings, str):
+        headings = [headings]
+    if headings and full and os.path.isfile(full):
+        pos = -1
+        missing = []
+        out_of_order = []
+        for h in headings[:20]:
+            hs = str(h or "")
+            if not hs:
+                continue
+            idx = text.find(hs, pos + 1)
+            if idx >= 0:
+                pos = idx
+            elif hs in text:
+                out_of_order.append(hs)
+            else:
+                missing.append(hs)
+        passed = not missing and not out_of_order
+        if passed:
+            checks.append(f"标题顺序（{len(headings)} 项）：✓")
+        else:
+            detail = []
+            if missing:
+                detail.append("缺失：" + "、".join(missing[:5]))
+            if out_of_order:
+                detail.append("顺序不符：" + "、".join(out_of_order[:5]))
+            checks.append("标题顺序：✗（" + "；".join(detail) + "）")
+        ok = ok and passed
+
+    expect_tables = spec.get("expect_tables")
+    if expect_tables is not None and full and os.path.isfile(full):
+        try:
+            want_tables = max(0, int(expect_tables))
+            actual_tables = (
+                int(docx_stats.get("tables") or 0) if docx_stats else _count_md_tables(text)
+            )
+            passed = actual_tables >= want_tables
+            checks.append(f"表格数 {actual_tables} ≥ {want_tables}：{'✓' if passed else '✗'}")
+            ok = ok and passed
+        except Exception as e:
+            ok = False
+            checks.append(f"表格数检查失败：{e}")
 
     min_size = spec.get("min_size")
     if min_size is not None and full and os.path.isfile(full):
@@ -895,7 +1005,11 @@ def complete_step(plan_id: str, step: int, status: str, evidence: str,
             passed, check_result, check_text = verify_evidence(final_evidence, verify_path, verification)
             if not passed:
                 final_status = "failed"
-                final_evidence = f"{final_evidence}\n[验收失败] {check_text}"[:500]
+                _target = next((s for s in plan.steps if int(s.get("id") or 0) == int(step or 0)), None)
+                _cand = _keyword_candidates((_target or {}).get("title") or "")
+                _hint = f"；可参考关键词候选：{'、'.join(_cand)}" if _cand else ""
+                final_evidence = f"{final_evidence}\n[验收失败] {check_text}{_hint}"[:500]
+                check_text = f"{check_text}{_hint}"
         ok, msg = plan.mark(step, final_status, final_evidence, check_result)
         if not ok:
             return plan, msg
