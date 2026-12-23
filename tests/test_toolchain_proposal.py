@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-import deepseek_client as dc
+import deepseek_client as dc  # noqa: F401  副作用导入：先载入 deepseek_client 触发工具注册，否则 import agent_tools 会循环导入报错
 import task_plan
 
 
