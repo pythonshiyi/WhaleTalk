@@ -168,14 +168,15 @@ def test_prompts_contain_key_constraints():
     snap = live_state.LiveSnapshot(**r["after"])
     feed_p = live_state.build_feed_prompt(snap, r["record"])
     assert "小明" in feed_p
-    assert "不要索要打赏" in feed_p          # 平台红线
-    assert "不要提到 AI" in feed_p
     assert "虚拟角色" in feed_p
+    assert "平台合规" in feed_p
+    assert "AI" not in feed_p
 
     chat_p = live_state.build_chat_prompt(snap, "小红", "你好胖")
     assert "小红" in chat_p
     assert "你好胖" in chat_p
-    assert "不要索要礼物" in chat_p
+    assert "平台合规" in chat_p
+    assert "AI" not in chat_p
 
 
 def test_mood_hint_all_moods():

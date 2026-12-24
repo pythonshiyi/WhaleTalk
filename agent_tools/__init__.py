@@ -19,7 +19,7 @@ deepseek_client 必须在其 `from agent_tools import *`（共享基建全部定
 
 from .tool_basic import *  # noqa: F401,F403  # get_date / get_weather
 from .tool_data import *   # noqa: F401,F403  # read_csv / write_csv
-from .tool_media import *  # noqa: F401,F403  # 媒体与图像 10 工具
+from .tool_media import *  # noqa: F401,F403  # 媒体与图像 7 工具
 from .tool_docs import *  # noqa: F401,F403  # 📊 数据与文档
 from .tool_desktop import *  # noqa: F401,F403  # 🖱 桌面与视觉语音
 from .tool_rpa import *  # noqa: F401,F403  # 🖱 RPA 增强：窗口/控件/UIA/视觉回执/状态机
@@ -30,7 +30,7 @@ from .tool_task import *  # noqa: F401,F403  # 🧠 定时任务 / 检查点 / �
 from .tool_files import *  # noqa: F401,F403  # 📁 文件与进程
 from .tool_code import *  # noqa: F401,F403  # 💻 编程与执行
 from .tool_web import *  # noqa: F401,F403  # 🌐 浏览器与网页
-from .tool_codegen import *  # noqa: F401,F403  # 🎨 代码生图（image_codegen）
+from .tool_codegen import *  # noqa: F401,F403  # 🎨 局部重绘 / 精灵表 / 确定性 GIF
 from .tp_tool_dscope import *  # noqa: F401,F403  # 🤖 深度智能体内核（ds_agent）
 
 __all__ = [
@@ -42,12 +42,6 @@ __all__ = [
     "ocr_image",
     "image_understand",
     "screen_capture",
-    "screen_see",
-    "chart_read",
-    "screenshot_to_html",
-    "debug_screenshot",
-    "scan_read",
-    "image_batch",
     'fetch_url',
     '_run_fetch_blocked',   # P2-4: fetch_blocked 别名见 tool_web（schema 名 = 实现名别名）
     'fetch_blocked',        # P2-4: 与其余工具一致的 dc.<tool_name> 访问路径
@@ -70,7 +64,9 @@ __all__ = [
     'run_command',
     'run_lint',
     'run_tests',
+    'verify',
     'verify_project',
+    'verify_output',
     'project_scaffold',
     'dev_plan',
     'get_status',
@@ -79,9 +75,7 @@ __all__ = [
     'code_lookup',
     'write_code_project',
     'pip_install',
-    'subagent_run',
     'ds_agent',
-    'verify_output',
     'read_file',
     'write_file',
     'edit_file',
@@ -91,14 +85,17 @@ __all__ = [
     'asset_list',
     'asset_organize',
     'search_local',
+    'clipboard',
     'clipboard_get',
     'clipboard_set',
     'delete_file',
     'archive_files',
     'extract_archive',
+    'snapshot',
     'list_snapshots',
     'restore_snapshot',
     'batch_rename',
+    'process',
     'start_process',
     'stop_process',
     'list_processes',
@@ -126,6 +123,7 @@ __all__ = [
     'recall_session',
     'project_info',
     'read_project_file',
+    'evolve',
     'create_evolution',
     'self_evolve',
     'verify_files',
@@ -133,6 +131,9 @@ __all__ = [
     'notify_desktop',
     'app_manage',
     'usage_report',
+    'verify_files',
+    'verify_project',
+    'verify_output',
     'rpa_screen_size',
     'rpa_click',
     'rpa_type',
@@ -160,7 +161,6 @@ __all__ = [
     'mv_produce',
     # MV 增强（mvrender 底座补齐）
     'lyric_align',
-    'mv_credits_card',
     'team_run',
     'database_query_mysql',
     'database_query_postgres',
@@ -199,10 +199,7 @@ __all__ = [
     'chart_render',
     'pdf_toolkit',
     'design_kit',
-    'image_codegen',
     'image_inpaint',
-    'control_map',
     'sprite_sheet',
     'make_gif',
-    'image_hybrid',
 ]

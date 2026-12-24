@@ -22,9 +22,9 @@ def _f(path, content=""):
 
 def test_task_guide_prefers_self_evolve_for_provable_changes():
     g = config_defaults.TASK_QUALITY_CORE
-    assert "能被编译/测试证明的 → self_evolve" in g
+    assert '能被编译/测试证明的 → evolve(action="apply")' in g
     assert "tier=auto" in g
-    assert "create_evolution" in g          # 仍保留给"跑不起来"的决策
+    assert 'evolve(action="propose")' in g   # 仍保留给"跑不起来"的决策
     assert "不再一律" in g or "按「能否被自动证明」选路" in g
 
 
@@ -102,8 +102,8 @@ def test_evolve_test_files_falls_back_to_all(tmp_path):
 # ── 4. 两个工具的分工写在描述里（模型靠它选路）───────────────────────
 
 def test_tool_descriptions_state_the_split():
-    descs = {n: toolkit._REGISTRY[n].schema["function"]["description"]  # noqa: SLF001 - 测试直读注册表
-             for n in ("self_evolve", "create_evolution")}
-    assert "默认路径" in descs["self_evolve"]
-    assert "tier=auto" in descs["self_evolve"]
-    assert "无法验证" in descs["create_evolution"]
+    desc = toolkit._REGISTRY["evolve"].schema["function"]["description"]  # noqa: SLF001 - 测试直读注册表
+    assert "默认路径" in desc
+    assert "tier=auto" in desc
+    assert "无法验证" in desc or "无法自动验证" in desc
+    assert "evolve" in toolkit._REGISTRY

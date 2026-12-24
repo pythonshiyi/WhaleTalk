@@ -40,9 +40,9 @@ def test_task_guide_routes_new_tool_capability_to_capability_pack():
     assert "新增可复用工具/接口/命令能力" in core
     assert "create_plugin" in core and "插件中心" in core
     # 原有「改主程序」选路口径不得被改坏（仍保留自动证明优先）
-    assert "能被编译/测试证明的 → self_evolve" in core
+    assert '能被编译/测试证明的 → evolve(action="apply")' in core
     assert "tier=auto" in core
-    assert "create_evolution" in core
+    assert 'evolve(action="propose")' in core
 
 
 def test_compact_tool_map_shows_create_capability_within_budget():

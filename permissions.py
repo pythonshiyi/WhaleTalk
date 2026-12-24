@@ -80,10 +80,10 @@ DEFAULT_PERMISSIONS = {
 # 只在用户显式开启 cautious_mode 时写入 approval_actions；默认自由模型不变。
 CAUTIOUS_APPROVAL_ACTIONS = (
     "run_python", "run_command", "pip_install",
-    "write_file", "edit_file", "delete_file", "batch_rename", "restore_snapshot",
+    "write_file", "edit_file", "delete_file", "batch_rename", "snapshot",
     "database_execute", "send_email", "publish_draft",
-    "self_evolve", "create_capability", "create_plugin", "plugin_manage",
-    "start_process", "stop_process",
+    "evolve", "create_capability", "create_plugin", "plugin_manage",
+    "process",
     "rpa_click", "rpa_type", "rpa_hotkey", "rpa_control", "rpa_uia", "rpa_flow",
     "screen_find_click", "vision_loop",
 )
@@ -96,18 +96,17 @@ ACTION_TOOLS = (
     "create_doc",
     "write_code_project",
     "publish_draft",
-    "start_process",
-    "stop_process",
+    "process",
     "run_python",
     "send_email",
     "pip_install",
     "delete_file",
-    "restore_snapshot",
+    "snapshot",
     "batch_rename",
     "extract_archive",
     "database_execute",
     "screen_capture",
-    "clipboard_get",
+    "clipboard",
     "read_email",
     "image_generate",
     "run_workflow",
@@ -745,7 +744,7 @@ _SENSITIVE_ARG_KEYS = ("password", "token", "secret", "key", "api_key", "apikey"
 # 结果含明文的工具：其「返回值」不得进审计日志（否则 secret_store(get)/clipboard_get/
 # read_email 的密钥/隐私内容会明文落 logs/tools.log；参数已按 key 打码，结果此前未处理）。
 _SENSITIVE_RESULT_TOOLS = frozenset({
-    "secret_store", "clipboard_get", "read_email",
+    "secret_store", "clipboard", "read_email",
 })
 
 

@@ -10,7 +10,7 @@ PLAYGROUND_TASKS = {
     ),
     "创建迷你网站": (
         "请用 write_code_project 在工作目录创建一个小型网站（index.html + style.css + about.html），"
-        "然后用 start_process 启动本地服务器，用 fetch_url 验证页面可访问，"
+        "然后用 process(action=\"start\") 启动本地服务器，用 fetch_url 验证页面可访问，"
         "再用 web_screenshot 截图确认页面效果，最后给出访问地址、工程结构与验证结果。"
     ),
     "网页调研汇总": (

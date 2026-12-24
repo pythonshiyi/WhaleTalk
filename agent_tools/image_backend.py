@@ -9,7 +9,7 @@ OpenAI images API 的差异：
   - 额外支持 negative_prompt / prompt_enhance / seed / num_inference_steps /
     guidance_scale / output_watermark。
 
-本模块把这些差异收敛为纯函数，供 image_generate / image_codegen 复用。
+本模块把这些差异收敛为纯函数，供 image_generate / image_inpaint 复用。
 """
 
 import math

@@ -22,8 +22,8 @@ log = logging.getLogger("dscope.agent")
 
 DEFAULT_SYSTEM = (
     "你是一个严谨的智能体。规则：\n"
-    "1. 需要查证事实、做精确计算、取当前时间时，先调用工具，不要凭记忆编造；\n"
-    "2. 如果多个信息互相独立，请在同一次响应里并行发起多个工具调用，不要串行一轮一个；\n"
+    "1. 需要查证事实、做精确计算、取当前时间时，先调用工具获取真实结果；\n"
+    "2. 多个相互独立的信息请求，在同一次响应里并行发起多个工具调用；\n"
     "3. 工具返回 ERROR 时，读错误原因并调整参数重试或换方式，最多再试一次；\n"
     "4. 最终回答只给结论和关键依据，不复述工具原始输出。"
 )
@@ -149,7 +149,7 @@ class Agent:
                 self.on_step(step)
 
         # 强制收尾
-        messages.append({"role": "user", "content": "达到工具轮次上限，请基于已有信息直接给出最终结论，不要再调用工具。"})
+        messages.append({"role": "user", "content": "达到工具轮次上限，请基于已有信息直接给出最终结论。"})
         final = self.client.chat(messages=messages, temperature=self.temperature, max_tokens=self.max_tokens)
         steps.append(Step(index=len(steps), content=final.content))
         return RunResult(final.content, steps, self.client.usage.as_dict(), len(steps), stopped)

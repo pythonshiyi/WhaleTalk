@@ -125,6 +125,36 @@ def test_dialog_prompt_gives_execution_exit():
     assert "联网" in d             # 对话模式可开联网，是真实可用的出口
 
 
+def test_meta_prompts_have_no_conversation_derived_negative_examples():
+    """元提示词只写正向规则，不把某次对话里的禁用句/反例写进系统提示。"""
+    import deepseek_client as dc
+    import task_plan
+
+    texts = [
+        cd.DEFAULT_SYSTEM_PROMPT,
+        cd.DIALOG_SYSTEM_PROMPT,
+        cd.TASK_QUALITY_CORE,
+        cd.TASK_QUALITY_CODING,
+        cd.TASK_QUALITY_LONGRUN,
+        cd.build_task_guide([{"role": "user", "content": "不需要确认，全自动执行"}]),
+        dc.build_smart_hint({"read_file"}, dc.TOOLS),
+        dc.build_tool_index(dc.TOOLS),
+        task_plan.PLANNER_PROMPT,
+        task_plan.REPLAN_PROMPT,
+    ]
+    joined = "\n".join(texts)
+    for bad in (
+        "_patch_*.py",
+        "发布权在用户",
+        "继续处理",
+        "不要用 run_python",
+        "不要中途切换成英文",
+        "不要写“",
+        "不要把“",
+    ):
+        assert bad not in joined, f"元提示词混入对话污染：{bad}"
+
+
 def test_dialog_prompt_controls_length():
     """长度要跟信息量走，但不能一律短（复杂问题要完整推理）。"""
     d = cd.DIALOG_SYSTEM_PROMPT

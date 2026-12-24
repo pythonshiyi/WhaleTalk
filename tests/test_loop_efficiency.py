@@ -47,7 +47,8 @@ def test_legacy_unlimited_config_migrates_but_explicit_zero_preserved():
 def test_task_guide_contains_efficiency_rules():
     core = cd.TASK_QUALITY_CORE
     assert "read_file" in core and "edit_file" in core
-    assert "run_python" in core and "_patch_*.py" in core
+    assert "read_file" in core and "edit_file" in core
+    assert "_patch_*.py" not in core and "不要用 run_python" not in core
     assert "连续 5 轮没有实际产物落地" in core
     assert "create_plugin" in core and "plugin_manage" in core
 

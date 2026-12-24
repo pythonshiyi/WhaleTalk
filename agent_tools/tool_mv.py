@@ -373,7 +373,7 @@ def _mv_run(root, py, subcmd, timeout, offline):
                            encoding="utf-8", errors="replace", env=env, timeout=timeout,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
-        return None, f"超时（>{timeout}s）；大工程可调大 timeout 参数或改用后台 start_process"
+        return None, f"超时（>{timeout}s）；大工程可调大 timeout 参数或改用后台 process(action='start')"
     except Exception as e:  # noqa: BLE001
         return None, str(e)
     if p.returncode != 0:
@@ -745,7 +745,7 @@ def _mv_native(action, audio_abs, lyrics, style, out, output, images_dir,
                 return ("[AI MV · render]\n· 模式：后台渲染（长任务，预计可能 >1 分钟）\n"
                         f"· 进程名：{pname}\n· 帧目录：{fd}\n· 成片目标：{out_mp4}\n"
                         f"· 启动结果：{str(r)[:200]}\n"
-                        "· 轮询：list_processes 查看是否仍在运行；"
+                        "· 轮询：process(action='list') 查看是否仍在运行；"
                         f"或 mv_produce(action=\"status\", frames_dir=\"{fd}\") 看帧进度。\n"
                         "· 断点续跑：重跑自动跳过已有帧；完成后 result.json 落盘。\n"
                         "判定：已后台启动，**产物尚未就绪** —— 完成前不得宣称已出片。")
@@ -778,7 +778,7 @@ def _mv_native(action, audio_abs, lyrics, style, out, output, images_dir,
         return (f"错误：原生渲染超时（>{_to}s，已中止）。\n"
                 f"· 已落盘的帧保留在 {fd}（断点续跑：重跑会自动跳过已有帧）。\n"
                 f"· 长任务请调大 timeout，或改用 background=true 后台渲染"
-                f"（list_processes 查进度 / mv_produce(action=\"status\") 看帧进度）。")
+                f"（process(action='list') 查进度 / mv_produce(action=\"status\") 看帧进度）。")
     rr = res.get("render") or {}
     final = res.get("out") or ""
     produced = bool(res.get("encode_ok")) and os.path.isfile(final) and os.path.getsize(final) > 0
@@ -838,7 +838,7 @@ def _mv_do_render(root, py, audio_abs, ly_args, offline_flag, offline, out, time
             "type": "function",
             "function": {
                 "name": "mv_produce",
-                "description": "音乐 MV 能力：输入音频（可选歌词），可完成 音频分析(BPM/节拍/段落) · 歌词声学对轴 · 卡点分镜 · 逐帧动画渲染 · 成片合成。action=plan(分析+分镜+对齐证据) / storyboard(可喂 mv_compose 的分镜包) / compose(分镜→mv_compose 出图合成) / render(逐帧动画出片) / preview(抽样预览帧+动感/风格自检，快) / qc(对已渲染帧做客观质量自检) / status(查后台渲染进度) / styles(列风格包)。engine=native(默认，鲸语自建引擎，零外部依赖) 或 external(可选同机外部 AI MV 程序)。render 逐帧渲染**默认后台执行**（长任务，start_process），断点续跑；短片段可 background=false 同步出片。可传 title/artist/album/credits 生成片头片尾署名卡。返回含**实测自检**字段（产物是否落盘、时长是否一致、帧是否完整、动感/风格 QC）——请据此判断是否达成，未达成时如实说明、不要声称完成。",
+                "description": "音乐 MV 能力：输入音频（可选歌词），可完成 音频分析(BPM/节拍/段落) · 歌词声学对轴 · 卡点分镜 · 逐帧动画渲染 · 成片合成。action=plan(分析+分镜+对齐证据) / storyboard(可喂 mv_compose 的分镜包) / compose(分镜→mv_compose 出图合成) / render(逐帧动画出片) / preview(抽样预览帧+动感/风格自检，快) / qc(对已渲染帧做客观质量自检) / status(查后台渲染进度) / styles(列风格包)。engine=native(默认，鲸语自建引擎，零外部依赖) 或 external(可选同机外部 AI MV 程序)。render 逐帧渲染**默认后台执行**（长任务，process(action='start')），断点续跑；短片段可 background=false 同步出片。可传 title/artist/album/credits 生成片头片尾署名卡。返回含**实测自检**字段（产物是否落盘、时长是否一致、帧是否完整、动感/风格 QC）——请据此判断是否达成，未达成时如实说明、不要声称完成。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -866,7 +866,7 @@ def _mv_do_render(root, py, audio_abs, ly_args, offline_flag, offline, out, time
                         "studio": {"type": "string", "description": "可选：出品（片头/片尾署名）"},
                         "credits": {"type": "string", "description": "可选：片尾制作名单，每行「角色|姓名」，如：作词|鲸语\\n作曲|鲸语"},
                         "frames_dir": {"type": "string", "description": "可选：渲染帧目录（render 续渲/指定输出；qc/status 必填）"},
-                        "background": {"type": "boolean", "description": "可选：render 是否后台执行（默认 true，长任务用 start_process + 断点续跑）；短片段可 false 同步出片"},
+                        "background": {"type": "boolean", "description": "可选：render 是否后台执行（默认 true，长任务用 process(action='start') + 断点续跑）；短片段可 false 同步出片"},
                         "procs": {"type": "integer", "description": "可选：渲染进程数（默认 CPU 核数）"},
                         "crf": {"type": "integer", "description": "可选：H.264 质量 0-51（越小越清晰，默认 18）"},
                         "encoder": {"type": "string", "description": "可选：视频编码器（默认 libx264；可 h264_amf/h264_nvenc/h264_qsv 硬件编码）"},
@@ -1068,7 +1068,7 @@ def mv_produce(action="plan", audio="", lyrics="", style="citypop_night_v1", out
                 os.remove(tmp_ly)
 
 
-__all__ = ['mv_compose', 'mv_produce', 'lyric_align', 'mv_credits_card']
+__all__ = ['mv_compose', 'mv_produce', 'lyric_align']
 
 
 # ============================================================================
@@ -1177,99 +1177,3 @@ def lyric_align(audio, lyrics, out_dir="", model="medium", language="zh",
                       rows,
                       extra=[f"未对齐提示：{w}" for w in res["warnings"]])
 
-
-# ============================================================================
-# 片头/片尾/角标字幕卡
-@tool(
-    {
-        "type": "function",
-        "function": {
-            "name": "mv_credits_card",
-            "description": "生成音乐 MV 的片头卡 / 片尾卡 / 左上角常驻角标（专辑名、歌名、演唱、制作人、出品与制作名单）。音乐 MV 的专业度底线——成片必须有作品信息字幕",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "out_dir": {"type": "string", "description": "输出目录（PNG 落盘位置）"},
-                    "album": {"type": "string", "description": "专辑名，如 《三更帖》"},
-                    "song": {"type": "string", "description": "歌名（片头用大字）"},
-                    "artist": {"type": "string", "description": "演唱，如 演唱：某某"},
-                    "producer": {"type": "string", "description": "制作人，如 制作人：某某"},
-                    "studio": {"type": "string", "description": "出品，如 出品：某某工作室"},
-                    "credits": {"type": "string", "description": "片尾制作名单，每行「角色|姓名」，如：作词|鲸语\\n作曲|鲸语"},
-                    "width": {"type": "number", "description": "可选：宽（默认 1080）"},
-                    "height": {"type": "number", "description": "可选：高（默认 1920）"},
-                    "title_dur": {"type": "number", "description": "可选：片头时长秒（默认 7）"},
-                    "end_dur": {"type": "number", "description": "可选：片尾时长秒（默认 9）"},
-                },
-                "required": ["out_dir"],
-            },
-        },
-    },
-    groups=['🎨 媒体与图像'],
-    phrases='片头片尾字幕卡',
-    preactivate=(('片头片尾', '制作人字幕', '片尾名单', '署名', '专辑信息', '角标'),),
-)
-def mv_credits_card(out_dir, album="", song="", artist="", producer="", studio="",
-                    credits="", width=1080, height=1920,
-                    title_dur=7.0, end_dur=9.0):
-    """渲染片头卡（中段）、片尾卡（中段）、角标三张 PNG，并做可读性自检。"""
-    try:
-        from mvrender.core import credits as _cr
-    except Exception as e:
-        return f"错误：无法导入 mvrender.core.credits（{type(e).__name__}: {e}）"
-    try:
-        from PIL import Image
-    except Exception as e:
-        return f"错误：需要 Pillow（{e}）"
-
-    od = os.path.abspath(str(out_dir or ""))
-    if not od:
-        return "错误：out_dir 必填"
-    os.makedirs(od, exist_ok=True)
-    w = clamp_int(width, 240, 4096, 1080)
-    h = clamp_int(height, 240, 4096, 1920)
-
-    pairs = []
-    for raw in str(credits or "").replace("\r", "\n").split("\n"):
-        raw = raw.strip()
-        if not raw:
-            continue
-        if "|" in raw:
-            role, name = raw.split("|", 1)
-        elif "：" in raw:
-            role, name = raw.split("：", 1)
-        else:
-            role, name = raw, ""
-        pairs.append((role.strip(), name.strip()))
-
-    info = _cr.CreditsInfo(album=str(album or ""), song=str(song or ""),
-                           artist=str(artist or ""), producer=str(producer or ""),
-                           studio=str(studio or ""), credits=pairs)
-
-    # 中间时刻取样（避开淡入淡出，保证可见性判断有效）
-    t_ti, t_en, t_tag = float(title_dur) * 0.45, float(end_dur) * 0.5, 1.0
-    jobs = [
-        ("片头卡.png", lambda: _cr.title_card(t_ti, w, h, info, dur=float(title_dur)),
-         t_ti, "title"),
-        ("片尾卡.png", lambda: _cr.end_card(t_en, w, h, info, dur=float(end_dur)),
-         t_en, "end"),
-        ("角标.png", lambda: _cr.corner_tag(t_tag, w, h,
-                                            f"{album} · {song}".strip(" ·")),
-         t_tag, "tag"),
-    ]
-    written, rows, warns = [], [], []
-    for fname, fn, t, kind in jobs:
-        path = os.path.join(od, fname)
-        Image.fromarray((fn() * 255).astype("uint8"), "RGB").save(path)
-        written.append(path)
-        chk = _cr.check_visible(fn, t, kind=kind)
-        rows.append((f"{kind} 可见", bool(chk.get("visible")),
-                     f"能量 {chk.get('energy')} / 阈值 {chk.get('threshold')}"))
-        if chk.get("error"):
-            warns.append(f"{fname}: {chk['error']}")
-
-    return _mv_report("mv_credits_card",
-                      {"输出目录": od, "文件": [os.path.basename(p) for p in written],
-                       "制作名单条数": len(pairs),
-                       "分辨率": f"{w}x{h}"},
-                      rows, extra=warns)

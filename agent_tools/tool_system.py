@@ -451,33 +451,35 @@ def _evolve_stub(name, contents):
         {
             "type": "function",
             "function": {
-                "name": "create_evolution",
-                "description": "提一个「跑不起来的方案」，交人先拍板：只用于无法用补丁+测试表达的架构/产品决策（要不要引入新依赖、授权默认值该松还是紧、两个方案取舍）。它写入 evolutions/ 目录，不会执行、无法验证——所以凡是用编译/测试能证明的改动，一律不要用它，改用 self_evolve。",
+                "name": "evolve",
+                "description": "自我进化统一入口：action=apply（改主程序的默认路径）在 git 分支上应用补丁并四层验证（语法编译→ruff lint→导入冒烟→测试），全过才提交，失败自动回滚；tier=branch（默认）提交分支待人合入，tier=auto 在验证全过且不触碰信任内核/权限/网络出口时自动合入当前分支（小改动用它，别再写提案）。action=propose 提一个「跑不起来的方案」交人拍板：只用于无法验证的架构/产品决策（引入新依赖、授权默认值、两方案取舍），只写入 evolutions/ 不执行，凡能用编译/测试证明的改动用 action=apply。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "name": {"type": "string", "description": "提案名称，如 fix_typo / optimize_render"},
-                        "files": {
-                            "type": "array",
-                            "description": "修改后的文件列表",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "path": {"type": "string", "description": "相对项目根目录的路径，如 web_app.py"},
-                                    "content": {"type": "string", "description": "修改后的完整文件内容"},
-                                },
-                                "required": ["path", "content"],
-                            },
-                        },
+                        "action": {"type": "string", "enum": ["apply", "propose"], "description": "apply=验证后应用补丁（默认路径）；propose=只写方案交人拍板（无法自动验证时）"},
+                        "name": {"type": "string", "description": "改进点/提案名称，如 fix_typo / optimize_render"},
+                        "files": {"type": "array", "items": {"type": "object"}, "description": "补丁文件列表 [{path, content}]，path 为相对项目根目录路径"},
+                        "project_dir": {"type": "string", "description": "action=apply 可选：项目目录（默认鲸语自身代码库）"},
+                        "tier": {"type": "string", "enum": ["branch", "auto"], "description": "action=apply：branch=提交分支待人合入（默认）；auto=验证全过自动合入。auto 有硬边界：不得触碰信任内核/权限/网络出口文件，且 ≤5 文件 / ≤400 行"},
                     },
-                    "required": ["name", "files"],
+                    "required": ["action", "name", "files"],
                 },
             },
         },
     groups=['🔧 系统与基础'],
-    phrases='提进化提案（方案审阅）',
-    preactivate=(('进化提案', '改进提案', '提个方案', '改进建议'),),
+    phrases='自我进化（应用补丁/提交提案）',
+    preactivate=(('进化提案', '改进提案', '提个方案', '改进建议'), ('自我进化', '改进自己', '升级自己', '自我改进', '修复自己', '自省')),
 )
+def evolve(action="", name="", files=None, project_dir=None, tier="branch"):
+    """统一自我进化入口：action=apply → self_evolve；action=propose → create_evolution。"""
+    act = str(action or "").strip().lower()
+    if act in ("apply", "run", "应用", "落地"):
+        return self_evolve(name, files, project_dir=project_dir, tier=tier)
+    if act in ("propose", "proposal", "提案", "建议"):
+        return create_evolution(name, files)
+    return '错误：action 仅支持 apply（验证后应用补丁）或 propose（只写提案）'
+
+
 def create_evolution(name, files):
     """自我进化提案：写入 evolutions/<name>_<ts>/ 分支，绝不修改原文件。
 
@@ -614,33 +616,6 @@ def _evolve_auto_guard(files):
     return True, ""
 
 
-@tool(
-        {
-            "type": "function",
-            "function": {
-                "name": "self_evolve",
-                "description": "闭环自我进化（改主程序的默认路径）：在 git 分支上应用补丁，四层验证（语法编译→ruff lint→导入冒烟→测试）全过才提交；失败自动回滚，生产代码不受影响。tier=branch（默认）提交分支待人合入；tier=auto 在验证全过且不触碰信任内核/权限/网络出口时自动合入当前分支（小改动用它，别再写提案）。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "feature_name": {"type": "string", "description": "改进点名称"},
-                        "files": {"type": "array", "items": {"type": "object"}, "description": "补丁文件列表 [{path, content}]"},
-                        "project_dir": {"type": "string", "description": "可选：项目目录（默认鲸语自身代码库）"},
-                        "tier": {
-                            "type": "string",
-                            "enum": ["branch", "auto"],
-                            "description": "branch=提交分支待人合入（默认）；auto=验证全过自动合入。"
-                                           "auto 有硬边界：不得触碰信任内核/权限/网络出口文件，且 ≤5 文件 / ≤400 行",
-                        },
-                    },
-                    "required": ["feature_name", "files"],
-                },
-            },
-        },
-    groups=['🔧 系统与基础'],
-    phrases='闭环自我进化',
-    preactivate=(('自我进化', '改进自己', '升级自己', '自我改进', '修复自己', '自省'),),
-)
 def self_evolve(feature_name, files, project_dir=None, tier="branch"):
     """闭环自我进化：在 git 分支上实施自我改进补丁，四层验证后按 tier 交付。
 
@@ -863,29 +838,6 @@ def self_evolve(feature_name, files, project_dir=None, tier="branch"):
     )
 
 
-@tool(
-        {
-            "type": "function",
-            "function": {
-                "name": "verify_files",
-                "description": "批量核验文件是否存在及其大小（写文件/建工程后核验产物真实存在；相对路径基于工作目录）",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "paths": {
-                            "type": "array",
-                            "description": "要核验的文件路径列表（绝对路径或相对工作目录的路径）",
-                            "items": {"type": "string"},
-                        }
-                    },
-                    "required": ["paths"],
-                },
-            },
-        },
-    groups=['🔧 系统与基础'],
-    phrases='核验项目文件完整性',
-    preactivate=(('核验文件', '检查产物', '产物存在', '验证文件'),),
-)
 def verify_files(paths):
     """批量核验文件存在性与大小（写文件后自检，防幻觉）。
 
@@ -2263,4 +2215,4 @@ def hardware_accel(action="probe", size="", top=8):
     return "错误：action 仅支持 probe / bench / selftest / perf"
 
 
-__all__ = ['create_capability', 'create_plugin', 'plugin_manage', 'watch_files', 'recall_session', 'project_info', 'read_project_file', 'list_my_capabilities', 'create_evolution', 'self_evolve', 'verify_files', 'git_tool', 'notify_desktop', 'app_manage', 'usage_report', 'hardware_accel']
+__all__ = ['create_capability', 'create_plugin', 'plugin_manage', 'watch_files', 'recall_session', 'project_info', 'read_project_file', 'list_my_capabilities', 'evolve', 'create_evolution', 'self_evolve', 'verify_files', 'git_tool', 'notify_desktop', 'app_manage', 'usage_report', 'hardware_accel']

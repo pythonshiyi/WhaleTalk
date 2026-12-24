@@ -45,8 +45,8 @@
       "messages": [
         {
           "role": "system",
-          "content": "你拥有 171 项能力，分 11 组（此处只列目录）。未列出的同样归你所有：用 activate_tools([\"组名\"]) 整组激活，或 list_my_capabilities 查清单；不要因为没列出就声称做不到。\n扩展：create_capability 能力包 / create_plugin 独立应用插件\n🌐 浏览器与网页(12)：fetch_url fetch_blocked searc",
-          "content_sha": "1c58007f7b7c",
+          "content": "你拥有 153 项能力，分 11 组（此处只列目录）。未列出的能力同样归你所有：用 activate_tools([\"组名\"]) 整组激活，或 list_my_capabilities 查清单。\n扩展：create_capability 能力包 / create_plugin 独立应用插件\n🌐 浏览器与网页(12)：fetch_url fetch_blocked search_web\n💻 编程与执",
+          "content_sha": "784b81e11a7a",
           "content_len": 400,
           "has_image": false
         },
@@ -96,8 +96,8 @@
       "messages": [
         {
           "role": "system",
-          "content": "[能力提示] 你共拥有 171 项能力，当前已加载 1 项：get_date。\n其余能力同样归你所有，只是定义未加载；需要时调用 activate_tools([\"工具名或组名\"]) 激活后立即可用。\n组名：浏览器与网页、编程与执行、文件与目录、数据与文档、邮件与消息、媒体与图像、桌面自动化、应用与环境、定时与任务、记忆与知识、系统与基础。\n重要：不要因为工具列表里看不到就声称自己没有某项能力或做",
-          "content_sha": "e5a6ce3edcd5",
+          "content": "[能力提示] 你共拥有 153 项能力，当前已加载 1 项：get_date。\n其余能力同样归你所有，只是定义未加载；需要时调用 activate_tools([\"工具名或组名\"]) 激活后立即可用。\n组名：浏览器与网页、编程与执行、文件与目录、数据与文档、邮件与消息、媒体与图像、桌面自动化、应用与环境、定时与任务、记忆与知识、系统与基础。\n重要：未列出的能力同样可用；需要时先激活对应能力再执行（",
+          "content_sha": "8b15d620ec5c",
           "content_len": 400,
           "has_image": false
         },

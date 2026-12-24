@@ -29,9 +29,9 @@
       "messages": [
         {
           "role": "system",
-          "content": "[JSON 输出模式] 请严格输出合法的 JSON 对象（已启用 response_format），不要输出任何 JSON 以外的内容。",
-          "content_sha": "0c18206532f3",
-          "content_len": 68,
+          "content": "[JSON 输出模式] 请严格输出合法的 JSON 对象（已启用 response_format）。",
+          "content_sha": "927f1856f2bc",
+          "content_len": 50,
           "has_image": false
         },
         {
@@ -57,11 +57,10 @@
         }
       ],
       "tools": [
-        "create_evolution",
+        "evolve",
         "project_info",
         "read_project_file",
-        "self_evolve",
-        "verify_files"
+        "verify"
       ],
       "stream": true,
       "max_tokens": 16384,

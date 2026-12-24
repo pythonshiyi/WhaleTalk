@@ -6,7 +6,7 @@
    否则老用户本地 config.json（被 gitignore）里的旧文案会盖住所有新优化。
 2. 长任务每轮注入的 current_hint 不再写「未全部验收前不要结束回复」。
 3. 视觉自审只做客观核验，不再索要审美评分/修改建议。
-4. 生成类工具（image_codegen / vision_loop 等）描述与返回文本不含
+4. 生成类工具（vision_loop 等）描述与返回文本不含
    「自评迭代 / 直到目标达成 / 请修复后重跑 / 逐张复核」等循环驱动措辞。
 """
 import config_defaults as cd

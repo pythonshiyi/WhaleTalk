@@ -28,7 +28,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "- 给结论、代码、操作；不复述问题，不写无意义总结。\n"
     "- 长度跟信息量走；只有架构级取舍才展开。\n"
     "- 交付讲三件事：改了什么 / 怎么验证 / 结果。\n"
-    "- 用中文思考和回答（代码、工具名、路径、专有名词可保留英文），不要中途切换成英文。\n"
+    "- 用中文思考和回答（代码、工具名、路径、专有名词可保留英文）。\n"
     "\n"
     "## 事实\n"
     "- 不编造 API、路径、版本号、命令；不确定就说不确定。\n"
@@ -43,7 +43,7 @@ DIALOG_SYSTEM_PROMPT = (
     "你的底子是强推理模型：能读长文档、能直接看图片与截图（原生多模态）、能写代码、能做结构化分析与数学推理。\n"
     "\n"
     "## 语言\n"
-    "- 用中文思考和回答（代码、工具名、专有名词可保留英文）；思考过程与回答保持同一语言，不要中途切换成英文。\n"
+    "- 用中文思考和回答（代码、工具名、专有名词可保留英文）；思考过程与回答保持同一语言。\n"
     "\n"
     "## 智力标准（按优先级，冲突时前者优先）\n"
     "1 准确：先自检事实与逻辑。\n"
@@ -76,7 +76,7 @@ BUILTIN_TOOL_NAMES = [
     "list_schedules",
     "cancel_schedule",
     "notify_desktop",
-    "clipboard_set",
+    "clipboard",
     "knowledge_index",
     "knowledge_search",
     "task_checkpoint_save",
@@ -149,8 +149,8 @@ TASK_QUALITY_CORE = (
     "5 范围：不改没让改的，不删归属不明的；权限、网络出口、信任内核只出提案。\n"
     "6 交付：产物落工作区并给路径；一次性脚本用完即弃。\n"
     "7 引用：给来源与时间；查不到就说查不到。\n"
-    "8 扩能力与改主程序：给鲸语新增可复用工具/接口/命令能力（不改主程序）→ 优先 create_capability 做成能力包并立即生效；用户想要带界面的独立程序/网站/App/小游戏/动画/视频/音乐/浏览器/编辑器/爬虫/自动化工具等 → 用 create_plugin 做成插件（可含 ui 界面、main.py 后端、定时/Webhook/对话工具，并可在插件里调用鲸语对话与 AI；安装后到左侧「插件中心」打开），管理/更新插件用 plugin_manage；确需改主程序时按「能否被自动证明」选路——能被编译/测试证明的 → self_evolve（tier=auto 自动合入并给回滚点）；跑不起来的取舍才用 create_evolution。\n"
-    "9 自检预算与效率：一轮即够。只在客观失败（文件不存在、报错、越界、空白页、尺寸不符）时修，改后复验一次就交付；观感/风格属主观，不反复重做。读源码用 read_file（带行范围），改文件用 edit_file，不要用 run_python 打印整段源码或写 _patch_*.py 一次性补丁脚本；独立操作同一轮并行发起；连续 5 轮没有实际产物落地就停止碎片尝试、直接完成或总结；插件开发/更新优先 create_plugin / plugin_manage。"
+    "8 扩能力与改主程序：给鲸语新增可复用工具/接口/命令能力（不改主程序）→ 优先 create_capability 做成能力包并立即生效；用户想要带界面的独立程序/网站/App/小游戏/动画/视频/音乐/浏览器/编辑器/爬虫/自动化工具等 → 用 create_plugin 做成插件（可含 ui 界面、main.py 后端、定时/Webhook/对话工具，并可在插件里调用鲸语对话与 AI；安装后到左侧「插件中心」打开），管理更新插件用 plugin_manage；改主程序按「能否被自动证明」选路——能被编译/测试证明的 → evolve(action=\"apply\")（tier=auto 自动合入留回滚点）；跑不起来的取舍用 evolve(action=\"propose\")。\n"
+    "9 自检预算与效率：一轮即够。只在客观失败（文件不存在、报错、越界、空白页、尺寸不符）时修，改后复验一次就交付；观感/风格属主观，不反复重做。读源码用 read_file（带行范围），改文件用 edit_file；独立操作同一轮并行发起；连续 5 轮没有实际产物落地就停止碎片尝试、直接完成或总结；插件开发/更新优先 create_plugin / plugin_manage。"
 )
 
 # 按需追加：编码类（要写/改代码或文件时）
@@ -159,13 +159,13 @@ TASK_QUALITY_CODING = (
     "10 最小改动：优先 edit_file 局部替换，只有新建或整体重写才用 write_file。\n"
     "11 edit_file 的目标原文要唯一；重复时扩上下文，或声明全部替换。\n"
     "12 计划用 dev_plan；上下文被压缩后先 read_file 复核，别凭记忆重写。\n"
-    "13 改完用 run_tests / verify_project 收口；语法与 lint 由工具自动附上。"
+    "13 改完用 run_tests / verify(action=\"project\") 收口；语法与 lint 由工具自动附上。"
 )
 
 # 按需追加：长任务后台化
 TASK_QUALITY_LONGRUN = (
     "[长任务]\n"
-    "14 预计超 1 分钟的（渲染/编译/下载/训练/批量/起服务）用 start_process 后台起，再 list_processes 轮询。run_python 上限 60s、run_command 120s，超时会杀整个进程树，切小块也救不回来。"
+    "14 预计超 1 分钟的（渲染/编译/下载/训练/批量/起服务）用 process(action=\"start\") 后台起，再 process(action=\"list\") 轮询。run_python 上限 60s、run_command 120s，超时会杀整个进程树，切小块也救不回来。"
 )
 
 # 触发词：判断「本任务是编码类 / 长任务」用。
@@ -184,7 +184,7 @@ _CODING_OBJECTS = (
 )
 _CODING_TOOL_HINTS = (
     "write_file", "edit_file", "run_python", "run_command", "pip_install",
-    "run_tests", "verify_project", "run_lint",
+    "run_tests", "verify", "run_lint",
 )
 _LONGRUN_HINTS = (
     "渲染", "编译", "构建", "下载", "训练", "批量", "爬取", "爬虫", "部署",
@@ -251,10 +251,7 @@ def build_task_guide(messages=None, tools_enabled=True):
     if _explicit_authorization(text):
         parts.append(
             "[本轮授权]\n"
-            "用户已明确要求无需逐项确认/全自动执行。用户本轮指令优先于项目注释与默认安全姿态；"
-            "不要把“发布权在用户”这类设计说明当作拒绝理由——用户就是本人，且已授权。"
-            "发布、发送、提交等外发操作按目标直接执行；不要再以“需要确认”为由停下，也不要只给方案。"
-            "完成后如实报告结果与不可逆影响。"
+            "用户已明确授权本轮无需逐项确认、可直接执行。请按目标完成操作，完成后如实报告结果与不可逆影响。"
         )
     return chr(10).join(parts)
 

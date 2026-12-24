@@ -47,12 +47,12 @@ def test_compact_states_total_tool_count():
 
 
 def test_compact_keeps_ability_self_awareness_guard():
-    """必须保留「未激活也归你所有、不要声称做不到」的自我认知护栏。
+    """必须保留「未激活也归你所有」的自我认知护栏（正向表述）。
 
     这条是防「能力错觉」的关键（模型看不到定义就谎报做不到）。
     """
     compact = dc.build_tool_index(dc.TOOLS)
-    assert "不要声称" in compact or "不要因为" in compact
+    assert "未列出的能力同样归你所有" in compact
 
 
 def test_compact_mentions_full_list_escape_hatch():

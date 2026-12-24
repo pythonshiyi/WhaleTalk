@@ -42,10 +42,10 @@ except Exception as e:  # pragma: no cover
 
 PROMPT = (
     "请用 write_file 工具依次完成以下三个步骤（直接用 write_file 写文件，"
-    "不要用 self_evolve / 分支 / 四层验证等复杂流程）："
+    "不要用 evolve(action=\"apply\") / 分支 / 四层验证等复杂流程）："
     "第一步，在工作区创建文件 p4_step1.txt，内容写入 hello-p4；"
     "第二步，创建文件 p4_step2.txt，内容写入 world-p4；"
-    "第三步，用 verify_files 确认这两个文件都存在且内容正确。"
+    "第三步，用 verify(action=\"files\") 确认这两个文件都存在且内容正确。"
     "每完成一步请立即用 task_step_done 工具验收该步，"
     "evidence 写明结果，verify_path 指向对应文件。"
 )

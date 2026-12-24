@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 
 import deepseek_client as _dc  # 可变注入配置动态访问（dc.X 注入后立即生效）
 import permissions
@@ -23,9 +22,7 @@ from deepseek_client import (
     _legacy_system_status,
     _mem_tokens,
     _plan_text,
-    _subagent_write_code,
     _verify_build,
-    get_active_client,
 )
 from shared import (  # D4: 参数校验辅助
     _SEARCH_SKIP_DIRS,
@@ -180,11 +177,11 @@ def _run_capture(argv, timeout, max_output, cwd=None, shell=False, memory_mb=0):
             "type": "function",
             "function": {
                 "name": "run_python",
-                "description": "在 Python 子进程中执行代码（无隔离：可加载全部已安装第三方库、可访问网络、可调用系统能力）；需要新库时先调用 pip_install。同步执行默认超时 60s、输出默认上限 20000 字符、进程树内存默认上限 2048MB——**均可配置**（环境变量 WHALETALK_RUN_PY_TIMEOUT / WHALETALK_RUN_PY_MAX_OUTPUT / WHALETALK_RUN_PY_MEMORY_MB，设 0 = 不限）；超限即终止并如实报错。含 input() 会阻塞挂起（同步无交互）；长任务/大内存也可改用 start_process 后台。效率约定：仅用于真正需要执行代码/计算的场景；不要用它打印或读取源码（用 read_file 带行范围），不要写一次性补丁脚本（用 edit_file 直接改文件）。",
+                "description": "在 Python 子进程中执行代码（无隔离：可加载全部已安装第三方库、可访问网络、可调用系统能力）；需要新库时先调用 pip_install。同步执行默认超时 60s、输出默认上限 20000 字符、进程树内存默认上限 2048MB——**均可配置**（环境变量 WHALETALK_RUN_PY_TIMEOUT / WHALETALK_RUN_PY_MAX_OUTPUT / WHALETALK_RUN_PY_MEMORY_MB，设 0 = 不限）；超限即终止并如实报错。含 input() 会阻塞挂起（同步无交互）；长任务/大内存也可改用 process(action='start') 后台。效率约定：仅用于真正需要执行代码/计算的场景；不要用它打印或读取源码（用 read_file 带行范围），不要写一次性补丁脚本（用 edit_file 直接改文件）。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "code": {"type": "string", "description": "完整可执行的 Python 代码（长度不设人为上限，一次写全）；用 print 输出结果；只打印必要结果，不要整段打印源码文件；可 import 任何已安装库；含 input() 会阻塞挂起（同步无交互），需交互请用 start_process"},
+                        "code": {"type": "string", "description": "完整可执行的 Python 代码（长度不设人为上限，一次写全）；用 print 输出结果；只打印必要结果，不要整段打印源码文件；可 import 任何已安装库；含 input() 会阻塞挂起（同步无交互），需交互请用 process(action='start')"},
                     },
                     "required": ["code"],
                 },
@@ -215,13 +212,13 @@ def run_python(code):
                               f"memory_limit {me.seen_mb}MB > {me.limit_mb}MB")
             return (
                 f"错误：内存超限（峰值约 {me.seen_mb or '?'}MB，上限 {me.limit_mb}MB，进程树已终止）。"
-                f"可调大 WHALETALK_RUN_PY_MEMORY_MB（设 0 = 不限），或改流式处理 / 用 start_process。"
+                f"可调大 WHALETALK_RUN_PY_MEMORY_MB（设 0 = 不限），或改流式处理 / 用 process(action='start')。"
             )
         except TimeoutError:
             return (
                 f"错误：执行超时（超过同步上限 {RUN_PY_TIMEOUT}s，进程已终止）。"
-                f"可调大 WHALETALK_RUN_PY_TIMEOUT（设 0 = 不限）；长任务也可用 start_process 后台"
-                f"（list_processes 查进度 / stop_process 停止）。"
+                f"可调大 WHALETALK_RUN_PY_TIMEOUT（设 0 = 不限）；长任务也可用 process(action='start') 后台"
+                f"（process(action='list') 查进度 / process(action='stop') 停止）。"
             )
         permissions.audit("run_python", "python <script>", f"{len(text)} 字符, rc={rc}")
         # 语义化报告（同 run_command）：非零退出不一律判"错误"，避免误导与污染失败记忆。
@@ -240,7 +237,7 @@ def run_python(code):
             "type": "function",
             "function": {
                 "name": "run_command",
-                "description": "执行系统命令（完整 shell 语法：支持管道 |、重定向 >、变量展开等，Windows 走 cmd、其他平台走 sh）；默认不受限，若在权限页配置了「禁命令」（shell.blocklist）则命中即拒绝。**同步执行**，超时由配置决定（默认 120 秒，超时 kill 进程树）；预计超过 1 分钟的长任务（批量渲染/编译/下载/训练/服务）请改用 start_process 后台启动，不要在此同步干等。效率约定：查看/修改文件优先 read_file/edit_file，不要用 type/sed 拼接一次性补丁脚本。",
+                "description": "执行系统命令（完整 shell 语法：支持管道 |、重定向 >、变量展开等，Windows 走 cmd、其他平台走 sh）；默认不受限，若在权限页配置了「禁命令」（shell.blocklist）则命中即拒绝。**同步执行**，超时由配置决定（默认 120 秒，超时 kill 进程树）；预计超过 1 分钟的长任务（批量渲染/编译/下载/训练/服务）请改用 process(action='start') 后台启动，不要在此同步干等。效率约定：查看/修改文件优先 read_file/edit_file，不要用 type/sed 拼接一次性补丁脚本。",
                 "parameters": {
                     "type": "object",
                     "properties": {"command": {"type": "string", "description": "完整命令行，如 python hello.py 或 dir | findstr .py 或 echo a > out.txt"}},
@@ -273,8 +270,8 @@ def run_command(command):
                                         cwd=_dc.WORKING_DIR or permissions.WORKSPACE_DIR or None,
                                         shell=True)
         except TimeoutError:
-            return (f"错误：命令超时（>{timeout} 秒，进程树已终止）。长任务请改用 start_process 后台启动，"
-                    f"再用 list_processes 查进度 / stop_process 停止。")
+            return (f"错误：命令超时（>{timeout} 秒，进程树已终止）。长任务请改用 process(action='start') 后台启动，"
+                    f"再用 process(action='list') 查进度 / process(action='stop') 停止。")
         permissions.audit("run_command", cmd[:200], f"rc={rc}")
         # 语义化报告：非零退出不一定是"执行失败"（ruff/pytest/grep/diff 用非零表示
         # "发现问题"）；一律报"错误："既误导模型，又污染失败记忆。详见 shared.format_process_result。
@@ -325,7 +322,7 @@ def run_lint(path=None, fix=False):
         return f"错误：目录不存在：{base}"
 
     # ruff 常以用户级 Python 模块安装，Scripts 目录却不在 PATH（Windows 尤其常见）。
-    # 只查 shutil.which 会误报「未安装」，让 verify_project 的静态检查永远失败；
+    # 只查 shutil.which 会误报「未安装」，让 verify(action='project') 的静态检查永远失败；
     # 找不到可执行文件时退回 `python -m ruff`，模块也确实不存在才报缺失。
     ruff = shutil.which("ruff")
     if ruff:
@@ -436,21 +433,38 @@ def run_tests(path=None, framework="auto"):
         {
             "type": "function",
             "function": {
-                "name": "verify_project",
-                "description": "一键验证：静态检查(ruff)→测试(pytest)→前端构建(npm run build)。项目开发完成后调用，按检测到的产物类型跑完并汇总",
+                "name": "verify",
+                "description": "统一验收（交付前一次性检查，不要反复自评）：action=files 批量核验文件是否存在及大小；action=output 对照标准答案检查输出覆盖度与差异要点；action=project 一键验证项目（静态检查 ruff→测试 pytest→前端构建）",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "可选：项目目录（不填用工作目录）"},
+                        "action": {"type": "string", "enum": ["files", "output", "project"], "description": "验收类型：files 文件存在性 / output 输出对照 / project 项目构建测试"},
+                        "paths": {"type": "array", "items": {"type": "string"}, "description": "action=files 时要核验的文件路径列表"},
+                        "expected": {"type": "string", "description": "action=output 时的预期答案/标准要点"},
+                        "actual": {"type": "string", "description": "action=output 时的实际输出/实现结果"},
+                        "path": {"type": "string", "description": "action=project 时的项目目录（不填用工作目录）"},
                     },
-                    "required": [],
+                    "required": ["action"],
                 },
             },
         },
     groups=['💻 编程与执行'],
-    phrases='一键验证',
-    preactivate=(('一键验证', '验证项目', '自测', '检查一下', '跑测试'),),
+    phrases='统一验收（文件/输出/项目）',
+    preactivate=(('核验输出', '对照检查', '检查结果', '自评', '核对答案'), ('核验文件', '检查产物', '产物存在', '验证文件'), ('一键验证', '验证项目', '自测', '检查一下', '跑测试')),
 )
+def verify(action="", path=None, paths=None, expected="", actual=""):
+    """统一验收入口：files → verify_files；output → verify_output；project → verify_project。"""
+    act = str(action or "").strip().lower()
+    if act in ("files", "file", "文件"):
+        from agent_tools.tool_system import verify_files
+        return verify_files(paths)
+    if act in ("output", "text", "输出"):
+        return verify_output(expected, actual)
+    if act in ("project", "proj", "项目"):
+        return verify_project(path)
+    return "错误：action 仅支持 files / output / project"
+
+
 def verify_project(path=None):
     """一键验证：静态检查（ruff）→ 测试（pytest）→ 前端构建（npm run build）。
 
@@ -1303,126 +1317,6 @@ def pip_install(package):
         return f"错误：{e}"
 
 
-@tool(
-        {
-            "type": "function",
-            "function": {
-                "name": "subagent_run",
-                "description": "并行子代理：把大任务拆给多个并发子代理。mode=text 汇总结论（并行调研/方案对比）；mode=code 各子代理编写代码模块并落盘（并行开发多模块）",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "tasks": {"type": "array", "items": {"type": "string"}, "description": "子任务列表（字符串数组，最多 8 个）"},
-                        "parallel": {"type": "integer", "description": "可选：并行数 1-4（默认 2）"},
-                        "context": {"type": "string", "description": "可选：共享背景上下文（注入每个子代理）"},
-                        "mode": {"type": "string", "description": "可选：text（结论）/ code（代码落盘），默认 text"},
-                        "output_dir": {"type": "string", "description": "code 模式：代码落盘目录（默认工作目录）"},
-                    },
-                    "required": ["tasks"],
-                },
-            },
-        },
-    groups=['💻 编程与执行'],
-    phrases='派发子智能体并行处理',
-    preactivate=(('子代理', '并行处理', '子智能体', '分头做'),),
-)
-def subagent_run(tasks, parallel=2, context="", mode="text", output_dir=None):
-    """并行子代理：把大任务拆给多个并发 LLM 子代理。
-
-    mode:
-      text（默认）：子代理输出结论，汇总返回（适合并行调研/多方案对比/多文件并行处理）
-      code：子代理各自编写代码模块，输出「@@FILE: 路径 + 代码块」，主代理解析后落盘
-            （适合并行开发多个模块；output_dir 指定落盘目录，默认工作目录）
-    """
-    if not isinstance(tasks, list) or not tasks:
-        return "错误：tasks 必须是非空数组（每个元素是一个子任务目标）"
-    tasks = [str(t) for t in tasks][:8]
-    try:
-        parallel = clamp_int(parallel, 2, lo=1, hi=4)
-    except (TypeError, ValueError):
-        parallel = 2
-    client = get_active_client()
-    if client is None:
-        return "错误：没有可用客户端（请先在设置中配置 API Key）"
-
-    is_code = (mode or "text").strip().lower() == "code"
-    out_dir = permissions.resolve(output_dir) if output_dir else (_dc.WORKING_DIR or permissions.WORKSPACE_DIR or os.getcwd())
-
-    base = "你是并行子代理，专注完成分配的子任务，输出简洁、可执行的结论（不要提及子代理身份）。"
-    if is_code:
-        base = (
-            "你是并行子代理，负责编写一个代码模块。\n"
-            "输出格式：每个文件用「@@FILE: 相对路径」单独一行开头，紧接着一个代码块（用 ``` 包裹）。\n"
-            "例如：\n"
-            "@@FILE: src/utils.py\n"
-            "```python\n"
-            "def helper():\n    return 1\n"
-            "```\n"
-            "只输出代码文件，不要输出多余的解释或自我介绍。"
-        )
-    if str(context or "").strip():
-        base += f"\n\n【共享背景上下文】\n{context}"
-    results = [None] * len(tasks)
-
-    def run(i, task):
-        last_err = None
-        for attempt in range(2):
-            try:
-                resp = client.client.chat.completions.create(
-                    model=client.model,
-                    messages=[
-                        {"role": "system", "content": base},
-                        {"role": "user", "content": str(task)},
-                    ],
-                    max_tokens=_dc.get_output_budget(4096 if is_code else 2048),
-                    stream=False,
-                    timeout=180.0 if is_code else 120.0,
-                    extra_body=_dc.get_thinking_extra(),
-                )
-                results[i] = (resp.choices[0].message.content or "").strip() or "（子代理无输出）"
-                return
-            except Exception as e:
-                last_err = e
-                if attempt == 0:
-                    time.sleep(1)
-        results[i] = f"（子任务失败：{last_err}）"
-
-    import concurrent.futures as cf
-
-    with cf.ThreadPoolExecutor(max_workers=parallel) as ex:
-        futures = [ex.submit(run, i, t) for i, t in enumerate(tasks)]
-        for _f in cf.as_completed(futures):
-            pass
-
-    if is_code:
-        return _subagent_write_code(results, tasks, out_dir)
-
-    lines = []
-    for i, t in enumerate(tasks):
-        lines.append(f"## 子任务 {i + 1}：{t[:80]}\n{results[i]}")
-    return "\n\n".join(lines)
-
-
-@tool(
-        {
-            "type": "function",
-            "function": {
-                "name": "verify_output",
-                "description": "对照标准答案自评：计算语义相似度（F1/覆盖率），指出缺失要点。用于**交付前的一次性检查**，不满意就说明差异，不要反复自评",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "expected": {"type": "string", "description": "预期答案/标准要点"},
-                        "actual": {"type": "string", "description": "实际输出/实现结果"},
-                    },
-                    "required": ["expected", "actual"],
-                },
-            },
-        },
-    groups=['💻 编程与执行'],
-    phrases='核验产物/输出',
-    preactivate=(('核验输出', '对照检查', '检查结果', '自评', '核对答案'),),
-)
 def verify_output(expected, actual):
     """对照标准答案自评：计算语义相似度并指出差异要点（自我验证闭环）。
 
@@ -1471,4 +1365,4 @@ def verify_output(expected, actual):
     return "\n".join(lines)
 
 
-__all__ = ['run_python', 'run_command', 'run_lint', 'run_tests', 'verify_project', 'project_scaffold', 'dev_plan', 'get_status', 'project_map', 'find_symbol', 'code_lookup', 'write_code_project', 'pip_install', 'subagent_run', 'verify_output']
+__all__ = ['run_python', 'run_command', 'run_lint', 'run_tests', 'verify', 'verify_project', 'project_scaffold', 'dev_plan', 'get_status', 'project_map', 'find_symbol', 'code_lookup', 'write_code_project', 'pip_install', 'verify_output']

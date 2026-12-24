@@ -1,6 +1,6 @@
-"""图像流水线回归：局部重绘 / 控制图 / 精灵表 / 确定性 GIF / 混合渲染。
+"""图像流水线回归：局部重绘 / 精灵表 / 确定性 GIF。
 
-不触网：图生图与文生图后端以桩替换；控制图与 GIF 为纯本地确定性实现。
+不触网：图生图与文生图后端以桩替换；GIF 为纯本地确定性实现。
 """
 import os
 import sys
@@ -30,34 +30,8 @@ def _mk(path, color=(200, 30, 30, 255), size=(48, 48)):
     return path
 
 
-def _mk_half(path, size=(64, 64)):
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    im = Image.new("RGB", size, (0, 0, 0))
-    for x in range(size[0] // 2, size[0]):
-        for y in range(size[1]):
-            im.putpixel((x, y), (255, 255, 255))
-    im.save(path)
-    return path
-
-
 def _png_bytes(color=(10, 120, 240, 255), size=(48, 48)):
     return tg._pix_bytes(Image.new("RGBA", size, color))
-
-
-# ── 控制图 ────────────────────────────────────────────────────
-
-def test_control_map_kinds(ws):
-    src = _mk_half(os.path.join(ws, "ctrl_src.png"))
-    for kind in ("edge", "lineart", "gray", "silhouette", "threshold"):
-        out = os.path.join(ws, f"ctrl_{kind}.png")
-        r = tg.control_map(src=src, kind=kind, output=out)
-        assert os.path.exists(out), (kind, r)
-        assert Image.open(out).mode == "L"
-        assert kind in r
-
-
-def test_control_map_missing_src(ws):
-    assert "不存在" in tg.control_map(src=os.path.join(ws, "nope.png"), kind="edge")
 
 
 # ── 精灵表 + 确定性 GIF ───────────────────────────────────────
@@ -109,26 +83,3 @@ def test_image_inpaint_fallback_patch(ws, monkeypatch):
 def test_image_inpaint_requires_region_or_mask(ws):
     src = _mk(os.path.join(ws, "inp3_base.png"))
     assert "region" in tg.image_inpaint(image=src, prompt="x", output=os.path.join(ws, "inp3.png"))
-
-
-# ── 混合渲染 ─────────────────────────────────────────────────
-
-def test_image_hybrid_edits(ws, monkeypatch):
-    base = _mk(os.path.join(ws, "hyb_base.png"))
-    out = os.path.join(ws, "hyb_out.png")
-    monkeypatch.setattr(tg, "_edit_bytes", lambda *a, **k: (_png_bytes((30, 30, 30, 255), (48, 48)), ""))
-    r = tg.image_hybrid(brief="写实质感", base=base, output=out, strength=0.6)
-    assert os.path.exists(out) and "混合渲染" in r
-
-
-def test_image_hybrid_degrades_without_edits(ws, monkeypatch):
-    base = _mk(os.path.join(ws, "hyb2_base.png"))
-    out = os.path.join(ws, "hyb2_out.png")
-    monkeypatch.setattr(tg, "_edit_bytes", lambda *a, **k: (None, "edits 404"))
-    r = tg.image_hybrid(brief="写实质感", base=base, output=out)
-    assert os.path.exists(out) and "降级交付结构底图" in r
-
-
-def test_image_hybrid_no_client_without_base(ws, monkeypatch):
-    monkeypatch.setattr(tg, "get_active_client", lambda: None)
-    assert "没有可用客户端" in tg.image_hybrid(brief="x", output=os.path.join(ws, "hyb3.png"))

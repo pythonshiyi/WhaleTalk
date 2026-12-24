@@ -37,12 +37,15 @@ def _collect_create_evolution():
                 if not isinstance(tc, dict):
                     continue
                 fn = tc.get("function")
-                if not isinstance(fn, dict) or fn.get("name") != "create_evolution":
+                if not isinstance(fn, dict) or fn.get("name") not in ("create_evolution", "evolve"):
                     continue
+                tool_name = fn.get("name")
                 raw = fn.get("arguments")
                 try:
                     args = json.loads(raw) if isinstance(raw, str) else (raw or {})
                 except Exception:
+                    continue
+                if tool_name == "evolve" and str(args.get("action") or "").strip().lower() not in ("propose", "proposal", "提案", "建议"):
                     continue
                 if isinstance(args, dict) and args.get("name") and args.get("files"):
                     found.setdefault(str(args["name"]), args.get("files") or [])

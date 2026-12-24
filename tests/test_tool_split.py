@@ -77,8 +77,6 @@ def test_rebuild_layers_multifile_matches_runtime():
 # ===== P0-1 第二批（媒体/文档域）：tool_media.py =====
 MEDIA_TOOLS = [
     "image_process", "ocr_image", "image_understand", "screen_capture",
-    "screen_see", "chart_read", "screenshot_to_html", "debug_screenshot",
-    "scan_read", "image_batch",
 ]
 
 
@@ -120,7 +118,6 @@ def test_media_tool_validation_branch():
     assert "必填" in dc.image_process("", "")
     assert "不存在" in dc.ocr_image("Z:/definitely/not/exist.png")
     assert "必填" in dc.image_understand("")
-    assert "不存在" in dc.image_batch("Z:/definitely/not/a/folder")
 
 
 # ===== P0-1 第三~八批（docs/web/code/files/brain/msg/system/desktop 域）=====
@@ -133,21 +130,20 @@ ALL_SPLIT_TOOLS = [
     "fetch_url", "download_file", "search_web", "search_github",
     "search_realtime", "browser_navigate", "web_screenshot", "net_diagnose",
     "fetch_url_smart", "rss_fetch", "webdav", "call_api", "track_web",
-    "run_python", "run_command", "run_lint", "run_tests", "verify_project",
+    "run_python", "run_command", "run_lint", "run_tests", "verify",
     "project_scaffold", "dev_plan", "get_status", "project_map", "find_symbol",
-    "code_lookup", "write_code_project", "pip_install", "subagent_run",
-    "verify_output",
+    "code_lookup", "write_code_project", "pip_install",
     "read_file", "write_file", "edit_file", "list_dir", "search_local",
-    "clipboard_get", "clipboard_set", "delete_file", "archive_files",
-    "extract_archive", "list_snapshots", "restore_snapshot", "batch_rename",
-    "start_process", "stop_process", "list_processes", "environment_info",
+    "clipboard", "delete_file", "archive_files",
+    "extract_archive", "snapshot", "batch_rename",
+    "process", "environment_info",
     "schedule_task", "list_schedules", "cancel_schedule",
     "task_checkpoint_save", "task_checkpoint_load", "run_workflow",
     "send_email", "publish_draft", "send_webhook", "im_send",
     "telegram_poll_updates", "read_email", "email_summary", "agent_mail",
     "run_wechat_writer", "daily_brief",
     "watch_files", "recall_session", "project_info", "read_project_file",
-    "create_evolution", "self_evolve", "verify_files", "notify_desktop",
+    "evolve", "notify_desktop",
     "app_manage", "usage_report", "create_capability",
     "create_plugin", "plugin_manage",
     "rpa_screen_size", "rpa_click", "rpa_type", "rpa_hotkey", "rpa_move",

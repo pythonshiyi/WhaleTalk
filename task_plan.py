@@ -71,8 +71,8 @@ VERIFIED_STEP_TYPES = ("code", "artifact")
 ROUTING_TABLE_LINES = (
     "| 改动对象 | 唯一入口 |",
     "| 插件（data/workspace/plugins/<id>/ 源码） | edit_file 改源码 → py_compile / pytest → plugin_manage(action=\"reload\") 热重载 |",
-    "| 主程序（可被编译/测试证明） | self_evolve（小改动用 tier=auto 自动合入并给回滚点） |",
-    "| 主程序（架构/依赖/授权取舍，无法自动证明） | create_evolution（只写提案，交人拍板） |",
+    "| 主程序（可被编译/测试证明） | evolve(action=\"apply\")（小改动用 tier=auto 自动合入并给回滚点） |",
+    "| 主程序（架构/依赖/授权取舍，无法自动证明） | evolve(action=\"propose\")（只写提案，交人拍板） |",
     "| 文档 / 报告 | write_file 写到工作区，不走进化分支 |",
 )
 
@@ -88,7 +88,7 @@ _PLUGIN_TARGET_RE = re.compile(
 )
 _MAIN_TARGET_RE = re.compile(
     r"(?:api_server\.py|deepseek_client\.py|task_plan\.py|plugin_system\.py|"
-    r"config_defaults\.py|tool_[a-z_]+\.py|主程序|鲸语(?:自身|源码|代码库)|self_evolve)",
+    r"config_defaults\.py|tool_[a-z_]+\.py|主程序|鲸语(?:自身|源码|代码库)|evolve|self_evolve)",
     re.IGNORECASE,
 )
 _DOC_TARGET_RE = re.compile(r"(?:报告|文档|README|周报|文章|说明\.md|\.md\b)", re.IGNORECASE)
@@ -132,17 +132,17 @@ def infer_step_type(title: str) -> str:
 
 
 def route_hint_for(goal: str, target: str = "") -> str:
-    """按目标类型返回单条执行路由提示（插件路由绝不提 self_evolve 字样）。"""
+    """按目标类型返回单条执行路由提示（插件路由绝不提 evolve/self_evolve 字样）。"""
     kind = target or classify_target(goal)
     if kind == "plugin":
         return (
             "目标路由（插件改造）：用 edit_file 改插件源码 → py_compile / pytest 验证 → "
-            "plugin_manage(action=\"reload\", plugin_id=\"<id>\") 热重载；不要修改主程序文件。"
+            "plugin_manage(action=\"reload\", plugin_id=\"<id>\") 热重载；改动限定在插件目录内。"
         )
     if kind == "main":
         return (
-            "目标路由（主程序改动）：能被编译/测试证明的用 self_evolve（tier=auto 小改动自动合入）；"
-            "需要人工取舍的用 create_evolution。"
+            "目标路由（主程序改动）：能被编译/测试证明的用 evolve(action=\"apply\")（tier=auto 小改动自动合入）；"
+            "需要人工取舍的用 evolve(action=\"propose\")。"
         )
     if kind == "docs":
         return "目标路由（文档/报告）：直接 write_file 写到工作区，并给出产物路径。"
@@ -155,15 +155,15 @@ _ACTIVE: Dict[str, Dict[str, Any]] = {}
 
 PLANNER_PROMPT = (
     "你是任务规划器。先判断目标是否真的需要多步执行："
-    "只需一次回答、一次查询、一次读取/列出/统计，或用户明确说只读/不要调用工具时，"
-    "必须输出 {\"strategy\":\"general\",\"steps\":[]}，不要拆步。"
+    "只需一次回答、一次查询、一次读取/列出/统计，或用户明确要求只读/直接回答时，"
+    "必须输出 {\"strategy\":\"general\",\"steps\":[]}。"
     "只有确实需要多次工具调用、跨文件改动或长流程时，才拆成 3-8 个可验收步骤，每步一句话，按执行顺序。"
-    "用户明确说不需要确认/全自动时，不要把「先确认/等用户批准」写成步骤；直接执行并验收。"
-    "步骤要具体到能判断是否完成；不要写“继续处理”这类空话。"
+    "用户明确要求无需确认/全自动时，直接执行并验收，不安排确认步骤。"
+    "步骤要具体到能判断是否完成。"
     "可并行、互不依赖的步骤给同一个 parallel_group；确实要等前一步结果的，用 depends_on 写前置步骤编号（从 1 开始）。"
     "每步加 step_type：research（只读调研/核对，允许纯文字证据）/ docs（文档）/ code（改代码，需 verify_path 或结构化验收）/ artifact（产出文件，需可核验产物）。"
     "按目标类型选路：插件（data/workspace/plugins/ 下源码）用 edit_file 改源码 + py_compile/pytest + plugin_manage(action=\"reload\")；"
-    "主程序可被编译/测试证明的用 self_evolve；需要人工取舍的用 create_evolution；文档直接写工作区。"
+    "主程序可被编译/测试证明的用 evolve(action=\"apply\")；需要人工取舍的用 evolve(action=\"propose\")；文档直接写工作区。"
     "同时给出 strategy：code/docs/data/research/general 之一。"
     "只输出 JSON：{\"strategy\":\"...\",\"steps\":[{\"title\":\"...\",\"step_type\":\"code\",\"depends_on\":[],\"parallel_group\":\"\"}]}；"
     "不需要时 {\"steps\":[]}"
@@ -1662,16 +1662,16 @@ def _parse_steps(text: str, goal: str) -> Tuple[List[Dict[str, Any]], str]:
 
 
 def _apply_target_route(steps: List[Dict[str, Any]], goal: str) -> List[Dict[str, Any]]:
-    """按目标类型归一规划结果（P1-1）：插件任务去掉 self_evolve 文案，补齐 step_type。"""
+    """按目标类型归一规划结果（P1-1）：插件任务去掉 evolve/self_evolve 文案，补齐 step_type。"""
     kind = classify_target(goal)
     out: List[Dict[str, Any]] = []
     for s in steps or []:
         item = dict(s) if isinstance(s, dict) else {"title": str(s or "")}
         title = str(item.get("title") or "")
         if kind == "plugin":
-            if "self_evolve" in title or "create_evolution" in title:
+            if "evolve" in title or "self_evolve" in title or "create_evolution" in title:
                 title = re.sub(
-                    r"(?:self_evolve|create_evolution)(?:\([^)]*\))?",
+                    r"(?:evolve|self_evolve|create_evolution)(?:\([^)]*\))?",
                     "plugin_manage(action=\"reload\")",
                     title,
                 )

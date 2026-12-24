@@ -446,7 +446,7 @@ def read_file(path, start_line=None, max_lines=None):
             "type": "function",
             "function": {
                 "name": "write_file",
-                "description": "写文件/新建或整体重写代码文件（自动建目录、原子写、自动 .bak）；局部修改用 edit_file，勿用 run_python 写补丁脚本",
+                "description": "写文件/新建或整体重写代码文件（自动建目录、原子写、自动 .bak）；局部修改用 edit_file",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -581,7 +581,7 @@ def _edit_diff_summary(before, after, max_items=6):
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "编辑代码/文本文件（局部修改首选）：文本或正则替换，支持 replacements 批量多处修改（自动备份 .bak）、锚点插入；勿用 run_python 写补丁脚本",
+                "description": "编辑代码/文本文件（写代码、局部修改首选）：文本或正则替换，支持 replacements 批量多处修改（自动备份 .bak）、锚点插入",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -992,15 +992,31 @@ def search_local(path, query, max_results=20):
         {
             "type": "function",
             "function": {
-                "name": "clipboard_get",
-                "description": "读取用户剪贴板文本（隐私操作：读取用户复制的内容），适合用户复制内容后直接处理",
-                "parameters": {"type": "object", "properties": {}},
+                "name": "clipboard",
+                "description": "系统剪贴板操作：action=get 读取用户剪贴板文本（隐私操作，读用户复制的内容）；action=set 把整理好的内容写入剪贴板，用户可直接粘贴到任意应用",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["get", "set"], "description": "操作：get 读取剪贴板 / set 写入剪贴板"},
+                        "text": {"type": "string", "description": "action=set 时要写入剪贴板的内容"},
+                    },
+                    "required": ["action"],
+                },
             },
         },
     groups=['📁 文件与目录'],
-    phrases='读取剪贴板',
+    phrases='读写系统剪贴板',
     preactivate=(('剪贴板', '复制到剪贴板', '粘贴出来', '读剪贴板'),),
 )
+def clipboard(action="", text=""):
+    act = str(action or "").strip().lower()
+    if act in ("get", "read", "读", "读取"):
+        return clipboard_get()
+    if act in ("set", "write", "写", "写入"):
+        return clipboard_set(text)
+    return "错误：action 仅支持 get / set"
+
+
 def clipboard_get():
     """读取用户剪贴板文本（敏感操作，走审批闸门默认需确认）。"""
     text = _win_clipboard_get()
@@ -1011,23 +1027,6 @@ def clipboard_get():
     return f"[剪贴板内容（{len(text)} 字符）]\n{text}"
 
 
-@tool(
-        {
-            "type": "function",
-            "function": {
-                "name": "clipboard_set",
-                "description": "把整理好的内容写入系统剪贴板，用户可直接粘贴到任意应用使用（只写不读）",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"text": {"type": "string", "description": "要写入剪贴板的内容"}},
-                    "required": ["text"],
-                },
-            },
-        },
-    groups=['📁 文件与目录'],
-    phrases='写入剪贴板',
-    preactivate=(('剪贴板', '复制到剪贴板', '粘贴出来', '读剪贴板'),),
-)
 def clipboard_set(text):
     """把内容写入剪贴板（用户可直接粘贴使用）。"""
     if not str(text or "").strip():
@@ -1330,21 +1329,32 @@ def extract_archive(path, dest_dir):
         {
             "type": "function",
             "function": {
-                "name": "list_snapshots",
-                "description": "列出文件/数据库写操作自动快照（删除可恢复：写文件/编辑/重命名/数据库写前自动生成）",
+                "name": "snapshot",
+                "description": "文件自动快照操作（写文件/编辑/重命名/数据库写前自动生成）：action=list 列出快照；action=restore 从快照恢复文件原内容（高危：会覆盖当前内容）",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "limit": {"type": "integer", "description": "可选：最多列出条数（默认 50）"},
+                        "action": {"type": "string", "enum": ["list", "restore"], "description": "操作：list 列出 / restore 恢复"},
+                        "id": {"type": "string", "description": "action=restore 时的快照 id（来自 list）"},
+                        "limit": {"type": "integer", "description": "action=list 时最多列出条数（默认 50）"},
                     },
-                    "required": [],
+                    "required": ["action"],
                 },
             },
         },
     groups=['📁 文件与目录'],
-    phrases='列出自动快照（写操作前生成，可恢复）',
+    phrases='列出/恢复自动快照',
     preactivate=(('恢复', '撤销', '还原', '回滚文件', '找回', '误删'),),
 )
+def snapshot(action="", id="", limit=50):
+    act = str(action or "").strip().lower()
+    if act in ("list", "ls", "列出", "列表"):
+        return list_snapshots(limit)
+    if act in ("restore", "恢复", "还原"):
+        return restore_snapshot(id)
+    return "错误：action 仅支持 list / restore"
+
+
 def list_snapshots(limit=50):
     """列出文件/数据库写操作自动快照（删除可恢复：write/edit/rename/execute 前自动生成）。"""
     try:
@@ -1353,34 +1363,15 @@ def list_snapshots(limit=50):
         items = snapshot_mod.list_snapshots(50)
     if not items:
         return "暂无快照（写文件/编辑/重命名/数据库写操作前会自动生成，可在数据目录 undo/ 查看）"
-    lines = ["以下操作自动生成了快照，可用 restore_snapshot 恢复（id 为每行开头的编号）："]
+    lines = ["以下操作自动生成了快照，可用 snapshot(action='restore') 恢复（id 为每行开头的编号）："]
     for s in items:
         size = f"{s['size'] / 1024:.1f}KB" if s.get("size") else "?"
         lines.append(f"- {s['id']} | {s.get('op')} | {s.get('ts')} | {s.get('path')} | {size}{(' | ' + s['note']) if s.get('note') else ''}")
     return "\n".join(lines[:60])
 
 
-@tool(
-        {
-            "type": "function",
-            "function": {
-                "name": "restore_snapshot",
-                "description": "从自动快照恢复文件原内容（写文件/编辑/重命名/数据库写操作前自动生成；id 来自 list_snapshots）。高危：恢复会覆盖文件当前内容",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "string", "description": "快照 id（list_snapshots 返回的编号）"},
-                    },
-                    "required": ["id"],
-                },
-            },
-        },
-    groups=['📁 文件与目录'],
-    phrases='从快照恢复文件原内容',
-    preactivate=(('恢复', '撤销', '还原', '回滚文件', '找回', '误删'),),
-)
 def restore_snapshot(id):
-    """从自动快照恢复文件（写文件/编辑/重命名/数据库操作前的原内容）。id 来自 list_snapshots。"""
+    """从自动快照恢复文件（写文件/编辑/重命名/数据库操作前的原内容）。id 来自 snapshot(action='list')。"""
     ok, msg = snapshot_mod.restore_snapshot(str(id or "").strip())
     return msg if ok else f"错误：{msg}"
 
@@ -1487,23 +1478,37 @@ def batch_rename(directory, pattern, replacement, dry_run=False):
         {
             "type": "function",
             "function": {
-                "name": "start_process",
-                "description": "在后台启动长驻进程或长时任务（网站服务器、批量渲染/编译/下载/训练等预计 >1 分钟的操作），实时输出显示在进程终端，返回进程名与 pid；用 list_processes 查进度、stop_process 停止。注意：run_python（同步约 60s）/run_command（默认 120s）超时会 kill 整个进程树，长任务不要用它们同步干等",
+                "name": "process",
+                "description": "后台进程管理：action=start 启动长驻进程/长任务（服务器、批量渲染/编译/下载/训练等预计 >1 分钟的操作，返回进程名与 pid，实时输出见进程终端）；action=list 查看进程状态与最近输出；action=stop 按名称或 pid 停止。注意：run_python（约 60s）/run_command（默认 120s）超时会 kill 整个进程树，长任务不要同步干等",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "description": "完整命令行，如 python -m http.server 8000 或 uvicorn app:app"},
-                        "name": {"type": "string", "description": "可选：进程名（便于后续停止/查询）"},
-                        "cwd": {"type": "string", "description": "可选：工作目录（在指定目录启动服务/脚本，缺省为工作区目录）"},
+                        "action": {"type": "string", "enum": ["start", "list", "stop"], "description": "操作：start 启动 / list 列表 / stop 停止"},
+                        "command": {"type": "string", "description": "action=start 时的完整命令行，如 python -m http.server 8000"},
+                        "name": {"type": "string", "description": "进程名（start 时可指定便于后续查询/停止；stop 时作为定位别名）"},
+                        "cwd": {"type": "string", "description": "action=start 时的工作目录（缺省为工作区目录）"},
+                        "target": {"type": "string", "description": "action=stop 时的进程名或 pid"},
+                        "pid": {"type": "string", "description": "action=stop 时的 pid 别名"},
                     },
-                    "required": ["command"],
+                    "required": ["action"],
                 },
             },
         },
     groups=['💻 编程与执行'],
-    phrases='启动后台进程（服务器/长驻任务）',
+    phrases='管理后台进程（启动/列表/停止）',
     preactivate=(('后台进程', '启动服务', '启动服务器', '停止进程', '看进程', '进程列表'),),
 )
+def process(action="", command="", name="", cwd="", target="", pid=""):
+    act = str(action or "").strip().lower()
+    if act in ("start", "启动", "开始"):
+        return start_process(command, name=name, cwd=cwd)
+    if act in ("stop", "停止", "结束"):
+        return stop_process(target=target, name=name, pid=pid)
+    if act in ("list", "ls", "列表", "status", "状态", "查看"):
+        return list_processes()
+    return "错误：action 仅支持 start / list / stop"
+
+
 def start_process(command, name="", cwd=""):
     """后台启动长驻进程（服务器等），输出实时推送终端面板。
 
@@ -1530,7 +1535,7 @@ def start_process(command, name="", cwd=""):
         for k in [k for k, v in PROCESSES.items() if v.get("exited")]:
             PROCESSES.pop(k, None)
         if MAX_PROCESSES and MAX_PROCESSES > 0 and len(PROCESSES) >= MAX_PROCESSES:
-            return f"错误：后台进程数已达上限（{MAX_PROCESSES} 个），请先 stop_process 停止部分进程"
+            return f"错误：后台进程数已达上限（{MAX_PROCESSES} 个），请先 process(action='stop') 停止部分进程"
     try:
         # shell=True：Windows 走 cmd /c、POSIX 走 /bin/sh -c，原生支持管道/重定向；
         # PYTHONUNBUFFERED=1 替代 -u 注入（shell 模式下无需拆 argv），python 实时日志不缓冲；
@@ -1565,7 +1570,7 @@ def start_process(command, name="", cwd=""):
             PROCESSES.pop(k, None)
         if MAX_PROCESSES and MAX_PROCESSES > 0 and len(PROCESSES) >= MAX_PROCESSES:
             _kill_tree(proc)  # 启动后才发现达上限：进程必须回收，不能留孤儿
-            return f"错误：后台进程数已达上限（{MAX_PROCESSES} 个），请先 stop_process 停止部分进程"
+            return f"错误：后台进程数已达上限（{MAX_PROCESSES} 个），请先 process(action='stop') 停止部分进程"
         first_token = (cmd.split(None, 1) or [""])[0]
         base = str(name or "").strip()[:40] or os.path.basename(first_token) or f"proc{len(PROCESSES) + 1}"
         proc_name = base
@@ -1591,31 +1596,10 @@ def start_process(command, name="", cwd=""):
     permissions.audit("start_process", proc_name, cmd[:200])
     return (
         f"已启动后台进程「{proc_name}」（pid={proc.pid}）\n"
-        "实时输出见「工具 → 进程终端」。可用 stop_process 停止，list_processes 查询状态。"
+        "实时输出见「工具 → 进程终端」。可用 process(action='stop') 停止，process(action='list') 查询状态。"
     )
 
 
-@tool(
-        {
-            "type": "function",
-            "function": {
-                "name": "stop_process",
-                "description": "停止后台进程（按名称或 pid 定位并终止，进程由 start_process 启动）",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "target": {"type": "string", "description": "进程名或 pid（如 http.server 或 12345）"},
-                        "name": {"type": "string", "description": "进程名（别名，等价 target）"},
-                        "process_id": {"type": "string", "description": "pid（别名，等价 target）"},
-                        "pid": {"type": "string", "description": "pid（别名，等价 target）"},
-                    },
-                },
-            },
-        },
-    groups=['💻 编程与执行'],
-    phrases='停止后台进程',
-    preactivate=(('后台进程', '启动服务', '启动服务器', '停止进程', '看进程', '进程列表'),),
-)
 def stop_process(target="", name="", process_id="", pid=""):
     """停止后台进程（按名称或 pid 定位并终止，进程由 start_process 启动）。
 
@@ -1647,19 +1631,6 @@ def stop_process(target="", name="", process_id="", pid=""):
     return f"错误：未找到进程：{target}（运行中：{running or '无'}）"
 
 
-@tool(
-        {
-            "type": "function",
-            "function": {
-                "name": "list_processes",
-                "description": "列出所有后台进程的运行状态与最近输出（运行中/已退出，可配合停止进程）",
-                "parameters": {"type": "object", "properties": {}},
-            },
-        },
-    groups=['💻 编程与执行'],
-    phrases='查看后台进程列表',
-    preactivate=(('后台进程', '启动服务', '启动服务器', '停止进程', '看进程', '进程列表'),),
-)
 def list_processes():
     """列出后台进程状态与最近输出。"""
     entries = snapshot_processes()
@@ -2102,4 +2073,4 @@ def asset_organize(target, new_name="", move_category=""):
         return f"错误：整理失败: {e}"
 
 
-__all__ = ['read_file', 'write_file', 'edit_file', 'list_dir', 'search_local', 'find_images', 'asset_import', 'asset_list', 'asset_organize', 'clipboard_get', 'clipboard_set', 'delete_file', 'archive_files', 'extract_archive', 'list_snapshots', 'restore_snapshot', 'batch_rename', 'start_process', 'stop_process', 'list_processes', 'environment_info']
+__all__ = ['read_file', 'write_file', 'edit_file', 'list_dir', 'search_local', 'find_images', 'asset_import', 'asset_list', 'asset_organize', 'clipboard', 'clipboard_get', 'clipboard_set', 'delete_file', 'archive_files', 'extract_archive', 'snapshot', 'list_snapshots', 'restore_snapshot', 'batch_rename', 'process', 'start_process', 'stop_process', 'list_processes', 'environment_info']

@@ -104,7 +104,7 @@ def test_run_python_timeout_text():
         t0 = time.time()
         r = run_python("import time; time.sleep(30)")
         assert "超时" in r, r[:200]
-        assert "start_process" in r and "后台" in r, "超时文案应引导用 start_process 后台跑长任务"
+        assert "process(action='start')" in r and "后台" in r, "超时文案应引导用 process(action='start') 后台跑长任务"
         assert time.time() - t0 < 10, "超时应 kill 进程，不能真等满 30s"
     finally:
         tc.RUN_PY_TIMEOUT = orig

@@ -480,7 +480,7 @@ def rpa_screenshot(path="", window=""):
 def screen_find_click(target, area="", button="left", dry_run=False, verify=True):
     """视觉定位点击闭环：截图 → 视觉模型定位目标元素坐标 → 移动鼠标点击。
 
-    把 screen_see（看）与 rpa_click（点）合成一步——用自然语言描述目标即可，
+    把截屏+看图（看）与 rpa_click（点）合成一步——用自然语言描述目标即可，
     如「右上角的关闭按钮」「登录按钮」。验证方式：视觉定位得到的是截图像素坐标。
     """
     t = str(target or "").strip()

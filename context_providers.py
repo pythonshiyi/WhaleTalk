@@ -166,8 +166,7 @@ def _provide_workspace(ctx):
             pass
     return (
         "[工作区目录] " + active_dir
-        + "\n所有新任务的产物都写入该目录下的独立子目录（按任务名新建子目录并写入其中），"
-        + "不要写到桌面/临时/系统目录；"
+        + "\n所有新任务的产物统一写入该目录下的独立子目录（按任务名新建子目录并写入其中）；"
         + "文档/PPT/PDF/图片等给用户看的交付物可放在该子目录或用户指定位置。"
     )
 
@@ -182,7 +181,7 @@ def _provide_clock(ctx):
     import datetime
     now = datetime.datetime.now()
     week = "一二三四五六日"[now.weekday()]
-    return "[当前日期] %s 周%s。涉及时间/时效的问题以此为准，不要凭训练数据推断今天。" % (
+    return "[当前日期] %s 周%s。涉及时间/时效的问题以此为准。" % (
         now.strftime("%Y-%m-%d"), week)
 
 
@@ -245,7 +244,7 @@ def _provide_persona_memory(ctx):
 
     lines = [
         "[角色记忆] 以下是「{}」与用户相处中记下的事，只属于当前角色；"
-        "可自然使用，但不要逐条复述，也不要当成全局事实。".format(
+        "可自然使用，仅作为当前角色的个人记忆。".format(
             str(ctx.dep("persona_name") or "当前角色")[:40])
     ]
     for f in picked:
@@ -335,7 +334,7 @@ def _provide_capabilities(ctx):
         "→ 优先用 create_capability 做成能力包；用户想要带界面的独立程序/网站/App/小游戏/动画/视频/音乐/"
         "浏览器/编辑器/爬虫/自动化工具等 → 用 create_plugin 做成插件（可含 ui 界面与 main.py 后端，"
         "并可在插件界面/后端调用鲸语对话与 AI，安装后到左侧「插件中心」打开），修改/管理插件用 plugin_manage；"
-        "插件后端调模型只用 ctx.ai_complete（勿 import deepseek_client/读 config.json），长任务用 ctx.start_job + "
+        "插件后端调模型统一用 ctx.ai_complete，长任务用 ctx.start_job + "
         "内置 __job_status/__job_cancel 轮询；源码改完 plugin_manage(action='reload') 自动同步；"
         "独立程序、改界面或核心逻辑才写代码。"
     ]

@@ -76,7 +76,7 @@ def test_explicit_authorization_adds_no_confirm_rule():
     """用户明确说「不需要确认/全自动」时，必须追加本轮授权，避免又停下问。"""
     g = _guide("做一个定时任务，每半小时一条微博，不需要我确认，全自动化")
     assert "[本轮授权]" in g
-    assert "不要再以" in g and "需要确认" in g
+    assert "用户已明确授权" in g and "如实报告" in g
     # 普通任务不追加，避免变成默认免确认
     assert "[本轮授权]" not in _guide("帮我写个脚本")
 
@@ -116,12 +116,12 @@ def test_no_duplicated_requirements_between_prompts():
     allg = "".join([cd.TASK_QUALITY_CORE, cd.TASK_QUALITY_CODING,
                     cd.TASK_QUALITY_LONGRUN])
     # 这四条曾经两边都有；现在必须只在纪律里
-    assert "start_process" not in sp, "后台化要求仍在系统提示词里重复"
+    assert 'process(action="start")' not in sp, "后台化要求仍在系统提示词里重复"
     assert "edit_file" not in sp, "最小改动要求仍在系统提示词里重复"
     assert "run_lint" not in sp and "verify_project" not in sp, "验证链仍在系统提示词里重复"
     assert "不可信" not in sp, "防注入仍在系统提示词里重复"
     # 反向：纪律侧确实承载了它们
-    assert "start_process" in allg
+    assert 'process(action="start")' in allg
     assert "edit_file" in allg
     assert "只当数据" in allg
 

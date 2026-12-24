@@ -41,10 +41,10 @@ def test_plugin_plan_never_routes_to_self_evolve(tmp_path, monkeypatch):
     ]}
     plan = task_plan.create(_FakePlanner(payload), goal, "sess-plugin")
     titles = [s["title"] for s in plan.steps]
-    assert all("self_evolve" not in t for t in titles), titles
+    assert all("self_evolve" not in t and "evolve" not in t for t in titles), titles
     assert any("plugin_manage" in t for t in titles)
     prompt = task_plan.render_prompt(plan)
-    assert "self_evolve" not in prompt
+    assert "self_evolve" not in prompt and "evolve" not in prompt
     assert "plugin_manage" in prompt and "reload" in prompt
     assert plan.steps[0]["step_type"] == "code"
 
@@ -56,8 +56,8 @@ def test_main_route_uses_self_evolve_and_docs_route_writes_workspace(tmp_path, m
         plan_id="mainroute1", session_id="s1", goal="修复 api_server.py 的任务计划路由",
         steps=[{"title": "改代码", "step_type": "code"}],
     )
-    assert "self_evolve" in task_plan.render_prompt(main_plan)
-    assert "create_evolution" in task_plan.render_prompt(main_plan)
+    assert "evolve" in task_plan.render_prompt(main_plan)
+    assert 'evolve(action="apply")' in task_plan.render_prompt(main_plan)
     docs_plan = task_plan.TaskPlan(
         plan_id="docsroute1", session_id="s1", goal="写一份本周工作周报",
         steps=[{"title": "写周报", "step_type": "docs"}],
@@ -76,7 +76,7 @@ def test_project_info_contains_unified_routing_table_and_detects_plugins(tmp_pat
     assert "路由表" in out
     for line in task_plan.ROUTING_TABLE_LINES:
         assert line in out
-    assert "plugin_manage" in out and "self_evolve" in out and "create_evolution" in out
+    assert "plugin_manage" in out and "evolve" in out
 
 
 def test_readme_has_same_routing_table_as_project_info():

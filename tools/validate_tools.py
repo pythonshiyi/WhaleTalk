@@ -152,8 +152,8 @@ def main():
     try:
         tools_copy = copy.deepcopy(tools)
         for t in tools_copy:
-            if t["function"]["name"] == "subagent_run":
-                t["function"]["parameters"]["properties"]["tasks"] = {
+            if t["function"]["name"] == "verify":
+                t["function"]["parameters"]["properties"]["paths"] = {
                     "type": "array", "description": "x"}
                 break
         ns["_patch_array_items"](tools_copy)

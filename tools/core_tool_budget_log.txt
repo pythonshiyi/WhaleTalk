@@ -16,3 +16,8 @@
   added: create_plugin, plugin_manage
 2026-12-22 11:42:21 | unknown | +5 -0 | 文档解析能力升级：doc_extract/doc_tables/docx_outline/docx_build/docx_check（真实任务 5 份文档→接口需求书反馈，需默认内置可发现）
   added: doc_extract, doc_tables, docx_build, docx_check, docx_outline
+2026-12-24 19:46:09 | WhaleTalk | +0 -7 | 内置工具面优化：删除 7 个与现有工具重叠或低频项（debug_screenshot/image_batch/image_codegen/control_map/image_hybrid/mv_credits_card/screen_see），依赖扫描确认内部调用为 0，保留工具能力不受影响
+  removed: control_map, debug_screenshot, image_batch, image_codegen, image_hybrid, mv_credits_card, screen_see
+2026-12-24 20:14:20 | WhaleTalk | +5 -16 | 内置工具面继续优化：删除 chart_read/scan_read/screenshot_to_html（并入 image_understand）、subagent_run（并入 ds_agent），合并 process/clipboard/snapshot/verify/evolve 同域工具，工具数 164→153；依赖扫描确认无内部调用缺口
+  added: clipboard, evolve, process, snapshot, verify
+  removed: chart_read, clipboard_get, clipboard_set, create_evolution, list_processes, list_snapshots, restore_snapshot, scan_read, screenshot_to_html, self_evolve, start_process, stop_process, subagent_run, verify_files, verify_output, verify_project

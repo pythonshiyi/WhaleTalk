@@ -182,8 +182,7 @@ def maybe_retry_json(
         "role": "user",
         "content": (
             "[系统] 你上次输出的内容无法解析为合法 JSON。"
-            "请重新输出：仅返回一个合法的 JSON 对象，"
-            "不要输出任何其他文字。"
+            "请重新输出：仅返回一个合法的 JSON 对象。"
         ),
     })
     return True
@@ -369,20 +368,20 @@ _EXPLORATION_TOOLS = frozenset({
     "activate_tools", "list_my_capabilities",
     "read_file", "list_dir", "search_local", "code_lookup", "project_map",
     "find_symbol", "get_status", "environment_info", "project_info",
-    "read_project_file", "list_snapshots", "read_csv", "read_excel",
+    "read_project_file", "snapshot", "read_csv", "read_excel",
     "doc_read", "doc_extract", "doc_tables", "docx_outline", "docx_check",
     "pdf_extract", "pdf_visual_check", "docx_read", "pptx_read",
     "epub_read", "mobi_read", "msg_read", "archive_list",
-    "run_python", "run_command", "run_tests", "run_lint", "verify_project",
-    "verify_files", "git", "list_schedules", "get_date", "get_weather",
+    "run_python", "run_command", "run_tests", "run_lint", "verify",
+    "git", "list_schedules", "get_date", "get_weather",
 })
 
 
 # 这些工具本身代表「有进展」：运行测试/校验、改动类工具（即便不在探索集合里也算）
 _PROGRESS_TOOLS = frozenset({
-    "run_tests", "run_lint", "verify_project", "verify_files", "git",
+    "run_tests", "run_lint", "verify", "git",
     "edit_file", "write_file", "create_plugin", "plugin_manage",
-    "create_capability", "create_evolution", "self_evolve",
+    "create_capability", "evolve",
 })
 
 

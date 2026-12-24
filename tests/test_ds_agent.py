@@ -63,12 +63,12 @@ def test_schema_usable_by_model():
     assert len(fn["description"]) > 40, "描述太短模型不会选它"
 
 
-def test_distinct_from_subagent_run():
-    """两个工具职责不同，不能因名字相似被模型混淆：描述里要点明区别。"""
+def test_ds_agent_is_the_subagent_entry():
+    """合并 subagent_run 后，ds_agent 是唯一的子智能体入口。"""
     schema = next(t for t in dc.TOOLS if t["function"]["name"] == TOOL)
-    assert "subagent_run" in schema["function"]["description"]
+    assert "多轮工具调用闭环" in schema["function"]["description"]
     assert TOOL in dc._TOOL_ACTION_PHRASES
-    assert dc._TOOL_ACTION_PHRASES[TOOL] != dc._TOOL_ACTION_PHRASES.get("subagent_run")
+    assert "subagent_run" not in dc.TOOL_CALL_MAP
 
 
 # ---------------------------------------------------------------------------

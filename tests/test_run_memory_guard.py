@@ -53,7 +53,7 @@ def test_run_python_reports_memory_limit(monkeypatch):
     monkeypatch.setattr(tool_code, "RUN_PY_MEMORY_MB", 150)
     msg = tool_code.run_python(RUNAWAY)
     assert msg.startswith("错误：内存超限")
-    assert "start_process" in msg and "流式" in msg
+    assert "process(action='start')" in msg and "流式" in msg
 
 
 def test_run_python_still_runs_normally():

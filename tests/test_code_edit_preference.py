@@ -38,17 +38,19 @@ def test_tool_descriptions_steer_away_from_patch_scripts():
     edit_desc = by_name["edit_file"]["description"]
     write_desc = by_name["write_file"]["description"]
     assert "代码" in edit_desc and "局部修改首选" in edit_desc
-    assert "run_python" in edit_desc and "补丁脚本" in edit_desc
-    assert "edit_file" in write_desc and "run_python" in write_desc
+    assert "局部修改用 edit_file" in write_desc
+    assert "补丁脚本" not in edit_desc and "补丁脚本" not in write_desc
 
 
 def test_smart_hint_reminds_direct_edit():
     hint = dc.build_smart_hint({"read_file"}, dc.TOOLS)
     assert "edit_file" in hint
     assert "write_file" in hint
-    assert "不要用 run_python" in hint
+    assert "read_file" in hint and "edit_file" in hint
+    assert "不要用 run_python" not in hint and "_patch_*.py" not in hint
 
 
-def test_task_guide_still_forbids_patch_scripts():
+def test_task_guide_prefers_direct_file_tools():
     guide = config_defaults.TASK_QUALITY_CORE
-    assert "read_file" in guide and "edit_file" in guide and "run_python" in guide
+    assert "read_file" in guide and "edit_file" in guide
+    assert "_patch_*.py" not in guide

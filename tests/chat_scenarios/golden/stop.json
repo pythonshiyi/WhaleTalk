@@ -43,11 +43,10 @@
         }
       ],
       "tools": [
-        "create_evolution",
+        "evolve",
         "project_info",
         "read_project_file",
-        "self_evolve",
-        "verify_files"
+        "verify"
       ],
       "stream": true,
       "max_tokens": 16384,
