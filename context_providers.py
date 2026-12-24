@@ -166,8 +166,8 @@ def _provide_workspace(ctx):
             pass
     return (
         "[工作区目录] " + active_dir
-        + "\n所有新任务的产物统一写入该目录下的独立子目录（按任务名新建子目录并写入其中）；"
-        + "文档/PPT/PDF/图片等给用户看的交付物可放在该子目录或用户指定位置。"
+        + "\n所有新任务产物写入该目录下的独立子任务子目录（按任务名新建并写入其中）；"
+        + "相对路径以工作区为基准；文档/PPT/PDF/图片等交付物放该子目录或用户指定位置。"
     )
 
 
@@ -330,13 +330,11 @@ def _provide_capabilities(ctx):
     import capability
     packs = capability.list_plugins()
     lines = [
-        "[能力包] 给鲸语新增可复用工具/接口/命令能力（用户说实现/新增/扩展一个功能）"
-        "→ 优先用 create_capability 做成能力包；用户想要带界面的独立程序/网站/App/小游戏/动画/视频/音乐/"
-        "浏览器/编辑器/爬虫/自动化工具等 → 用 create_plugin 做成插件（可含 ui 界面与 main.py 后端，"
-        "并可在插件界面/后端调用鲸语对话与 AI，安装后到左侧「插件中心」打开），修改/管理插件用 plugin_manage；"
-        "插件后端调模型统一用 ctx.ai_complete，长任务用 ctx.start_job + "
-        "内置 __job_status/__job_cancel 轮询；源码改完 plugin_manage(action='reload') 自动同步；"
-        "独立程序、改界面或核心逻辑才写代码。"
+        "[能力包] 新增可复用工具/接口/命令能力 → create_capability 做成能力包；"
+        "带界面的独立程序/网站/App/小游戏等 → create_plugin 做成插件（可含 UI 与 main.py 后端，"
+        "安装后到左侧「插件中心」打开），管理用 plugin_manage；"
+        "插件后端调模型用 ctx.ai_complete，长任务用 ctx.start_job + 内置 __job_status/__job_cancel 轮询；"
+        "源码改完 plugin_manage(action='reload') 自动同步。"
     ]
     if packs:
         lines.append("已装载能力包（运行时装载，不是内置工具）：")
