@@ -416,7 +416,7 @@ export default function FirstRunPage({ onDone }) {
           <div style={{ marginTop: 14 }}>
             <div style={groupTitle}>🔑 模型 API Key</div>
             <div style={{ ...sub, margin: "4px 0 14px" }}>
-              鲸语只接入统一模型 DeepSeek V4.1 Flash（<code>deepseek-flash</code>，原生多模态）。
+              鲸语默认使用 DeepSeek V4.1 Flash（<code>deepseek-flash</code>，原生多模态），也可在设置中切换 DeepSeek V4 Pro（<code>deepseek-v4-pro</code>，纯文本）。
               还没有 Key？到{" "}
               <a
                 href="https://platform.deepseek.com"

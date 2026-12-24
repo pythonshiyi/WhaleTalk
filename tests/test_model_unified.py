@@ -24,13 +24,13 @@ LEGACY = [
     "deepseek-v4-flash",
     "deepseek-v4-flash-vision-exp",
     "deepseek-v4.1-flash-expires-on-0910",
-    "deepseek-v4-pro",
 ]
+PRO = "deepseek-v4-pro"
 
 
 # ── 1. 单一模型注册表 ─────────────────────────────────────────────
-def test_registry_has_exactly_one_model():
-    assert list(dc.MODELS.keys()) == [UNIFIED], "模型注册表应只保留统一模型一项"
+def test_registry_has_official_models():
+    assert set(dc.MODELS.keys()) == {UNIFIED, PRO}
     assert dc.MODEL_ID == UNIFIED
 
 
@@ -63,6 +63,15 @@ def test_model_metadata_declares_native_multimodal():
 def test_no_legacy_name_is_a_registry_key():
     for name in LEGACY:
         assert name not in dc.MODELS, f"旧模型名不应再作为注册表键：{name}"
+    assert PRO in dc.MODELS
+
+
+def test_v4_pro_metadata():
+    meta = dc.MODELS[PRO]
+    assert meta.get("vision") is False, "V4 Pro 不支持图像理解"
+    assert int(meta["max_context_tokens"]) >= 1_000_000
+    assert int(meta["max_output_tokens"]) >= 384 * 1024
+    assert "0813" in str(meta.get("version"))
 
 
 # ── 2. 别名归一 ──────────────────────────────────────────────────
@@ -70,6 +79,8 @@ def test_legacy_aliases_resolve_to_unified():
     for name in LEGACY:
         assert dc.resolve_model(name) == UNIFIED, f"{name} 应归一到统一模型"
         assert dc.is_legacy_model(name) is True
+    assert dc.resolve_model(PRO) == PRO
+    assert dc.is_legacy_model(PRO) is False
 
 
 def test_custom_models_are_never_rewritten():
@@ -85,6 +96,7 @@ def test_is_vision_model_true_for_unified_and_legacy():
     assert dc.is_vision_model(UNIFIED) is True
     for name in LEGACY:
         assert dc.is_vision_model(name) is True, f"{name} 经归一后应支持视觉"
+    assert dc.is_vision_model(PRO) is False
 
 
 def test_is_vision_model_for_custom_names_by_family():
@@ -102,15 +114,17 @@ def test_is_vision_model_for_custom_names_by_family():
 
 # ── 4. 定价 ─────────────────────────────────────────────────────
 def test_current_pricing_matches_official_announcement():
-    """官方 2026-09-10 12:00 生效价（高峰时段，元/百万 tokens）。"""
+    """官方当前高峰价（元/百万 tokens）：Flash 与 V4 Pro 分别计价。"""
     assert stats.PRICING[UNIFIED] == {"prompt": 2.0, "completion": 8.0, "cache_hit": 0.04}
+    assert stats.PRICING[PRO] == {"prompt": 9.0, "completion": 27.0, "cache_hit": 0.30}
     assert stats.DEFAULT_PRICE == {"prompt": 2.0, "completion": 8.0, "cache_hit": 0.04}
 
 
 def test_legacy_names_billed_at_unified_price_today():
-    """官方把旧名路由到 V4.1 Flash 并按 V4.1 Flash 计费——回落到当前价。"""
+    """旧 Flash 名路由到 V4.1 Flash 并按 Flash 计费；V4 Pro 按自身价目。"""
     for name in LEGACY:
         assert stats.price_for(name) == stats.DEFAULT_PRICE, f"{name} 应按当前价计费"
+    assert stats.price_for(PRO) == stats.PRICING[PRO]
 
 
 def test_historical_records_use_v4_era_prices():
@@ -120,7 +134,7 @@ def test_historical_records_use_v4_era_prices():
     # 未知模型名在历史日期回落到 V4 默认价（而非新价）
     assert stats.price_for("unknown-x", day="2026-09-05")["completion"] == 9.0
     # 分界日当天起按新价
-    assert stats.price_for("deepseek-v4-pro", day=stats.PRICE_ERA_CURRENT) == stats.DEFAULT_PRICE
+    assert stats.price_for("deepseek-v4-pro", day=stats.PRICE_ERA_CURRENT) == stats.PRICING[PRO]
 
 
 def test_estimate_cost_offpeak_is_half_of_peak(monkeypatch):
@@ -141,6 +155,8 @@ def test_config_migrates_legacy_model_on_official_endpoint():
     for name in LEGACY:
         cfg = config_utils.normalize_config({"model": name, "base_url": dc.DEFAULT_BASE_URL})
         assert cfg["model"] == UNIFIED, f"官方端点下 {name} 应被迁移到统一模型"
+    cfg_pro = config_utils.normalize_config({"model": PRO, "base_url": dc.DEFAULT_BASE_URL})
+    assert cfg_pro["model"] == PRO, "V4 Pro 是当前独立模型，不应被迁移"
 
 
 def test_config_keeps_custom_model_on_custom_endpoint():
@@ -183,6 +199,23 @@ def test_legacy_names_confined_to_alias_and_history_tables():
                 if name in code:
                     offenders.append(f"{rel}: {line.strip()[:80]}")
     assert not offenders, "旧模型名只应出现在 deepseek_client 别名表与 stats 历史价表：\n" + "\n".join(offenders)
+
+
+def test_v4_pro_image_request_auto_switches_to_flash():
+    from chat.prompt import PromptBuilder
+
+    seen = {}
+    pb = PromptBuilder(
+        vision_model=UNIFIED,
+        is_vision_model=dc.is_vision_model,
+        embed_images=lambda msgs, model: (seen.__setitem__("model", model), msgs)[1],
+        json_hint="",
+        image_hint="",
+    )
+    msgs = [{"role": "user", "content": "看图", "images": ["x.png"]}]
+    out = pb.prepare(msgs, model=PRO, is_official=True, json_output=False,
+                     memory_text=None, trailing_text=None)
+    assert out.eff_model == UNIFIED and seen["model"] == UNIFIED
 
 
 def test_docs_mention_unified_model():

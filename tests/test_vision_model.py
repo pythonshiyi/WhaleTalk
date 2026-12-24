@@ -32,3 +32,4 @@ def test_text_only_models_are_not_vision():
     assert dc.is_vision_model("llama-3-8b-instruct") is False
     assert dc.is_vision_model("deepseek-chat") is False
     assert dc.is_vision_model("deepseek-reasoner") is False
+    assert dc.is_vision_model("deepseek-v4-pro") is False

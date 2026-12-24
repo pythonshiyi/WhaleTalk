@@ -177,7 +177,7 @@ def _run_capture(argv, timeout, max_output, cwd=None, shell=False, memory_mb=0):
             "type": "function",
             "function": {
                 "name": "run_python",
-                "description": "在 Python 子进程中执行代码（无隔离：可加载全部已安装第三方库、可访问网络、可调用系统能力）；需要新库时先调用 pip_install。同步执行默认超时 60s、输出默认上限 20000 字符、进程树内存默认上限 2048MB——**均可配置**（环境变量 WHALETALK_RUN_PY_TIMEOUT / WHALETALK_RUN_PY_MAX_OUTPUT / WHALETALK_RUN_PY_MEMORY_MB，设 0 = 不限）；超限即终止并如实报错。含 input() 会阻塞挂起（同步无交互）；长任务/大内存也可改用 process(action='start') 后台。效率约定：仅用于真正需要执行代码/计算的场景；不要用它打印或读取源码（用 read_file 带行范围），不要写一次性补丁脚本（用 edit_file 直接改文件）。",
+                "description": "在 Python 子进程中执行代码（无隔离：可加载全部已安装第三方库、可访问网络、可调用系统能力）；需要新库时先调用 pip_install。同步执行默认超时 60s、输出默认上限 100000 字符、进程树内存默认上限 2048MB——**均可配置**（环境变量 WHALETALK_RUN_PY_TIMEOUT / WHALETALK_RUN_PY_MAX_OUTPUT / WHALETALK_RUN_PY_MEMORY_MB，设 0 = 不限）；超限即终止并如实报错。含 input() 会阻塞挂起（同步无交互）；长任务/大内存也可改用 process(action='start') 后台。效率约定：仅用于真正需要执行代码/计算的场景；不要用它打印或读取源码（用 read_file 带行范围），不要写一次性补丁脚本（用 edit_file 直接改文件）。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -266,7 +266,7 @@ def run_command(command):
     try:
         try:
             # shell=True：Windows 走 cmd /c、POSIX 走 /bin/sh -c，原生支持 | > < 等语法
-            rc, out_data = _run_capture(cmd, timeout, 20000,
+            rc, out_data = _run_capture(cmd, timeout, 100000,
                                         cwd=_dc.WORKING_DIR or permissions.WORKSPACE_DIR or None,
                                         shell=True)
         except TimeoutError:
@@ -340,7 +340,7 @@ def run_lint(path=None, fix=False):
     cmd.append(base)
     try:
         try:
-            rc, out_data = _run_capture(cmd, 120, 12000, cwd=base)
+            rc, out_data = _run_capture(cmd, 120, 50000, cwd=base)
         except TimeoutError:
             return "错误：ruff 检查超时（120 秒）"
         if rc == 0:
@@ -417,7 +417,7 @@ def run_tests(path=None, framework="auto"):
     try:
         # A6: 统一走 _run_capture（spool 限流防 OOM、超时 kill 进程树、截断读取）
         rc, out_data = _run_capture(
-            cmd, 180, 12000,
+            cmd, 180, 50000,
             cwd=os.path.dirname(target) if os.path.isfile(target) else target,
         )
         if rc not in (0, None):
@@ -1161,7 +1161,7 @@ def code_lookup(path, symbol, kind="def", max_results=20):
             "type": "function",
             "function": {
                 "name": "write_code_project",
-                "description": "创建多文件代码工程（批量写文件，自动建目录，需 write 权限；单文件 ≤50MB、单次 ≤50 文件，无需担心内容字符上限）",
+                "description": "创建多文件代码工程（批量写文件，自动建目录，需 write 权限；单文件 ≤50MB、单次 ≤100 文件，无需担心内容字符上限）",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1194,12 +1194,12 @@ def write_code_project(project_dir, files):
         return reason
     if not isinstance(files, list) or not files:
         return '错误：files 必须是非空数组 [{"path": "...", "content": "..."}]'
-    if len(files) > 50:
-        return "错误：文件数超过 50 上限"
+    if len(files) > 100:
+        return "错误：文件数超过 100 上限"
     base = permissions.resolve(project_dir)
     # 省略占位预检：先在写盘前统一拦截，避免留下半成品工程
     _phs = []
-    for f in files[:50]:
+    for f in files[:100]:
         if not isinstance(f, dict):
             continue
         rel = str(f.get("path") or "").strip().replace("\\", "/")
@@ -1215,7 +1215,7 @@ def write_code_project(project_dir, files):
     created = []
     failed = []
     total = 0
-    for f in files[:50]:
+    for f in files[:100]:
         if not isinstance(f, dict):
             failed.append(("?", "元素必须是对象"))
             continue

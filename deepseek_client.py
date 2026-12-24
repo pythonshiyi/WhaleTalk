@@ -351,14 +351,13 @@ MODEL_ID = "deepseek-flash"
 
 DEFAULT_MODEL = MODEL_ID
 
-# 官方已下线旧模型名并临时路由到 V4.1 Flash（deepseek-v4-pro 自 2026-09-14 12:00
-# 起同样路由，并按 V4.1 Flash 单价计费）。这里做**本地等价归一**，使历史配置、
-# 存量会话与直调代码传入旧名时，元数据 / 视觉判定 / 计费口径与新模型完全一致。
+# 官方已下线旧 Flash 模型名并路由到 V4.1 Flash；deepseek-v4-pro 是当前独立模型，
+# 不再作为别名迁移。这里做**本地等价归一**，使历史配置、存量会话与直调代码
+# 传入旧 Flash 名时，元数据 / 视觉判定 / 计费口径与 V4.1 Flash 完全一致。
 LEGACY_MODEL_ALIASES = {
     "deepseek-v4-flash": MODEL_ID,
     "deepseek-v4-flash-vision-exp": MODEL_ID,
     "deepseek-v4.1-flash-expires-on-0910": MODEL_ID,
-    "deepseek-v4-pro": MODEL_ID,
 }
 
 
@@ -406,6 +405,17 @@ MODELS = {
         "v41": True,
         "parallel_tool_calls": True,
         "computer_use": True,
+    },
+    "deepseek-v4-pro": {
+        "label": "DeepSeek V4 Pro",
+        "version": "DeepSeek-V4-Pro-0813",
+        "max_context_tokens": 1_000_000,
+        "max_output_tokens": 384 * 1024,
+        # 官方模型细节：V4 Pro 支持 JSON / Tool Calls / 前缀续写 / FIM，
+        # 不支持图像理解；带图会话由 PromptBuilder 自动切到 V4.1 Flash。
+        "vision": False,
+        "v41": False,
+        "parallel_tool_calls": True,
     },
 }
 
@@ -579,6 +589,7 @@ def embed_message_images(messages, model, _log=None, detail="auto"):
 
 THINKING_MODES = {
     "none": "禁用思考 (none)",
+    "minimal": "极低思考 (minimal → low)",
     "low": "低思考 (low)",
     # 官方 effort 映射：medium/xhigh 实际都落到 high（见 EFFORT_BY_THINKING）——
     # 档位名如实标注映射结果，避免「中等/高/极高」三个不同文案对应同一效果造成误解。
@@ -586,6 +597,7 @@ THINKING_MODES = {
     "high": "高思考 (high)",
     "xhigh": "极高思考 (xhigh → high)",
     "max": "最大思考 (max)",
+    "ultra": "极限思考 (ultra → max)",
     "auto": "智能路由 (auto)",
 }
 
@@ -594,11 +606,13 @@ EFFORT_BY_THINKING = {
     #   low→low · medium→high · high→high · xhigh→high · max→max
     # 全部档位 API 均接受；UI 如实展示档位与映射结果。
     # V4.1 Flash 自身会按任务难度自适应调整处理能力，本表用于显式指定上限。
+    "minimal": "low",
     "low": "low",
     "medium": "high",
     "high": "high",
     "xhigh": "high",
     "max": "max",
+    "ultra": "max",
     "auto": None,  # 鲸语智能路由：启发式映射到 none/low/high/max
 }
 
@@ -1110,14 +1124,14 @@ def get_active_client():
     return c
 
 
-def get_output_budget(default=16384):
+def get_output_budget(default=65536):
     """统一输出预算：唯一来源 = 设置里的 max_tokens，并受 MAX_OUTPUT_TOKENS 硬上限约束。
 
     所有「直接调用模型产出内容」的路径（工具/子代理/内部流程）都应使用本函数，
     禁止各自写死 max_tokens 小上限：思考模型下推理会吃满小上限 → content 为空
     或被截断 → 上层反复试错，反而更费 token。返回 >0 的整数；读不到配置退回 default。
     P0-1：旧配置可能把上下文规模（如 393200）误填进 max_tokens，这里二次 clamp，
-    保证任何调用方拿到的输出预算都不超过 MAX_OUTPUT_TOKENS（65536）。
+    保证任何调用方拿到的输出预算都不超过 MAX_OUTPUT_TOKENS（393216）。
     """
     v = 0
     try:
@@ -1129,9 +1143,9 @@ def get_output_budget(default=16384):
         try:
             v = int(default)
         except (TypeError, ValueError):
-            v = 16384
+            v = 65536
         if v <= 0:
-            v = 16384
+            v = 65536
     return max(1, min(int(v), int(MAX_OUTPUT_TOKENS)))
 
 
@@ -4442,7 +4456,7 @@ def _env_int(name, default):
 
 
 MAX_TOOL_ROUNDS = _env_int("MAX_TOOL_ROUNDS", 24)          # 0 = 不限轮数；默认 24 轮防无限碎片循环
-TOOL_HISTORY_SOFT_CHARS = _env_int("TOOL_HISTORY_SOFT_CHARS", 120000)  # 工具循环上下文压缩软阈值（字符）
+TOOL_HISTORY_SOFT_CHARS = _env_int("TOOL_HISTORY_SOFT_CHARS", 300000)  # 工具循环上下文压缩软阈值（字符）
 TASK_TIME_BUDGET = _env_int("TASK_TIME_BUDGET", 600)      # 单任务墙钟软预算（秒）；0 = 关闭
 MAX_EMPTY_RETRIES = _env_int("MAX_EMPTY_RETRIES", 1)
 # 循环「提醒」阈值：相同参数连续调用达到该轮数时，在工具结果尾部附一句轻量提示
@@ -4452,7 +4466,7 @@ MAX_SAME_TOOL_REPEATS = _env_int("MAX_SAME_TOOL_REPEATS", 3)
 # 现改为纯提醒、不终止，故该开关不再有任何行为；保留仅为避免旧配置报错。
 MAX_LOOP_GUARD_TRIPS = _env_int("MAX_LOOP_GUARD_TRIPS", 3)
 MAX_PLAN_REJECTIONS = _env_int("MAX_PLAN_REJECTIONS", 3)      # 0 = 不限
-_RESULT_INTO_CONTEXT_MAX = _env_int("RESULT_INTO_CONTEXT_MAX", 16000)  # 0 = 不落盘/不截断；默认 1.6 万字符控上下文膨胀
+_RESULT_INTO_CONTEXT_MAX = _env_int("RESULT_INTO_CONTEXT_MAX", 120000)  # 0 = 不落盘/不截断；默认 12 万字符，适配长代码读取
 # 停止后等待已提交工具结果的宽限期：副作用已发生的工具（发信/写文件/启进程）
 # 要拿到真实结果写回历史，模型下轮才不会重试造成重复执行
 _STOP_TOOL_GRACE_S = 1.5
@@ -5911,8 +5925,11 @@ class DeepSeekClient:
                 )
                 if verdict == "retry_empty":
                     continue
-                if verdict in ("stop_refusal", "stop_empty"):
-                    _res_mark(False, "refusal" if verdict == "stop_refusal" else "empty", verdict)
+                if verdict in ("stop_refusal", "stop_empty", "stop_resource", "stop_aborted"):
+                    _reason = {"stop_refusal": "refusal", "stop_empty": "empty",
+                               "stop_resource": "insufficient_system_resource",
+                               "stop_aborted": "aborted"}[verdict]
+                    _res_mark(False, _reason, verdict)
                     _emit_metrics(interrupted=True)
                     return False
 
@@ -6335,12 +6352,19 @@ class DeepSeekClient:
         if hit and not miss and prompt >= hit:
             # 网关只给命中数：未命中 = 输入 - 命中（保守推导，不让 miss 恒 0）
             miss = prompt - hit
-        return {
+        out = {
             "prompt": prompt,
             "completion": _pick("completion_tokens", "output_tokens"),
             "cache_hit": hit,
             "cache_miss": miss,
         }
+        reasoning = _pick("completion_tokens_details.reasoning_tokens", "reasoning_tokens")
+        safety = _pick("completion_tokens_details.safety_tokens", "safety_tokens")
+        if reasoning:
+            out["reasoning"] = reasoning
+        if safety:
+            out["safety"] = safety
+        return out
 
     def fim_complete(self, prompt, suffix="", max_tokens=None):
         """FIM 补全（Beta）：提供前缀与可选后缀，模型补全中间内容。

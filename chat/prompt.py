@@ -47,7 +47,6 @@ def prune_reasoning_for_send(
         if (
             isinstance(m, dict)
             and m.get("role") == "assistant"
-            and not m.get("tool_calls")
             and m.get("reasoning_content")
         ):
             m = dict(m)

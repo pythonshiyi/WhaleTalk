@@ -270,7 +270,7 @@ def read_project_file(path, offset=0, limit=0):
     """读取鲸语自身源码（仅项目目录内白名单扩展名，只读）。
 
     offset/limit：按字符分页（大型文件如 main.py 320KB 需分页读取），
-    limit=0 表示读取到 offset+80000 或文件尾。
+    limit=0 表示读取到 offset+200000 或文件尾。
     """
     raw = os.path.expanduser(str(path or ""))
     # 相对路径按项目根解析（schema 说明是「项目内文件路径，如 web_app.py」；
@@ -300,7 +300,7 @@ def read_project_file(path, offset=0, limit=0):
         total = len(content)
         if off >= total:
             return f"[已到达文件末尾] {p}（共 {total} 字符）"
-        chunk = content[off:off + lim] if lim > 0 else content[off:off + 80000]
+        chunk = content[off:off + lim] if lim > 0 else content[off:off + 200000]
         head = f"[{p} 第 {off}-{off + len(chunk)} 字符 / 共 {total} 字符]\n"
         return head + chunk + ("\n[已截断，可继续用 offset 读取后续]" if off + len(chunk) < total else "")
     except Exception as e:

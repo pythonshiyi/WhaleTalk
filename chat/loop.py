@@ -83,6 +83,14 @@ def precheck_response(
         elif on_truncated:
             dc._safe_cb(on_truncated, notice)
         return "stop_refusal", empty_retries
+    if finish_reason == "insufficient_system_resource":
+        if on_truncated:
+            dc._safe_cb(on_truncated, "服务端推理资源不足，本轮生成被中断，请稍后重试")
+        return "stop_resource", empty_retries
+    if finish_reason == "aborted":
+        if on_truncated:
+            dc._safe_cb(on_truncated, "本轮生成被中断")
+        return "stop_aborted", empty_retries
     if not tool_calls and not content.strip() and not reasoning.strip():
         if empty_retries < dc.MAX_EMPTY_RETRIES:
             empty_retries += 1

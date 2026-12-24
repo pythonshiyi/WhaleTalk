@@ -142,6 +142,46 @@ def test_safety_check_official_only_and_tool_choice(monkeypatch):
     assert dc.safety_check_level() == ""
 
 
+def test_thinking_mode_coerces_unsupported_tool_choice(monkeypatch):
+    """官方思考模式不支持 required / 指定工具，自动收口为 auto；none 保留。"""
+    captured = {}
+    chunks = [_chunk(content="ok", finish="stop")]
+    client = _fake_client(monkeypatch, chunks, captured)
+    msgs = [{"role": "user", "content": "hi"}]
+    assert client.chat(
+        msgs, pure_chat=False, tools_enabled=True, enabled_tools=["get_date"],
+        thinking="high", max_tokens=64, tool_choice="required",
+    )
+    assert captured.get("tool_choice") == "auto"
+    captured.clear()
+    assert client.chat(
+        msgs, pure_chat=False, tools_enabled=True, enabled_tools=["get_date"],
+        thinking="high", max_tokens=64,
+        tool_choice={"type": "function", "function": {"name": "get_date"}},
+    )
+    assert captured.get("tool_choice") == "auto"
+    captured.clear()
+    assert client.chat(
+        msgs, pure_chat=False, tools_enabled=True, enabled_tools=["get_date"],
+        thinking="high", max_tokens=64, tool_choice="none",
+    )
+    assert captured.get("tool_choice") == "none"
+
+
+def test_insufficient_system_resource_not_silent(monkeypatch):
+    captured = {}
+    chunks = [_chunk(content="半截", finish="insufficient_system_resource")]
+    client = _fake_client(monkeypatch, chunks, captured)
+    got = []
+    msgs = [{"role": "user", "content": "hi"}]
+    ok = client.chat(
+        msgs, pure_chat=True, web_search=False, thinking="none",
+        max_tokens=64, on_truncated=got.append,
+    )
+    assert ok is False
+    assert got and "推理资源不足" in got[0]
+
+
 def test_content_filter_refusal_not_saved_or_retried(monkeypatch):
     """官方拒答：finish_reason=content_filter / delta.refusal → 回调拒答且不写空历史。"""
     captured = {}
@@ -168,9 +208,13 @@ def test_prune_reasoning_keeps_history_when_tools_present():
     msgs = [
         {"role": "user", "content": "q"},
         {"role": "assistant", "content": "a", "reasoning_content": "think"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}],
+         "reasoning_content": "tool-think"},
     ]
     assert prune_reasoning_for_send(msgs, has_tools=True)[1].get("reasoning_content") == "think"
-    assert "reasoning_content" not in prune_reasoning_for_send(msgs)[1]
+    stripped = prune_reasoning_for_send(msgs)
+    assert "reasoning_content" not in stripped[1]
+    assert "reasoning_content" not in stripped[2]
     # 仅有 server_tool_calls、正文为空的 assistant 不能被清洗掉
     cleaned = sanitize_messages([{
         "role": "assistant", "content": "", "server_tool_calls": [{"calls": []}],

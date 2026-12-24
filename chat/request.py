@@ -103,6 +103,15 @@ def build_request_state(
         kwargs["logprobs"] = True
     if tool_choice is not None:
         kwargs["tool_choice"] = tool_choice
+    # 官方思考模式不支持 tool_choice=required 或指定具体工具（会 400）；
+    # 仅 auto / none 合法，其余收口为 auto。
+    if thinking_on and reasoning_capable and kwargs.get("tool_choice") is not None:
+        _tc = kwargs["tool_choice"]
+        if isinstance(_tc, str):
+            if _tc.strip().lower() not in ("auto", "none"):
+                kwargs["tool_choice"] = "auto"
+        elif isinstance(_tc, dict):
+            kwargs["tool_choice"] = "auto"
     if continue_prefix and work and work[-1].get("role") == "assistant" and client.is_official:
         last = dict(work[-1])
         last["prefix"] = True

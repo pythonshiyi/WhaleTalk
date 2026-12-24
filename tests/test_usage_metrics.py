@@ -55,6 +55,17 @@ def test_usage_dict_mapping():
     assert d == {"prompt": 100, "completion": 50, "cache_hit": 80, "cache_miss": 20}
 
 
+def test_usage_dict_includes_reasoning_and_safety_when_present():
+    usage = types.SimpleNamespace(
+        prompt_tokens=100, completion_tokens=50,
+        prompt_cache_hit_tokens=80, prompt_cache_miss_tokens=20,
+        completion_tokens_details=types.SimpleNamespace(
+            reasoning_tokens=7, safety_tokens=2),
+    )
+    d = dc.DeepSeekClient._usage_dict(usage)
+    assert d["reasoning"] == 7 and d["safety"] == 2
+
+
 def test_norm_metrics_and_safe_int():
     import api_server
 

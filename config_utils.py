@@ -142,9 +142,9 @@ def invalidate_config_cache(path=None):
 
 def normalize_config(cfg):
     try:
-        _raw_max_tokens = int(cfg.get("max_tokens", 16384))
+        _raw_max_tokens = int(cfg.get("max_tokens", 65536))
     except (TypeError, ValueError):
-        _raw_max_tokens = 16384
+        _raw_max_tokens = 65536
     if _raw_max_tokens > MAX_OUTPUT_TOKENS:
         logger.warning(
             "配置 max_tokens=%s 超过统一输出上限 %s，已按上限生效（上下文规模请填 max_context_tokens）",
@@ -181,10 +181,9 @@ def normalize_config(cfg):
         pass
     cfg["base_url"] = base_url
 
-    # 模型名归一：官方已下线旧模型并统一为 V4.1 Flash（原生多模态），旧模型名
-    # 由其服务端路由到 V4.1 Flash、按 V4.1 Flash 单价计费。这里对**官方端点**
-    # 做一次性别名迁移（含 deepseek-v4-pro：自 2026-09-14 12:00 起同样路由）。
-    # 仅限官方端点——自定义网关可能恰好重名，不擅自改写；用户仍可手填任意模型名。
+    # 模型名归一：官方旧 Flash 模型名已下线并由服务端路由到 V4.1 Flash；
+    # deepseek-v4-pro 是当前独立模型，不再迁移。这里仅对**官方端点**做旧 Flash
+    # 别名迁移；自定义网关可能恰好重名，不擅自改写，用户仍可手填任意模型名。
     _default_model = getattr(_dc, "DEFAULT_MODEL", "deepseek-flash")
     _model = str(cfg.get("model") or "").strip() or _default_model
     if (cfg.get("base_url") == getattr(_dc, "DEFAULT_BASE_URL", "")

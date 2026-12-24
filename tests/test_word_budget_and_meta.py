@@ -20,22 +20,22 @@ def _chunk(content=None, finish=None, usage=None):
 def test_output_budget_and_config_are_clamped_to_max_output_tokens():
     import config_utils as cu
 
-    assert cu.MAX_OUTPUT_TOKENS == 65536
-    cfg = cu.normalize_config({"max_tokens": 393200, "max_context_tokens": 800000})
-    assert cfg["max_tokens"] == 65536
+    assert cu.MAX_OUTPUT_TOKENS == 384 * 1024
+    cfg = cu.normalize_config({"max_tokens": 500000, "max_context_tokens": 800000})
+    assert cfg["max_tokens"] == 384 * 1024
     assert cfg["max_context_tokens"] == 800000  # 上下文上限不受输出上限影响
 
     class _CU:
         @staticmethod
         def load_config():
-            return {"max_tokens": 393200}
+            return {"max_tokens": 500000}
 
     import sys
 
     old = sys.modules.get("config_utils")
     sys.modules["config_utils"] = _CU  # type: ignore[assignment]
     try:
-        assert dc.get_output_budget() == 65536
+        assert dc.get_output_budget() == 384 * 1024
     finally:
         if old is not None:
             sys.modules["config_utils"] = old
@@ -170,7 +170,7 @@ if __name__ == "__main__":
     assert meta["timed_out"] is False
     assert meta["usage"]["completion"] == 34
     assert meta["usage"]["prompt"] == 12
-    assert seen["calls"][0]["max_tokens"] == 65536, "不传 max_tokens 时也必须受统一上限约束"
+    assert seen["calls"][0]["max_tokens"] == 393200, "不传 max_tokens 时也必须受统一上限约束"
 
     # 默认行为兼容：return_meta 未开仍返回纯文本
     out2 = ps.invoke("meta_plugin", "ask_text", {})
@@ -180,7 +180,7 @@ if __name__ == "__main__":
     out3 = ps.invoke("meta_plugin", "budget", {})
     assert out3["ok"]
     budget_val = json.loads(out3["result"])["budget"]
-    assert 8000 < budget_val <= 65536
+    assert 8000 < budget_val <= 384 * 1024
 
     # P2-2：调用留痕（不含正文）
     info = ps.plugin_info("meta_plugin")

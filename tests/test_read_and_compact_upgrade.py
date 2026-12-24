@@ -22,16 +22,16 @@ def workspace(tmp_path, monkeypatch):
 
 def test_read_file_large_file_is_bounded_and_paginated(workspace):
     target = workspace / "big_source.py"
-    lines = [f"L{i:04d} " + ("x" * 80) for i in range(1, 801)]
+    lines = [f"L{i:04d} " + ("x" * 80) for i in range(1, 2001)]
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     out = dc.read_file(str(target))
     raw = out.encode("utf-8")
-    assert len(raw) <= 16_384 + 256, f"单次 read_file 输出超过 16KB：{len(raw)}"
+    assert len(raw) <= dc.READ_FILE_MAX_BYTES + 512, f"单次 read_file 输出超过上限：{len(raw)}"
     assert "已截断" in out and "start_line=" in out
-    assert "共 800 行" in out
+    assert "共 2000 行" in out
     # 首屏内容只含前部行，不包含末尾行
-    assert "L0001" in out and "L0800" not in out
+    assert "L0001" in out and "L2000" not in out
 
     seen_end = False
     chunks = 1
@@ -39,13 +39,21 @@ def test_read_file_large_file_is_bounded_and_paginated(workspace):
         m = re.search(r"start_line=(\d+)", out)
         assert m, out[-200:]
         nxt = int(m.group(1))
-        out = dc.read_file(str(target), start_line=nxt, max_lines=200)
-        assert len(out.encode("utf-8")) <= 16_384 + 256
+        out = dc.read_file(str(target), start_line=nxt, max_lines=500)
+        assert len(out.encode("utf-8")) <= dc.READ_FILE_MAX_BYTES + 512
         chunks += 1
-        if "L0800" in out:
+        if "L2000" in out:
             seen_end = True
     assert seen_end, "按续读行号分页应能读到文件末尾"
     assert chunks <= 8
+
+
+def test_code_limits_raised_for_long_context():
+    assert dc.READ_FILE_MAX_BYTES >= 100 * 1024
+    assert dc._RESULT_INTO_CONTEXT_MAX >= 100000
+    assert dc.TOOL_HISTORY_SOFT_CHARS >= 250000
+    import api_server
+    assert api_server.MAX_MSG_CHARS >= 500000
 
 
 def test_read_file_small_file_is_not_truncated(workspace):
@@ -75,7 +83,7 @@ def test_compact_history_hint_has_short_id_and_line_range(workspace):
     assert m, old[:300]
     short_id = m.group(1)
     # 短 id 可直接分段回读全文，无需拼长绝对路径
-    got = dc.read_file(f"compact:{short_id}", start_line=1, max_lines=2000)
+    got = dc.read_file(f"compact:{short_id}", start_line=1, max_lines=5000)
     assert "START0" in got and "END0" in got
     assert "line-0-119" in got
 

@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.9%2B-blue)](https://www.python.org/)
 
-> Windows 本地优先的 AI 桌面智能体 · 本地 API + React 界面 + 系统托盘常驻 · 只接入统一模型 **DeepSeek V4.1 Flash（`deepseek-flash`，2026-12-14 迭代至 V4.1-Flash-1214，原生多模态）**
+> Windows 本地优先的 AI 桌面智能体 · 本地 API + React 界面 + 系统托盘常驻 · 默认接入 **DeepSeek V4.1 Flash（`deepseek-flash`，2026-12-14 迭代至 V4.1-Flash-1214，原生多模态）**，可选 **DeepSeek V4 Pro（`deepseek-v4-pro`，纯文本）**
 
 **鲸语 WhaleTalk** 不止是聊天窗口：它能**看屏幕、听语音、动键鼠**，调用 **153 项 Agent 工具**完成真实任务。每轮只带当前任务所需的判断与上下文，不注入历史经验/配方。数据只在本机流转，浏览器即界面，开箱即用。
 
@@ -134,7 +134,7 @@
 - **入口**：`web_app.py`（唯一入口）——启动本地 API + 自动打开浏览器 + 系统托盘常驻；`--server` 无头 API，`--no-tray` / `--no-browser` 可选。
 - **数据目录**：默认 `<程序目录>\data\`（可用 `WHALETALK_DATA_DIR` 覆盖；只读盘时回退 `~/Documents/WhaleTalk`），配置 / 会话 / 统计 / 快照都在此，API Key 经 DPAPI 加密。
 - **安全**：仅 `127.0.0.1` 监听 + Bearer token；默认自由权限（黑名单为唯一限制来源 + 一键全放行）。
-- **规模**：153 工具（11 组）· 114 个 `/v1` 路由 · 后端 150 个 pytest 文件 / 1438 用例 · 前端 48 个 node 套件（自动发现，`npm test` 全跑）。
+- **规模**：153 工具（11 组）· 114 个 `/v1` 路由 · 后端 150 个 pytest 文件 / 1444 用例 · 前端 48 个 node 套件（自动发现，`npm test` 全跑）。
 
 ---
 
@@ -171,9 +171,9 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 
 1. 在 <https://platform.deepseek.com> 申请 API Key。
 2. 首次启动向导会自动安装核心组件，随后进入「配置 API Key」步骤：粘贴 Key →「验证并继续」（发一次最小真实请求验证连通，通过后才加密保存）；也可先跳过，之后在设置页「API Key」粘贴保存（或编辑 `config.json`）。
-3. 模型填 `deepseek-flash`（默认值，原生支持图像输入，无需切换模式）。
+3. 模型填 `deepseek-flash`（默认值，原生支持图像输入，无需切换模式）；也可选 `deepseek-v4-pro`（纯文本，带图请求会自动切到 Flash）。
 
-> 💰 **定价**（2026-09-10 起，元/百万 tokens，峰谷定价）：高峰 缓存命中 **0.04** · 未命中 **2.0** · 输出 **8.0**；空闲时段减半。高峰为工作日 9:00–12:00 与 14:00–18:00，其余（含周末）为空闲。
+> 💰 **定价**（元/百万 tokens，峰谷定价）：`deepseek-flash` 高峰 缓存命中 **0.04** · 未命中 **2.0** · 输出 **8.0**；`deepseek-v4-pro` 高峰 **0.30 / 9.0 / 27.0**；空闲时段减半。高峰为工作日 9:00–12:00 与 14:00–18:00，其余（含周末）为空闲。
 
 ---
 
@@ -230,7 +230,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 
 ## English Introduction
 
-**WhaleTalk v3.35.0** is a local-first Windows AI desktop agent built around the unified **DeepSeek V4.1 Flash** model (`deepseek-flash`, natively multimodal). It runs as a local API (`127.0.0.1:8745`) with a React 19 / Vite 8 web UI and a system-tray resident process — the browser is the only window.
+**WhaleTalk v3.35.0** is a local-first Windows AI desktop agent built around **DeepSeek V4.1 Flash** (`deepseek-flash`, natively multimodal), with optional **DeepSeek V4 Pro** (`deepseek-v4-pro`, text-only). It runs as a local API (`127.0.0.1:8745`) with a React 19 / Vite 8 web UI and a system-tray resident process — the browser is the only window.
 
 - **Capabilities**: **153 Agent tools** (files / browser / databases / docs / media / desktop RPA / app management / snapshots), native vision (image / OCR / screenshots) and speech (Whisper / TTS).
 - **Self-evolution**: proposal branches, failure-pattern lifecycle, success-pattern reuse — merging stays in your hands.
@@ -245,7 +245,7 @@ python web_app.py          # Browser + tray resident (default)
 python web_app.py --server # Headless API at http://127.0.0.1:8745/
 ```
 
-Get an API Key at <https://platform.deepseek.com>. The default model `deepseek-flash` handles image input natively.
+Get an API Key at <https://platform.deepseek.com>. The default model `deepseek-flash` handles image input natively; `deepseek-v4-pro` is available as a text-only option.
 
 ---
 

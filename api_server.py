@@ -1459,7 +1459,7 @@ def _tool_invoke(name, args):
     try:
         result = fn(**args)
         _tool_bookkeeping(name, args, result)
-        return str(result)[:20000]
+        return str(result)[:100000]
     except TypeError as e:
         return f"工具参数错误: {e}"
     except Exception as e:
@@ -3482,7 +3482,7 @@ def _headless_chat(text, reply_channel=""):
             [{"role": "user", "content": str(text)}],
             scenario=cfg.get("scenario") or "通用",
             thinking=cfg.get("thinking") or "high",
-            max_tokens=int(cfg.get("max_tokens") or 16384),
+            max_tokens=int(cfg.get("max_tokens") or 65536),
             tools_enabled=bool(cfg.get("full_auto")),
             smart_tools=bool(cfg.get("full_auto")),
             on_content=lambda t: parts.append(t),
@@ -4791,7 +4791,7 @@ UPLOAD_BODY_MAX = 64 * 1024 * 1024
 # 对话专用请求体上限：任务模式长会话需把完整历史交给后端做**结构化摘要压缩**
 # （若前端先把历史截断，后端就永远看不到被丢内容、只能硬裁剪）。1MB 会让摘要阈值
 # 永远触发不到；放宽到 16MB 仅作用于 /v1/chat*，其余接口仍守 1MB 基线。
-_CHAT_BODY_MAX = max(MAX_BODY, 16 * 1024 * 1024)
+_CHAT_BODY_MAX = max(MAX_BODY, 64 * 1024 * 1024)
 
 # ── CORS 白名单（安全）：仅对本机可信来源回显 CORS 头 ────────────────
 # 前端由本服务同端口加载（同源请求无需 CORS）；vite dev 服务器另加。
@@ -4863,7 +4863,7 @@ def _token_request_allowed(origin, host):
 # 交给后端做摘要压缩——旧的 200 条会在压缩生效前就把请求打成 400。上限放宽到 4000，
 # 真正的上下文治理交给 `_compress_messages`（按轮次压缩）。
 MAX_MESSAGES = 4000
-MAX_MSG_CHARS = 100_000
+MAX_MSG_CHARS = 500_000
 
 # 打包（PyInstaller）时 __file__ 指向 _MEIPASS 临时解压目录，会随进程退出被清空，
 # 不可作为配置/静态资源根目录；改用 exe 所在目录持久化（源码运行不受影响）。
@@ -6927,7 +6927,7 @@ class _Handler(BaseHTTPRequestHandler):
             "model": cfg.get("model") or dc.DEFAULT_MODEL,
             "thinking": cfg.get("thinking") or "high",
             "scenario": cfg.get("scenario") or "通用",
-            "max_tokens": int(cfg.get("max_tokens") or 16384),
+            "max_tokens": int(cfg.get("max_tokens") or 65536),
             "tools_enabled": bool(cfg.get("tools_enabled")),
             "base_url": cfg.get("base_url") or dc.DEFAULT_BASE_URL,
             "has_key": bool(key_val),
@@ -8723,9 +8723,9 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         model = str(body.get("model") or cfg.get("model") or "")
         try:
-            max_tokens = int(body.get("max_tokens") or cfg.get("max_tokens") or 16384)
+            max_tokens = int(body.get("max_tokens") or cfg.get("max_tokens") or 65536)
         except (TypeError, ValueError):
-            max_tokens = 16384
+            max_tokens = 65536
         est = _estimate_request_cost(messages, max_tokens, model)
         if not _cost_gate_decision(est, limit):
             return None
@@ -8772,7 +8772,7 @@ class _Handler(BaseHTTPRequestHandler):
         return {
             "scenario": str(body.get("scenario") or cfg.get("scenario") or "通用"),
             "thinking": thinking,
-            "max_tokens": int(body.get("max_tokens") or cfg.get("max_tokens") or 16384),
+            "max_tokens": int(body.get("max_tokens") or cfg.get("max_tokens") or 65536),
             "tools_enabled": tools,
             "pure_chat": pure,
             # 对话模式联网开关：pure_chat 时注入 search_web 等联网工具（克制、仅搜索）

@@ -11,12 +11,12 @@ from shared import is_peak_hour
 # estimate_cost 按「用量发生日 + 当前时段」自动处理。
 # 官方价格三项：缓存命中输入 / 缓存未命中输入 / 输出。
 #
-# 分界：北京时间 2026-09-10 12:00 起执行 DeepSeek V4.1 Flash 新价。
-# V4.1 Flash 是**统一模型**：官方已下线 V4 Flash / V4 Flash Vision Exp 并将其
-# 模型名路由到 V4.1 Flash；V4 Pro 自 2026-09-14 12:00 起同样路由，并按 V4.1
-# Flash 单价计费。故当前价表只需一项，其余模型名统一回落到 DEFAULT_PRICE。
+# 当前官方在售模型：deepseek-flash（V4.1 Flash）与 deepseek-v4-pro（V4 Pro）。
+# 旧 Flash 模型名由服务端路由到 V4.1 Flash，按 Flash 价计费；未收录模型名回落
+# DEFAULT_PRICE（Flash 价）。
 PRICING = {
     "deepseek-flash": {"prompt": 2.0, "completion": 8.0, "cache_hit": 0.04},
+    "deepseek-v4-pro": {"prompt": 9.0, "completion": 27.0, "cache_hit": 0.30},
 }
 
 # ── 历史价（V4 正式版，2026-08-17 ~ 2026-09-10 12:00）──
@@ -138,9 +138,8 @@ def model_total(data, model):
 def price_for(model, day=None):
     """取单价（元/百万 tokens，高峰价）。
 
-    统一模型后只有一项当前价；未收录的模型名（含旧名 deepseek-v4-flash /
-    deepseek-v4-pro）一律回落到当前价——与官方「旧名路由到 V4.1 Flash 并按
-    V4.1 Flash 单价计费」的口径一致。
+    当前价表含 deepseek-flash 与 deepseek-v4-pro；旧 Flash 名与未收录模型名
+    回落到 DEFAULT_PRICE（V4.1 Flash 价），与官方路由计费口径一致。
 
     day 用于历史回算：分界日（2026-09-10，V4.1 Flash 新价生效）之前的用量按
     当时的 V4 价表计算，避免历史记录被追溯改价。

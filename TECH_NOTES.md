@@ -4,15 +4,16 @@
 
 ## 0. 品牌与版本
 
-### 统一模型（v3.10.0）
+### 模型注册表（v3.10.0 / 2026-12 更新）
 
-DeepSeek 已把全部模型升级为**单一原生多模态模型**，本产品收敛为只集成一个模型：
+DeepSeek 当前在售两个模型，本产品默认使用 V4.1 Flash，并可选 V4 Pro：
 
-- **`MODEL_ID = "deepseek-flash"`**（DeepSeek V4.1 Flash）：552B 非对称 MoE（Causal-Encoder-Decoder，输入激活 8B / 输出激活 16B），原生多模态视觉，KV Cache 压缩（HBM 需求降至上代 1/4）。`DEFAULT_MODEL` / `VISION_MODEL` 均指向它。
-- **旧名别名归一**：`LEGACY_MODEL_ALIASES` 把 `deepseek-v4-flash` / `deepseek-v4-flash-vision-exp` / `deepseek-v4.1-flash-expires-on-0910` / `deepseek-v4-pro` 映射到 `MODEL_ID`（官方已下线前两者，`v4-pro` 自 2026-09-14 12:00 起同样路由）。`resolve_model()` 只映射这四个官方旧名，**绝不改写自定义网关的模型名**；`is_legacy_model()` 供迁移提示。
+- **`MODEL_ID = "deepseek-flash"`**（DeepSeek V4.1 Flash）：原生多模态视觉，`DEFAULT_MODEL` / `VISION_MODEL` 均指向它。
+- **`deepseek-v4-pro`**（DeepSeek V4 Pro）：纯文本模型，不支持图像理解；带图请求由 `PromptBuilder` 自动切到 `deepseek-flash`。
+- **旧名别名归一**：`LEGACY_MODEL_ALIASES` 只把旧 Flash 名（`deepseek-v4-flash` / `deepseek-v4-flash-vision-exp` / `deepseek-v4.1-flash-expires-on-0910`）映射到 `MODEL_ID`；`deepseek-v4-pro` 是当前独立模型，不再迁移。`resolve_model()` **绝不改写自定义网关的模型名**；`is_legacy_model()` 供迁移提示。
 - **配置迁移**：`config_utils` 在 `base_url` 为官方端点时把旧名就地归一（自定义端点不动），使历史 config 无感升级。
-- **计费**：新价自 2026-09-10 12:00 生效——高峰（缓存命中/未命中/输出）**0.04 / 2.0 / 8.0** 元每百万 tokens，空闲减半。`stats.price_for(model, day)` 按「用量发生日」选价（分界 `PRICE_ERA_CURRENT = "2026-09-10"`），历史记录不被追溯改价；未收录的模型名回落到 `DEFAULT_PRICE`（即当前价），与官方「旧名按 V4.1 Flash 单价计费」一致。
-- **能力归一**：`is_vision_model()` 先经 `resolve_model` 再看 `MODELS` 元数据——统一模型恒为支持视觉；未知/自定义模型沿用名称启发式（含 `vision` 视为支持）。
+- **计费**：当前高峰价（缓存命中/未命中/输出，元每百万 tokens）：`deepseek-flash` **0.04 / 2.0 / 8.0**，`deepseek-v4-pro` **0.30 / 9.0 / 27.0**；空闲减半。`stats.price_for(model, day)` 按「用量发生日」选价（分界 `PRICE_ERA_CURRENT = "2026-09-10"`），历史记录不被追溯改价；旧 Flash 名与未收录模型名回落到 `DEFAULT_PRICE`（V4.1 Flash 价）。
+- **能力归一**：`is_vision_model()` 先经 `resolve_model` 再看 `MODELS` 元数据——`deepseek-flash` 支持视觉，`deepseek-v4-pro` 不支持；未知/自定义模型沿用名称启发式（含 `vision` 视为支持）。
 
 ### 第三方 / OpenCode Go 网关兼容（v3.11.x）
 
@@ -377,7 +378,7 @@ text → longTextUtil.unwrapLongText（解除 @long-text 包装）
 
 ### 21.5 run_python 资源护栏（防误伤，非沙箱）
 
-策略仍是默认自由（不隔离、不静态拦截），只加兜底：`_run_capture(..., memory_mb=N)` 启用 psutil 内存看门狗（轮询进程树 RSS，超限杀树并抛 `MemoryLimitError`），`run_python` 用 `RUN_PY_MEMORY_MB=2048`，错误文案给出「改流式/分块处理」或「走 start_process」的下一步。超时与输出上限沿用既有 `RUN_PY_TIMEOUT=60` / `RUN_PY_MAX_OUTPUT=20000`。
+策略仍是默认自由（不隔离、不静态拦截），只加兜底：`_run_capture(..., memory_mb=N)` 启用 psutil 内存看门狗（轮询进程树 RSS，超限杀树并抛 `MemoryLimitError`），`run_python` 用 `RUN_PY_MEMORY_MB=2048`，错误文案给出「改流式/分块处理」或「走 start_process」的下一步。超时与输出上限沿用既有 `RUN_PY_TIMEOUT=60` / `RUN_PY_MAX_OUTPUT=100000`。
 
 ### 21.6 本批次新增测试（56 用例）
 

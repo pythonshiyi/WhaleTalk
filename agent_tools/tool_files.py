@@ -319,13 +319,13 @@ def _clip_utf8_bytes(text, max_bytes):
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "读取本地文本文件（UTF-8，默认最多约 16KB/300 行，须在允许目录内）；可指定 start_line/max_lines 按行续读",
+                "description": "读取本地文本文件（UTF-8，默认最多约 100KB/500 行，须在允许目录内）；可指定 start_line/max_lines 按行续读",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "文件绝对路径（须在允许目录内）；或压缩摘要给出的 compact:<短id>"},
                         "start_line": {"type": "integer", "description": "可选：起始行号（从 1 开始，与 max_lines 配合按行读取）"},
-                        "max_lines": {"type": "integer", "description": "可选：读取行数上限（默认 200，最大 2000）"},
+                        "max_lines": {"type": "integer", "description": "可选：读取行数上限（默认 500，最大 5000）"},
                     },
                     "required": ["path"],
                 },
@@ -365,11 +365,11 @@ def read_file(path, start_line=None, max_lines=None):
         body_budget = max(1024, _cap - 512) if _cap else None
         total_lines = _read_total_lines(p)
         if start_line is not None or max_lines is not None:
-            # 按行读取（适合大文件分页）：start_line 从 1 开始，max_lines 默认 200；
-            # 同时受字节预算约束，超过即停并给出 next_start_line，避免一次读 100KB+ 被压缩。
+            # 按行读取（适合大文件分页）：start_line 从 1 开始，max_lines 默认 500；
+            # 同时受字节预算约束，超过即停并给出 next_start_line。
             try:
                 start = max(1, int(start_line or 1))
-                count = clamp_int(max_lines, 200, lo=1, hi=2000)
+                count = clamp_int(max_lines, 500, lo=1, hi=5000)
             except (TypeError, ValueError):
                 return "错误：start_line / max_lines 必须是正整数"
             if start > 1_000_000:
@@ -415,7 +415,7 @@ def read_file(path, start_line=None, max_lines=None):
             if has_more:
                 more_hint = (
                     f"\n[已截断：仍有后续内容；用 read_file(path=\"{display}\", "
-                    f"start_line={end_line + 1}, max_lines=200) 续读"
+                    f"start_line={end_line + 1}, max_lines=500) 续读"
                     + ("；超长单行中间部分未返回" if long_line_clipped else "")
                     + "]"
                 )
@@ -433,7 +433,7 @@ def read_file(path, start_line=None, max_lines=None):
             next_line = content.count("\n") + 1
             content += (
                 f"\n[已截断：仅返回前 {len(raw)} 字节（约读到第 {next_line - 1} 行 / 全文共 {total_lines} 行）；"
-                f"用 read_file(path=\"{display}\", start_line={next_line}, max_lines=200) 续读]"
+                f"用 read_file(path=\"{display}\", start_line={next_line}, max_lines=500) 续读]"
             )
         _mark_read(p)
         return content + enc_note

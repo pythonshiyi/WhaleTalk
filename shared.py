@@ -381,7 +381,7 @@ RUN_PY_TIMEOUT = _env_int("RUN_PY_TIMEOUT", 60)
 # 真实上限由模型上下文与请求体大小（api_server.MAX_BODY=1MB）决定；
 # 执行改走临时文件（python <file>），规避 Windows 命令行 ~32K 的隐性截断。
 
-RUN_PY_MAX_OUTPUT = _env_int("RUN_PY_MAX_OUTPUT", 20000)
+RUN_PY_MAX_OUTPUT = _env_int("RUN_PY_MAX_OUTPUT", 100000)
 
 # run_python 内存上限（MB）：超限杀进程树并如实报错。这不是沙箱（策略仍是默认自由、
 # 不做静态拦截），而是防误伤的兜底——一次失控分配（死循环里 append / 读超大文件进内存）
@@ -522,14 +522,14 @@ AUTO_CHECKPOINT_EVERY = 5    # 之后每 N 步补一次（覆盖更长的任务�
 # P1-3 下沉：原 deepseek_client 顶部常量/锁，统一归口 shared（dc 顶部 re-export 兼容旧路径）。
 # 新增工具域阈值常量请添加在此处，勿回写主文件。
 
-# 单次 read_file 输出硬上限：默认 16KB（约 300 行源码），超过即分页截断并给续读行号。
-# 旧值 100KB 会与 chat 工具历史的压缩阈值（120000 字符）撞车——单次正常读文件就触发
-# 旧结果压缩、只留首尾摘要，导致模型反复重读。需要整文件时按 start_line 分页续读。
-READ_FILE_MAX_BYTES = _env_int("READ_FILE_MAX_BYTES", 16384)
+# 单次 read_file 输出硬上限：默认 100KB（约 500-1200 行源码），超过即分页截断并给续读行号。
+# 与 chat 工具历史压缩阈值（300000 字符）和单结果上限（120000 字符）配套，
+# 避免一次正常读文件就触发旧结果压缩；需要整文件时按 start_line 分页续读。
+READ_FILE_MAX_BYTES = _env_int("READ_FILE_MAX_BYTES", 100 * 1024)
 
-READ_LINE_MAX = _env_int("READ_LINE_MAX", 102400)  # 按行读取的每行上限（防单行数百 MB 撑爆内存）
+READ_LINE_MAX = _env_int("READ_LINE_MAX", 256 * 1024)  # 按行读取的每行上限（防单行数百 MB 撑爆内存）
 
-EDIT_FILE_MAX_SIZE = _env_int("EDIT_FILE_MAX_SIZE", 20 * 1024 * 1024)  # edit_file 全量读入上限（20MB）
+EDIT_FILE_MAX_SIZE = _env_int("EDIT_FILE_MAX_SIZE", 50 * 1024 * 1024)  # edit_file 全量读入上限（20MB）
 
 EDIT_FILE_REGEX_MAX = _env_int("EDIT_FILE_REGEX_MAX", 1000)  # 正则长度上限（防灾难性回溯挂死工具线程的粗略防线）
 

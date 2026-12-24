@@ -7,8 +7,8 @@
 VERSION = "3.35.0"
 
 # 统一输出 token 硬上限（P0-1）：插件接口、直调工具与配置加载共用同一上限，
-# 避免把上下文规模（如 393200）误填进 max_tokens 后被当成输出预算发出。
-MAX_OUTPUT_TOKENS = 65536
+# 对齐 DeepSeek Chat Completions 文档：max_tokens 最大 384K（393216）。
+MAX_OUTPUT_TOKENS = 384 * 1024
 
 # 统一模型能力说明（v3.10.0）：DeepSeek 已把「快速模式 / 专家模式 / 识图模式」
 # 合并为统一的智能模式——V4.1 Flash 原生多模态，自行判断任务复杂度并在检测到
@@ -413,7 +413,7 @@ DEFAULT_CONFIG = {
     # load_config 只保留 DEFAULT_CONFIG 中存在的键，磁盘上的标记会在重载时
     # 被丢弃 → 用户选「none」后又被旧版迁移逻辑改回 auto，表现为「关不掉思考」。
     "thinking_explicit": False,
-    "max_tokens": 16384,
+    "max_tokens": 65536,
     "seed": "",
     "tools_enabled": True,
     # 工具能力按「目录」注入：只给组名+成员数+少量代表，模型用 activate_tools 点菜。
