@@ -1,0 +1,132 @@
+{
+  "api": "whaletalk.tool/1",
+  "meta": {
+    "name": "网页采集与检索",
+    "version": "1.0.0",
+    "author": "WhaleTalk",
+    "bundled": true,
+    "description": "面向检索的增量采集：信源模板（RSS/JSON API/HTML）→ 质量门 → URL+SimHash 去重 → 快照与 FTS 索引 → 健康表"
+  },
+  "capabilities": [
+    {
+      "name": "p_web_crawl",
+      "description": "按信源配置跑一轮增量网页采集并写入全文索引：抓入口（RSS / 官方 JSON API / HTML 列表）→ 模板抽取与质量门 → URL 归一化 + 正文 hash 增量 + SimHash 近重复过滤 → 原文快照与 FTS 索引落库 → 记录健康指标（连续失败自动暂停）。用户说「采集这几个源 / 抓取最新内容入库 / 更新索引 / 跑一轮爬虫」或定时任务触发时使用。未指定 source 时跑全部启用源；增量会跳过未到重抓间隔的源（force=true 强制重跑）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "信源 id 或名称（支持逗号分隔多个）；留空 = 全部启用的信源"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "true = 忽略重抓间隔与自动暂停强制跑（默认 false）"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "本轮每源最多处理多少条（0 = 用信源配置的 max_items_per_run）"
+          }
+        },
+        "required": []
+      },
+      "exec": {
+        "type": "python",
+        "entry": "web_crawl_exec:crawl_now"
+      },
+      "perms": {
+        "net": true,
+        "python": true,
+        "files": []
+      },
+      "groups": ["🌐 浏览器与网页"],
+      "phrases": "增量采集网页入库 更新检索索引",
+      "preactivate": [["网页采集", "采集信源", "增量抓取", "更新索引", "抓取入库"]],
+      "io": {
+        "max_chars": 8000
+      },
+      "budget": {
+        "timeout": 300,
+        "write": true
+      },
+      "examples": []
+    },
+    {
+      "name": "p_web_crawl_search",
+      "description": "在 web_crawl 已采集的全文索引里检索：返回命中的文档标题、来源、发布时间、原文链接和片段（带引用）。只查本地已入库内容，不发起网络请求。用户说「在我采集的内容里找 / 检索已采集资料 / 搜一下之前抓的内容」时使用；需要最新实时信息时改用 search_web 或先调用 p_web_crawl。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "检索词：中文按短语/子串匹配，英文按词匹配，空格分隔多个词为 AND"
+          },
+          "source": {
+            "type": "string",
+            "description": "可选：限定信源 id 或名称（留空 = 全部）"
+          },
+          "days": {
+            "type": "integer",
+            "description": "可选：只检索最近 N 天发布的内容（0 = 不限）"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "最多返回条数（默认 8，上限 50）"
+          }
+        },
+        "required": ["query"]
+      },
+      "exec": {
+        "type": "python",
+        "entry": "web_crawl_exec:search"
+      },
+      "perms": {
+        "python": true,
+        "files": []
+      },
+      "groups": ["🌐 浏览器与网页"],
+      "phrases": "检索已采集内容",
+      "preactivate": [["网页检索", "检索信源", "已采集内容", "采集检索"]],
+      "io": {
+        "max_chars": 8000
+      },
+      "budget": {
+        "timeout": 30,
+        "write": false
+      },
+      "examples": []
+    },
+    {
+      "name": "p_web_crawl_health",
+      "description": "查看 web_crawl 信源健康表：每个源的成功率、封禁率、解析失败率（模板漂移）、新增率、平均延迟、数据新鲜度，以及对应的处置动作（自动暂停 / 降频 / 重跑模板抽验 / 低产出建议停用）。用于判断哪些信源还值得保留、排查采集失败原因。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "可选：只看指定信源 id 或名称；留空 = 全部信源"
+          }
+        },
+        "required": []
+      },
+      "exec": {
+        "type": "python",
+        "entry": "web_crawl_exec:health"
+      },
+      "perms": {
+        "python": true,
+        "files": []
+      },
+      "groups": ["🌐 浏览器与网页"],
+      "phrases": "查看信源健康表 采集健康度",
+      "preactivate": [["信源健康", "采集健康", "抓取健康", "源健康表"]],
+      "io": {
+        "max_chars": 6000
+      },
+      "budget": {
+        "timeout": 30,
+        "write": false
+      },
+      "examples": []
+    }
+  ]
+}

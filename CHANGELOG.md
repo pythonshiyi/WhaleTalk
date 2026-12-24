@@ -2,6 +2,17 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-24）—— 🕸 网页采集与检索能力包 web_crawl：模板化增量采集 · 去重 · FTS 索引 · 健康表
+
+### 🕸 能力包 `web_crawl`（`capabilities/web_crawl.json` + `web_crawl/`）
+- **三个能力**：`p_web_crawl`（跑一轮增量采集并入库）、`p_web_crawl_search`（在已采集索引里检索，返回标题/来源/时间/链接/片段）、`p_web_crawl_health`（信源健康表 + 处置动作）。以 `exec.type=python` 能力包装载，不占内置工具预算（工具总数不变）。
+- **入口模板**：`rss`（RSS 2.0 / Atom，feed 自带正文，可选 `detail` / `detail_if_short` 补抓详情页）、`json_api`（官方 JSON 接口 + 字段映射 + `{id}` 详情模板）、`html`（列表页选择器 + 详情页 JSON-LD 优先 / `extract.content|title|remove` 兜底）。内置两源：`ruanyifeng`（阮一峰博客 Atom）、`solidot`（Solidot RSS）；用户覆盖写 `data/web_crawl/sources.json`。
+- **增量与去重**：URL 归一化（去追踪参数/排序/去 fragment）+ 正文 `content_hash` 增量（未变只刷 `last_checked_at`，变化才替换分块与索引）+ SimHash-64 近重复（16bit×4 段倒排粗筛，海明 ≤3 拒收转载）+ 质量门（标题非空 / 正文长度 / 文字占比）+ 原文 gzip 快照（按内容哈希寻址）。
+- **存储与检索**：SQLite 单文件 `data/web_crawl/index.db`（`documents` / `chunks` / `chunks_fts` FTS5 trigram 中文子串检索 / `simhash_bands` / `runs` / `source_state` / `templates`），检索按 BM25 + 来源/最近 N 天过滤，<3 字查询与 FTS 不可用时退化为 `LIKE`。
+- **出口与合规**：每域名令牌桶限速、`robots.txt` 检查（缓存，禁止则在发请求前拦下）、指数退避 + 抖动重试、429/503/403 退避基数更大；取内容复用 `fetch_url` 同一出口（`_fetch_url_raw` SSRF 底线 + 编码自适应），被墙源仅在源配置显式 `use_blocked` 时走 `fetch_blocked` 兜底。
+- **健康表与处置**：成功率 / 封禁率 / 解析失败率（模板漂移）/ 新增率 / 平均延迟 / 新鲜度；连续失败超阈值自动写 `paused_until`（下一轮自动跳过，`force` 可人工强制重试），模板漂移附字段非空率与抽验样本，低产出建议停用。定时增量配合内置 `schedule_task` 调用 `p_web_crawl`。
+- **验证**：新增 `tests/test_web_crawl.py`（18 用例：解析/归一化/SimHash/分块/质量门/配置合并/存储检索/本地 HTTP 端到端增量闭环/近重复/robots/自动暂停/模板漂移/低产出/能力包契约）；真实源实测 `ruanyifeng` 首轮 3 篇 / 35 分块、`solidot` 首轮 15 篇且二轮强制重跑全部 `unchanged`。文档见 [docs/网页采集.md](docs/网页采集.md)。
+
 ## v3.35.0（2026-12-22）—— 📄 文档解析与长任务执行升级：.doc 原生 piece table · 结构索引/表格/游标 · XML 清洗 · 占用兜底 · 上传去重
 
 ### 📄 文档解析能力（真实任务「5 份文档 → HIS 接口需求书」痛点）
