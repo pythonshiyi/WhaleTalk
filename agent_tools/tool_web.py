@@ -60,6 +60,7 @@ from deepseek_client import (
     _webdav_request,
     _wrap_external,
 )
+from net_utils import decode_bytes
 from security import _safe_url
 from shared import (  # P1-3: 阈值常量下沉 shared
     _SEARCH_ENGINES,
@@ -931,8 +932,7 @@ def web_screenshot(url, width=1280, height=800):
     try:
         with _BROWSER_LOCK:
             page = _get_browser_page()
-            if str(page.url or "").strip("/") != str(url).strip("/"):
-                page.goto(url, timeout=15000, wait_until="domcontentloaded")
+            _browser_goto(page, url)  # 逐跳 SSRF 守卫 + 落点校验（page.goto 自动跟随重定向，不能直接裸调）
             page.set_viewport_size({"width": w, "height": h})
             page.wait_for_timeout(1200)
             page.screenshot(path=path, full_page=False)
@@ -1593,27 +1593,9 @@ def call_api(url, method="GET", params=None, json_body=None, data=None,
                 if truncated:
                     raw = raw[:CALL_API_MAX_BYTES]
         body = raw
-        # 按响应 charset 解码，未声明/失败时回退 utf-8→gb18030（GBK 接口不再乱码）
-        _charset = ""
-        try:
-            _cm = re.search(r"charset=([\w\-]+)", content_type or "", re.I)
-            if _cm:
-                _charset = _cm.group(1)
-        except Exception:
-            _charset = ""
+        # 统一编码口径：BOM → 声明 charset（含多参数头）→ <meta charset> → utf-8 → gb18030 → latin-1
         _slice = body[:CALL_API_MAX_BYTES] if (CALL_API_MAX_BYTES and CALL_API_MAX_BYTES > 0) else body
-
-        def _decode_body(_b):
-            for _e in (_charset, "utf-8", "gb18030", "latin-1"):
-                if not _e:
-                    continue
-                try:
-                    return _b.decode(_e)
-                except (UnicodeDecodeError, LookupError):
-                    continue
-            return _b.decode("utf-8", "replace")
-
-        text = _decode_body(_slice)
+        text = decode_bytes(_slice, content_type)
         # JSON 美化输出（若可解析），便于阅读
         try:
             if content_type.startswith("application/json"):

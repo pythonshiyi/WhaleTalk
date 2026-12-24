@@ -76,6 +76,42 @@ def expand_rss(cfg):
     return out
 
 
+def _safe_get_bytes(url, timeout=RSS_TIMEOUT, headers=None):
+    """经主出口抓字节（与 fetch_url 同一 _safe_stream：逐跳 SSRF 校验，302 不绕过）；失败抛出由调用方降级。"""
+    from deepseek_client import _safe_stream
+    hdrs = {"User-Agent": UA}
+    if headers:
+        hdrs.update(headers)
+    with _safe_stream("GET", url, timeout=timeout, headers=hdrs) as resp:
+        resp.raise_for_status()
+        raw = resp.read()
+        ctype = resp.headers.get("content-type") or "" if hasattr(resp, "headers") else ""
+    return raw, ctype
+
+
+def _safe_httpx_get(client, url, headers=None, max_redirects=3):
+    """httpx 手工跟随重定向并逐跳做 SSRF 校验（client 必须 follow_redirects=False）。"""
+    from net_utils import _safe_redirect_url
+    from security import _safe_url
+    current = url
+    for _ in range(max_redirects + 1):
+        err = _safe_url(current)
+        if err:
+            raise ValueError(err)
+        resp = client.get(current, headers=headers or {})
+        if getattr(resp, "status_code", 200) in (301, 302, 303, 307, 308):
+            loc = (getattr(resp, "headers", None) or {}).get("location") or ""
+            if not loc:
+                return resp
+            nxt = _safe_redirect_url(current, loc)
+            if nxt is None:
+                raise ValueError("重定向目标被 SSRF 防护拦截")
+            current = nxt
+            continue
+        return resp
+    raise ValueError("重定向次数过多")
+
+
 def _kw_hit(text, kw):
     """关键词命中：纯英文/数字词用词边界（防 'ai' 误中 'said'），其余包含匹配。"""
     text = str(text or "").lower()
@@ -123,11 +159,16 @@ def collect_rss(urls, since_hours=24, limit_per=10, timeout=RSS_TIMEOUT, use_blo
     items = []
 
     def _parse_feed(url_or_text, is_text=False):
-        """feedparser 解析 URL 或文本；失败返回 (None, err)。"""
+        """feedparser 解析文本或经安全出口抓取的字节；失败返回 (None, err)。
+
+        URL 不再交给 feedparser 自带的 urllib 抓取（它会自动跟随重定向且无 SSRF 校验），
+        统一走 `_safe_get_bytes` → 逐跳校验后再喂字节给 feedparser。
+        """
         try:
             if is_text:
                 return feedparser.parse(str(url_or_text)), None
-            return feedparser.parse(str(url_or_text), request_headers={"User-Agent": UA}), None
+            raw, _ctype = _safe_get_bytes(url_or_text, timeout=RSS_TIMEOUT)
+            return feedparser.parse(raw), None
         except Exception as e:
             return None, e
 
@@ -217,10 +258,12 @@ def collect_search(keywords, limit_per=5, timeout=SEARCH_TIMEOUT):
 
     items = []
     try:
-        with httpx.Client(follow_redirects=True, headers={"User-Agent": UA}, timeout=timeout) as client:
+        # 不自动跟随重定向：Bing 的 302 走 _safe_httpx_get 逐跳 SSRF 校验
+        with httpx.Client(follow_redirects=False, headers={"User-Agent": UA}, timeout=timeout) as client:
             for kw in kw_list[:5]:
                 try:
-                    resp = client.get(
+                    resp = _safe_httpx_get(
+                        client,
                         f"https://www.bing.com/search?q={quote(kw)}&count=10&setlang=zh-CN",
                         headers={"Accept-Language": "zh-CN,zh;q=0.9"},
                     )
@@ -247,25 +290,11 @@ def collect_search(keywords, limit_per=5, timeout=SEARCH_TIMEOUT):
 
 
 def _fetch_text(url, timeout=FETCH_FULL_TIMEOUT, max_chars=FETCH_FULL_MAX_CHARS):
-    """抓取网页正文（去标签取前 N 字符）；失败返回 ""。"""
-    import httpx
-
+    """抓取网页正文（去标签取前 N 字符）；失败返回 ""。走主出口逐跳 SSRF 校验 + 统一编码解码。"""
+    from net_utils import decode_bytes
     try:
-        resp = httpx.get(url, follow_redirects=True, headers={"User-Agent": UA}, timeout=timeout)
-        resp.raise_for_status()
-        raw = resp.content
-        charset = (resp.headers.get("content-type") or "").split("charset=")[-1].strip() or ""
-        text = None
-        for enc in (charset or "utf-8", "utf-8", "gb18030", "latin-1"):
-            if not enc:
-                continue
-            try:
-                text = raw.decode(enc, errors="strict")
-                break
-            except (LookupError, UnicodeDecodeError):
-                continue
-        if text is None:
-            text = raw.decode("utf-8", errors="replace")
+        raw, ctype = _safe_get_bytes(url, timeout=timeout)
+        text = decode_bytes(raw, ctype)
     except Exception as e:
         logger.warning("全文抓取失败 %s: %s", url, e)
         return ""

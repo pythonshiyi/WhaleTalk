@@ -24,7 +24,7 @@ import re
 import socket
 import ssl
 import time
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,13 @@ CONNECT_TIMEOUT = 4         # 节点隧道测试超时（秒）
 MAX_CHARS = 500000          # 输出文本上限（与 fetch_url 一致）
 TEST_TARGET = ("www.gstatic.com", 443)  # 隧道连通性测试目标
 NODE_CACHE_TTL = 600        # 节点池缓存 10 分钟
+MAX_REDIRECTS = 5           # 手工跟随重定向的上限（逐跳 SSRF 校验）
+
+
+def _verify_target_tls() -> bool:
+    """目标站 TLS 证书校验（默认开）。仅当代理链路确需跳过时才设 WHALETALK_FETCH_BLOCKED_VERIFY_TLS=0。"""
+    v = str(os.environ.get("WHALETALK_FETCH_BLOCKED_VERIFY_TLS", "1")).strip().lower()
+    return v not in ("0", "false", "no", "off")
 
 # SSRF：与鲸语 fetch_url 同规则（回环放行=本地开发验证；内网/元数据阻止）
 _LOOPBACK_IPS = frozenset()
@@ -272,7 +279,11 @@ except ImportError:
 
 
 def _fetch_via_proxy_curl(url, node, timeout=FETCH_TIMEOUT):
-    """主路径：curl_cffi + Chrome 指纹 + HTTPS 代理。"""
+    """主路径：curl_cffi + Chrome 指纹 + HTTPS 代理。
+
+    重定向手工跟随并逐跳 `_is_blocked_host` 校验（curl 的 allow_redirects=True 会自动
+    跟随 302 到内网/元数据，绕过 fetch_blocked 入口的首跳检查）。
+    """
     if _cr is None:
         raise RuntimeError("缺少 curl_cffi，请先 pip install curl_cffi（或使用标准库降级路径）")
 
@@ -282,29 +293,39 @@ def _fetch_via_proxy_curl(url, node, timeout=FETCH_TIMEOUT):
         raise RuntimeError(f"节点 {node['name']} 缺少认证信息")
     proxy = f"https://{user}:{pwd}@{node['server']}:{node['port']}"
 
-    resp = _cr.get(
-        url,
-        impersonate="chrome",          # 关键：Chrome TLS/HTTP2 指纹
-        proxy=proxy,
-        timeout=timeout,
-        verify=False,                  # 机场节点证书通常不校验
-        allow_redirects=True,
-        headers={"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
-    )
+    verify_tls = _verify_target_tls()
+    current = str(url)
+    resp = None
+    for _hop in range(MAX_REDIRECTS + 1):
+        hop_host = urlparse(current).hostname
+        if not hop_host or _is_blocked_host(hop_host):
+            raise RuntimeError(f"重定向目标被 SSRF 防护拦截：{current[:80]}")
+        resp = _cr.get(
+            current,
+            impersonate="chrome",          # 关键：Chrome TLS/HTTP2 指纹
+            proxy=proxy,
+            timeout=timeout,
+            verify=verify_tls,             # 默认校验目标证书；仅代理节点自签场景才关（见 _verify_target_tls）
+            allow_redirects=False,         # 不自动跟随：下一跳由下面逐跳校验
+            headers={"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
+        )
+        status = int(getattr(resp, "status_code", 0) or 0)
+        if status in (301, 302, 303, 307, 308):
+            loc = (getattr(resp, "headers", {}) or {}).get("location") or ""
+            if not loc:
+                break
+            current = urljoin(current, str(loc))
+            continue
+        break
+    else:
+        raise RuntimeError("重定向次数过多")
+
+    if resp is None:
+        raise RuntimeError("未收到响应")
     resp.raise_for_status()
     raw = resp.content
-    charset = (resp.headers.get("content-type") or "").split("charset=")[-1].strip() or "utf-8"
-    text = None
-    for enc in (charset, "utf-8", "gb18030", "latin-1"):
-        if not enc:
-            continue
-        try:
-            text = raw.decode(enc, errors="strict")
-            break
-        except (LookupError, UnicodeDecodeError):
-            continue
-    if text is None:
-        text = raw.decode("utf-8", errors="replace")
+    from net_utils import decode_bytes
+    text = decode_bytes(raw, (resp.headers or {}).get("content-type") or "")
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS] + "\n[内容较大已截断前 500KB]"
     return text
@@ -350,8 +371,9 @@ def _fetch_via_proxy_stdlib(url, node, timeout=10):
         raise RuntimeError("CONNECT 隧道建立失败: " + resp[:100].decode("ascii", "replace"))
 
     ctx_target = ssl.create_default_context()
-    ctx_target.check_hostname = False
-    ctx_target.verify_mode = ssl.CERT_NONE
+    if not _verify_target_tls():
+        ctx_target.check_hostname = False
+        ctx_target.verify_mode = ssl.CERT_NONE
     bio_in = ssl.MemoryBIO()
     bio_out = ssl.MemoryBIO()
     tls_target = ctx_target.wrap_bio(bio_in, bio_out, server_hostname=host)

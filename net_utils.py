@@ -3,6 +3,7 @@
 从 deepseek_client.py 中拆出，供搜索/抓取/API 调用等联网工具复用。
 """
 import atexit
+import re
 import threading
 
 import httpx
@@ -15,6 +16,55 @@ DEFAULT_UA = (
 )
 
 FETCH_URL_TIMEOUT = 10
+
+_CHARSET_RE = re.compile(r"charset\s*=\s*[\"']?([\w.:-]+)", re.I)
+_META_CHARSET_RE = re.compile(rb"<meta[^>]+charset\s*=\s*[\"']?\s*([\w.:-]+)", re.I)
+_BOMS = (
+    (b"\xff\xfe\x00\x00", "utf-32"),
+    (b"\x00\x00\xfe\xff", "utf-32"),
+    (b"\xef\xbb\xbf", "utf-8-sig"),
+    (b"\xff\xfe", "utf-16"),
+    (b"\xfe\xff", "utf-16"),
+)
+
+
+def sniff_charset(raw: bytes, content_type: str = "") -> str:
+    """声明编码：Content-Type 的 charset 参数（不受后续参数干扰）→ HTML <meta charset> → 空串。"""
+    m = _CHARSET_RE.search(str(content_type or ""))
+    if m:
+        return m.group(1).strip()
+    m2 = _META_CHARSET_RE.search(bytes(raw or b"")[:4096])
+    if m2:
+        return m2.group(1).decode("ascii", "ignore").strip()
+    return ""
+
+
+def decode_bytes(raw, content_type: str = "") -> str:
+    """字节 → 文本（全项目统一编码口径）：BOM → 声明 charset → utf-8 → gb18030 → latin-1 → utf-8 替换。
+
+    修复两类边缘：Content-Type 带多参数时旧 `split("charset=")[-1]` 取到整段尾巴；
+    无声明但页面自带 `<meta charset=gbk>` / UTF-16 BOM 时旧顺序会落成乱码。
+    """
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    b = bytes(raw)
+    for bom, enc in _BOMS:
+        if b.startswith(bom):
+            try:
+                return b.decode(enc)
+            except UnicodeDecodeError:  # silent-except: BOM 与内容不符则继续走常规候选编码
+                break
+    declared = sniff_charset(b, content_type)
+    for enc in (declared, "utf-8", "gb18030", "latin-1"):
+        if not enc:
+            continue
+        try:
+            return b.decode(enc)
+        except (LookupError, UnicodeDecodeError):  # silent-except: 依次尝试候选编码，全部失败才兜底替换
+            continue
+    return b.decode("utf-8", errors="replace")
 
 _HTTP_CLIENT = None
 _HTTP_CLIENT_LOCK = threading.Lock()

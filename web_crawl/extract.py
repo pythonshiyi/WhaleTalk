@@ -341,6 +341,10 @@ def parse_feed(text: str) -> tuple[list[dict], str]:
         root = ET.fromstring(raw)
     except ET.ParseError as e:
         return [], f"XML 解析失败：{e}"
+    root_name = _local(root.tag)
+    if root_name not in ("rss", "feed", "rdf"):
+        # 入口地址改版成 HTML 页面（根节点 <html>）时不能当成「空 feed」静默通过——那是模板漂移
+        return [], f"入口不是 RSS/Atom 文档（根节点 <{root_name}>）"
     items = []
     entries = [el for el in root.iter() if _local(el.tag) in ("item", "entry")]
     for el in entries:

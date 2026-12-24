@@ -79,6 +79,9 @@ def test_parse_feed_rss_and_atom():
 
     bad, err = parse_feed("<rss><channel><item>")
     assert bad == [] and "XML 解析失败" in err
+    # 入口改版成 HTML（哪怕恰好是合法 XML）必须判解析失败，而不是静默「空 feed」
+    html_items, html_err = parse_feed("<html><body>站点改版，不再提供 feed</body></html>")
+    assert html_items == [] and "不是 RSS/Atom" in html_err
 
 
 def test_parse_epoch_formats():

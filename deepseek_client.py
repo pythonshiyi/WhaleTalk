@@ -860,13 +860,26 @@ _EXTERNAL_SOURCE_TOOLS = {
 }
 
 
-def _fetch_url_raw(url):
+def _fetch_url_raw(url, headers=None, timeout=None):
+    """抓取 URL 原始文本（SSRF 逐跳校验 + 500KB 截断 + 统一编码解码）。
+
+    headers：可选附加/覆盖请求头（web_crawl 的 request.user_agent 经此生效）；
+    timeout：可选单次请求超时秒数（默认 FETCH_URL_TIMEOUT，夹在 1–120s）。
+    """
     err = _safe_url(url)
     if err:
         return f"错误：{err}"
+    kwargs = {}
+    if headers:
+        kwargs["headers"] = dict(headers)
+    if timeout is not None:
+        try:
+            kwargs["timeout"] = max(1.0, min(120.0, float(timeout)))
+        except (TypeError, ValueError):
+            kwargs["timeout"] = FETCH_URL_TIMEOUT
     try:
         # stream 边读边断：大响应不再全量下载进内存后才截断（防 GB 级内存峰值）
-        with _safe_stream("GET", url, timeout=FETCH_URL_TIMEOUT) as resp:
+        with _safe_stream("GET", url, **({"timeout": FETCH_URL_TIMEOUT} | kwargs)) as resp:
             resp.raise_for_status()
             raw = b""
             truncated = False
@@ -875,19 +888,8 @@ def _fetch_url_raw(url):
                 if len(raw) >= FETCH_URL_MAX_CHARS * 3:  # UTF-8 中文 1 字 3 字节
                     truncated = True
                     break  # 提前断开，连接随 with 释放
-        # 编码自适应：charset 声明优先；无声明时尝试 utf-8 → gb18030（中文网页常见）→ 兜底
-        charset = (resp.headers.get("content-type") or "").split("charset=")[-1].strip() or ""
-        text = None
-        for enc in (charset or "utf-8", "utf-8", "gb18030", "latin-1"):
-            if not enc:
-                continue
-            try:
-                text = raw.decode(enc, errors="strict")
-                break
-            except (LookupError, UnicodeDecodeError):
-                continue
-        if text is None:
-            text = raw.decode("utf-8", errors="replace")
+        from net_utils import decode_bytes
+        text = decode_bytes(raw, resp.headers.get("content-type") or "")
         if truncated:
             text = text[:FETCH_URL_MAX_CHARS] + "\n[内容较大，已截断前 500KB]"
         return text
@@ -2685,6 +2687,7 @@ BROWSER_HEADLESS = True
 BROWSER_PROFILE_DIR = None  # 由 main 注入（DATA_DIR/browser_profile，登录态持久化）
 
 _BROWSER_LOCK = threading.RLock()  # 可重入：browser_navigate 持锁内调用各页签辅助
+_BROWSER_GUARDED: set[int] = set()  # 已装请求级 SSRF 守卫的上下文 id（close_browser 清空）
 _BROWSER_PW = None
 _BROWSER = None          # Browser 或 persistent BrowserContext
 _BROWSER_CTX = None      # 共享 BrowserContext（非 persistent 模式：多页签/多窗口共用登录态）
@@ -2788,6 +2791,49 @@ def _browser_headless():
     return BROWSER_HEADLESS
 
 
+def _browser_url_blocked(url):
+    """浏览器请求的 SSRF 判定：返回拦截原因（空串=放行）。
+
+    放行 http(s)（走 security._safe_url，与主出口同规则）与 about:/data:/blob:；
+    其余协议（file://、chrome:// 等）一律拦截。重定向落点、JS 跳转、子资源请求
+    都由 route 守卫逐条判定，不再只看首跳。
+    """
+    s = str(url or "").strip()
+    low = s.lower()
+    if low.startswith(("about:", "data:", "blob:")):
+        return ""
+    if not low.startswith(("http://", "https://")):
+        return "仅允许 http(s) 页面地址"
+    return _safe_url(s) or ""
+
+
+def _browser_route_guard(route, request=None):
+    """Playwright 请求级守卫：命中内网/元数据/非 http(s) 的请求直接 abort，其余放行。"""
+    req = request if request is not None else getattr(route, "request", None)
+    url = getattr(req, "url", "") if req is not None else ""
+    if _browser_url_blocked(url):
+        try:
+            route.abort("blockedbyclient")
+        except Exception:  # 页面/上下文已关闭时 abort 可能抛错：记录即可
+            logging.debug("浏览器拦截请求失败：%s", url, exc_info=True)
+        return
+    route.continue_()
+
+
+def _browser_install_guard(ctx):
+    """给共享上下文装请求级 SSRF 守卫（每个上下文一次；失败降级为导航后置校验）。"""
+    key = id(ctx)
+    if key in _BROWSER_GUARDED:
+        return True
+    try:
+        ctx.route("**/*", _browser_route_guard)
+        _BROWSER_GUARDED.add(key)
+        return True
+    except Exception:  # 旧版 Playwright / 假上下文不支持 route：保留 goto 后置校验兜底
+        logging.warning("浏览器请求级 SSRF 守卫安装失败，仅保留导航后置校验", exc_info=True)
+        return False
+
+
 def _browser_context():
     """确保浏览器已启动，返回共享上下文（persistent 模式 _BROWSER 即上下文本身）。
 
@@ -2805,9 +2851,11 @@ def _browser_context():
                 _BROWSER = _BROWSER_PW.chromium.launch_persistent_context(
                     BROWSER_PROFILE_DIR, headless=_browser_headless()
                 )
+                _browser_install_guard(_BROWSER)
             else:
                 _BROWSER = _BROWSER_PW.chromium.launch(headless=_browser_headless())
                 _BROWSER_CTX = _BROWSER.new_context()
+                _browser_install_guard(_BROWSER_CTX)
         return _BROWSER if _BROWSER_CTX is None else _BROWSER_CTX
 
 
@@ -2871,7 +2919,14 @@ def _browser_new_page(url=""):
     with _BROWSER_LOCK:
         page = _browser_context().new_page()
         if url:
-            page.goto(url, timeout=15000, wait_until="domcontentloaded")
+            try:
+                _browser_goto(page, url)
+            except Exception:
+                try:
+                    page.close()
+                except Exception:  # 关闭失败不掩盖原始导航错误
+                    logging.debug("清理新开页签失败", exc_info=True)
+                raise
         _BROWSER_PAGE = page
         return page
 
@@ -2931,11 +2986,21 @@ def close_browser():
         except Exception:
             pass
         _BROWSER_PW = _BROWSER = _BROWSER_CTX = _BROWSER_PAGE = None
+        _BROWSER_GUARDED.clear()
 
 
 def _browser_goto(page, url):
+    """导航并做落点校验：page.goto 自动跟随重定向，落点若落到内网/非 http(s) 则拦截并清空页面。"""
     if str(page.url or "").strip("/") != str(url).strip("/"):
         page.goto(url, timeout=15000, wait_until="domcontentloaded")
+        landed = str(getattr(page, "url", "") or "")
+        blocked = _browser_url_blocked(landed)
+        if blocked:
+            try:
+                page.goto("about:blank", timeout=5000)
+            except Exception:  # 清空失败不影响拦截结果：异常照常抛出
+                logging.debug("导航被拦截后清空页面失败", exc_info=True)
+            raise ValueError(f"重定向目标被 SSRF 防护拦截：{blocked}")
         return True
     return False
 

@@ -24,14 +24,17 @@ CHUNK_SIZE = 600
 CHUNK_OVERLAP = 80
 
 REQUEST_DEFAULTS = {
-    "rps": 1.0,                       # 每域名每秒请求数（令牌桶）
+    "rps": 1.0,                       # 每域名每秒请求数（令牌桶；进程内生效，多进程并发各自计数）
+    "timeout": 10,                    # 单次请求超时（秒，夹在 1–120）；经 _fetch_url_raw 透传给 _safe_stream
     "max_retries": 2,                 # 失败重试次数（指数退避 + 抖动）
     "backoff_base": 1.5,              # 退避基数（秒）
     "blocked_backoff_base": 5.0,      # 429/503/403 时更大的退避基数
     "respect_robots": True,           # 抓取前检查 robots.txt
-    "bot_name": "WhaleTalkBot",
+    "robots_ttl_minutes": 60,         # robots 允许/禁止判定的缓存时长（过期重新抓取）
+    "robots_unreachable_ttl_minutes": 10,  # robots.txt 不可达时的短缓存（避免每轮重试）
+    "bot_name": "WhaleTalkBot",       # robots.txt 判定用的爬虫标识
     "use_blocked": False,             # 直连失败时是否走 fetch_blocked（仅用户显式开启的出境源）
-    "user_agent": (
+    "user_agent": (                   # 经 _fetch_url_raw(headers=...) 生效；留空 = 出口默认 UA
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     ),

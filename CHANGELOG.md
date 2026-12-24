@@ -11,6 +11,14 @@
 - **存储与检索**：SQLite 单文件 `data/web_crawl/index.db`（`documents` / `chunks` / `chunks_fts` FTS5 trigram 中文子串检索 / `simhash_bands` / `runs` / `source_state` / `templates`），检索按 BM25 + 来源/最近 N 天过滤，<3 字查询与 FTS 不可用时退化为 `LIKE`。
 - **出口与合规**：每域名令牌桶限速、`robots.txt` 检查（缓存，禁止则在发请求前拦下）、指数退避 + 抖动重试、429/503/403 退避基数更大；取内容复用 `fetch_url` 同一出口（`_fetch_url_raw` SSRF 底线 + 编码自适应），被墙源仅在源配置显式 `use_blocked` 时走 `fetch_blocked` 兜底。
 - **健康表与处置**：成功率 / 封禁率 / 解析失败率（模板漂移）/ 新增率 / 平均延迟 / 新鲜度；连续失败超阈值自动写 `paused_until`（下一轮自动跳过，`force` 可人工强制重试），模板漂移附字段非空率与抽验样本，低产出建议停用。定时增量配合内置 `schedule_task` 调用 `p_web_crawl`。
+- **安全收口（按静态分析报告 `data/workspace/爬虫能力分析` 整改）**：
+  - **wechat_writer 抓取走主出口**（F1）：`collect_rss` / `collect_search` / `_fetch_text` 改用 `_safe_stream` 逐跳 SSRF 校验或手工跟随重定向（`_safe_httpx_get`），302→内网/云元数据被拦；feedparser 不再自行抓 URL。
+  - **fetch_blocked 重定向与证书**（F2/F12）：curl 路径改 `allow_redirects=False` 手工跟随并逐跳 `_is_blocked_host`（≥5 跳报错）；目标证书校验默认开启（仅显式 `WHALETALK_FETCH_BLOCKED_VERIFY_TLS=0` 才关）。
+  - **浏览器层守卫**（F2）：共享上下文安装 `context.route("**/*", …)` 请求级 SSRF 守卫（内网/元数据/`file://` 一律 abort），`_browser_goto` 导航后校验落点并清回 `about:blank`；`web_screenshot` 不再裸调 `page.goto`。
+  - **web_crawl 配置生效**（F3/F10）：`request.user_agent` / `request.timeout` 经 `_fetch_url_raw(url, headers=, timeout=)` 透传到 `_safe_stream`；`robots.txt` 判定缓存加 TTL（正常 60min、不可达 10min，过期重抓）。
+  - **统一编码解码**（F8）：新增 `net_utils.decode_bytes`（BOM → 多参数 charset 头 → `<meta charset>` → utf-8 → gb18030 → latin-1），`_fetch_url_raw` / `fetch_blocked` / `call_api` / `wechat_writer` 统一调用。
+  - **模板漂移不漏报**（F14）：RSS/Atom 入口返回 HTML 页面（根节点非 rss/feed/rdf）判解析失败而非空 feed；入口解析失败计入 `parse_fail_rate` 触发模板漂移告警。
+  - **回归**：新增 `tests/test_crawl_hardening.py`（12 用例）；附带 `fetch_text` 对 4xx 不再无意义重试；未改 `fetch_url` 重试（F4）、跨进程限速（F6）、搜索限速（F7）、复杂选择器（F9）、抓取 GET 入账（F13）等低优先级/设计取舍项。
 - **验证**：新增 `tests/test_web_crawl.py`（18 用例：解析/归一化/SimHash/分块/质量门/配置合并/存储检索/本地 HTTP 端到端增量闭环/近重复/robots/自动暂停/模板漂移/低产出/能力包契约）；真实源实测 `ruanyifeng` 首轮 3 篇 / 35 分块、`solidot` 首轮 15 篇且二轮强制重跑全部 `unchanged`。文档见 [docs/网页采集.md](docs/网页采集.md)。
 
 ## v3.35.0（2026-12-22）—— 📄 文档解析与长任务执行升级：.doc 原生 piece table · 结构索引/表格/游标 · XML 清洗 · 占用兜底 · 上传去重

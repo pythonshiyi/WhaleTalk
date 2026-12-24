@@ -18,6 +18,8 @@ logger = logging.getLogger("web_crawl.fetcher")
 
 _BLOCKED_MARKERS = ("429", "503", "too many requests", "forbidden", "captcha", "验证码", "访问过于频繁", "访问频繁")
 _SSRF_REJECT_MARKERS = ("内网", "回环", "本地", "元数据", "保留", "不允许", "非法", "仅支持", "ssrf", "localhost")
+# 明确的客户端错误重试无意义（只会放大请求量与耗时）
+_NON_RETRYABLE_MARKERS = ("HTTP Error 400", "HTTP Error 404", "HTTP Error 410", "HTTP Error 451")
 
 
 class RateLimiter:
@@ -45,7 +47,8 @@ class RateLimiter:
 
 
 _LIMITER = RateLimiter()
-_ROBOTS_CACHE: dict[str, RobotFileParser | None] = {}
+# origin → (RobotFileParser | None, 过期时刻)；过期后重新抓取，避免永久缓存
+_ROBOTS_CACHE: dict[str, tuple[RobotFileParser | None, float]] = {}
 _ROBOTS_LOCK = threading.Lock()
 
 
@@ -57,9 +60,20 @@ def reset_limiter_cache():
         _ROBOTS_CACHE.clear()
 
 
-def _raw_fetch(url: str) -> str:
+def _raw_fetch(url: str, request_cfg: dict | None = None) -> str:
+    """统一出口：把配置里的 UA 与超时透传给 _fetch_url_raw（_safe_stream 逐跳 SSRF 校验）。"""
     import deepseek_client as dc
-    return str(dc._fetch_url_raw(url) or "")
+    cfg = request_cfg or {}
+    ua = str(cfg.get("user_agent") or "").strip()
+    headers = {"User-Agent": ua} if ua else None
+    timeout = cfg.get("timeout")
+    try:
+        timeout = float(timeout) if timeout is not None else None
+    except (TypeError, ValueError):
+        timeout = None
+    if headers is None and timeout is None:
+        return str(dc._fetch_url_raw(url) or "")
+    return str(dc._fetch_url_raw(url, headers=headers, timeout=timeout) or "")
 
 
 def _is_error(text: str) -> bool:
@@ -77,7 +91,11 @@ def is_ssrf_reject(text: str) -> bool:
 
 
 def robots_allowed(url: str, request_cfg: dict) -> tuple[bool, str]:
-    """检查 robots.txt。返回 (允许?, 原因)。robots 不可达时放行（与业界通行做法一致，记日志）。"""
+    """检查 robots.txt。返回 (允许?, 原因)。robots 不可达时放行（与业界通行做法一致，记日志）。
+
+    判定按 origin 缓存并带 TTL：正常响应（含 404/410 无 robots）缓存 robots_ttl_minutes，
+    不可达缓存 robots_unreachable_ttl_minutes；过期自动重新抓取。
+    """
     if not request_cfg.get("respect_robots", True):
         return True, ""
     parts = urlsplit(url)
@@ -85,18 +103,26 @@ def robots_allowed(url: str, request_cfg: dict) -> tuple[bool, str]:
         return False, "URL 不合法"
     origin = f"{parts.scheme}://{parts.netloc}"
     key = origin.lower()
+    ttl_ok = float(request_cfg.get("robots_ttl_minutes", 60) or 60) * 60
+    ttl_bad = float(request_cfg.get("robots_unreachable_ttl_minutes", 10) or 10) * 60
+    now = time.time()
     with _ROBOTS_LOCK:
-        cached = _ROBOTS_CACHE.get(key, "__miss__")
-    if cached == "__miss__":
-        text = _raw_fetch(origin + "/robots.txt")
+        entry = _ROBOTS_CACHE.get(key)
+    if entry is not None and now < entry[1]:
+        cached = entry[0]
+    else:
+        text = _raw_fetch(origin + "/robots.txt", request_cfg)
+        is_err = _is_error(text)
         rp = None
-        if not _is_error(text) and text.strip():
+        if not is_err and text.strip():
             rp = RobotFileParser()
             rp.parse(text.splitlines())
-        elif _is_error(text) and "404" not in text and "410" not in text:
-            logger.info("robots.txt 不可达（按放行处理）：%s → %s", key, str(text)[:120])
+        elif is_err and "404" not in text and "410" not in text:
+            logger.info("robots.txt 不可达（按放行处理并短缓存）：%s → %s", key, str(text)[:120])
+        normal = (not is_err) or "404" in text or "410" in text
+        ttl = ttl_ok if normal else ttl_bad
         with _ROBOTS_LOCK:
-            _ROBOTS_CACHE[key] = rp
+            _ROBOTS_CACHE[key] = (rp, now + ttl)
         cached = rp
     if cached is None:
         return True, ""
@@ -135,7 +161,7 @@ def fetch_text(url: str, request_cfg: dict, *, limiter: RateLimiter | None = Non
     for attempt in range(max_retries + 1):
         lim.wait(url, rps)
         t0 = time.monotonic()
-        text = _raw_fetch(url)
+        text = _raw_fetch(url, cfg)
         latency_ms = int((time.monotonic() - t0) * 1000)
         latencies.append(latency_ms)
         out["attempts"] += 1
@@ -143,7 +169,7 @@ def fetch_text(url: str, request_cfg: dict, *, limiter: RateLimiter | None = Non
             out.update(ok=True, text=text, latency_ms=latency_ms, attempts=attempt + 1)
             return out
         last_err = text or "错误：空响应"
-        if is_ssrf_reject(last_err):
+        if is_ssrf_reject(last_err) or any(m in last_err for m in _NON_RETRYABLE_MARKERS):
             break
         last_blocked = is_blocked_error(last_err)
         if attempt < max_retries:
