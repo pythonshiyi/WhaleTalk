@@ -33,6 +33,7 @@ class RequestState:
     hint_key: Any = None
     index_shown: bool = False
     smart_round: bool = False
+    coding_task: bool = False
 
 
 def build_request_state(
@@ -164,6 +165,13 @@ def build_request_state(
         else dc.WEB_SEARCH_HINT
     )
     activated = set(preset_tools or ())
+    import config_defaults as _cd
+    coding_task = _cd.is_coding_task_messages(work)
+    if coding_task:
+        # 编码任务默认把主链路工具直接预激活：避免 smart_tools 下先浪费一轮
+        # activate_tools 才发现 read_file/edit_file/run_tests/verify 等工具。
+        _avail = {t["function"]["name"] for t in all_tools if t.get("function")}
+        activated.update(n for n in _cd.CODING_TOOLS if n in _avail)
     if smart_avail:
         if dc._tool_preactivate_enabled():
             dc._preactivate_from_messages(work, activated)
@@ -222,6 +230,7 @@ def build_request_state(
         search_hint=search_hint,
         index_msg=index_msg,
         smart_round=smart_avail,
+        coding_task=coding_task,
     )
 
 

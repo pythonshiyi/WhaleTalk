@@ -231,6 +231,12 @@ def normalize_config(cfg):
     if not cfg["max_tool_rounds_explicit"] and cfg["max_tool_rounds"] == 0:
         cfg["max_tool_rounds"] = 24
     try:
+        cfg["coding_max_tool_rounds"] = max(0, int(cfg.get("coding_max_tool_rounds", 64)))
+    except (TypeError, ValueError):
+        cfg["coding_max_tool_rounds"] = 64
+    if cfg["coding_max_tool_rounds"] == 0:
+        cfg["coding_max_tool_rounds"] = 64
+    try:
         cfg["monthly_budget"] = max(0.0, float(cfg.get("monthly_budget", 0.0)))
     except (TypeError, ValueError):
         cfg["monthly_budget"] = 0.0

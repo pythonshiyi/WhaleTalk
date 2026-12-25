@@ -153,6 +153,34 @@ register(Provider(
 ))
 
 
+def _is_coding_ctx(ctx):
+    """编码任务才注入代码上下文（非编码零 token、零扫描）。"""
+    if ctx.pure_chat:
+        return False
+    try:
+        import config_defaults
+        return bool(config_defaults.is_coding_task_messages(ctx.messages))
+    except Exception:  # noqa: BLE001 - 判定失败按非编码处理，不影响其它上下文
+        return False
+
+
+def _provide_code_context(ctx):
+    """编码任务自动注入仓库地图/相关文件/符号摘要（push 模式，替代盲读）。"""
+    import config_defaults
+    import code_intel
+    text = config_defaults.last_user_text(ctx.messages)
+    active_dir = ctx.dep("active_dir") or str(ctx.cfg.get("active_dir") or "") or os.getcwd()
+    root = code_intel.resolve_root(text, active_dir)
+    return code_intel.build_coding_context(ctx.messages, root, budget=4000) or None
+
+
+register(Provider(
+    name="context.code_context", priority=35, provide=_provide_code_context,
+    enabled=_is_coding_ctx, budget=4200, critical=False,
+    skip_reason="非编码任务",
+))
+
+
 
 
 def _provide_workspace(ctx):

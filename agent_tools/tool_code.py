@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 
+import code_intel
 import deepseek_client as _dc  # 可变注入配置动态访问（dc.X 注入后立即生效）
 import permissions
 from deepseek_client import (
@@ -355,7 +356,7 @@ def run_lint(path=None, fix=False):
             "type": "function",
             "function": {
                 "name": "run_tests",
-                "description": "运行测试（pytest/unittest）并返回结果摘要。写完代码后自测一轮即可，失败再修，不必反复跑同一套",
+                "description": "运行测试（pytest/unittest）并返回结果摘要。改完代码后运行最小相关测试；失败就按报错修复并重跑，直到通过或说明无法验证（客观失败驱动的验证闭环，不受“一轮即够”限制）",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -434,7 +435,7 @@ def run_tests(path=None, framework="auto"):
             "type": "function",
             "function": {
                 "name": "verify",
-                "description": "统一验收（交付前一次性检查，不要反复自评）：action=files 批量核验文件是否存在及大小；action=output 对照标准答案检查输出覆盖度与差异要点；action=project 一键验证项目（静态检查 ruff→测试 pytest→前端构建）",
+                "description": "统一验收（交付前检查）：action=files 批量核验文件是否存在及大小；action=output 对照标准答案检查输出覆盖度与差异要点；action=project 一键验证项目（静态检查 ruff→测试 pytest→前端构建）。编码任务改完必须运行一次；失败就修复并重跑，通过后再收口",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -471,8 +472,6 @@ def verify_project(path=None):
     项目开发完成后调用，按检测到的产物类型依次跑完验证步骤并汇总结果，
     作为「写完代码自测」的收尾闭环。
     """
-    import glob as _glob
-
     base = path or _dc.WORKING_DIR or permissions.WORKSPACE_DIR or os.getcwd()
     ok, reason = permissions.check_filesystem(base, write=False)
     if not ok:
@@ -484,8 +483,21 @@ def verify_project(path=None):
     lines = [f"一键验证：{base}", ""]
     steps = 0
     failed = []
+    has_py = False
+    has_tests = False
+    _skip = {".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build",
+             "data", "backups", "out", "trust", ".pytest_cache", ".pytest_tmp", ".ruff_cache"}
+    for _dp, dirs, fns in os.walk(base):
+        dirs[:] = [d for d in dirs if d not in _skip and not d.startswith(".")]
+        for fn in fns:
+            if fn.endswith(".py"):
+                has_py = True
+                if fn.startswith("test_") or fn.endswith("_test.py"):
+                    has_tests = True
+        if has_py and has_tests:
+            break
 
-    if _glob.glob(os.path.join(base, "**", "*.py"), recursive=True):
+    if has_py:
         steps += 1
         lint_out = run_lint(base)
         if lint_out.startswith("错误") or "发现问题" in lint_out:
@@ -494,9 +506,7 @@ def verify_project(path=None):
         lines.append("  " + lint_out.replace("\n", "\n  "))
         lines.append("")
 
-    tests = _glob.glob(os.path.join(base, "**", "test_*.py"), recursive=True) + \
-            _glob.glob(os.path.join(base, "**", "*_test.py"), recursive=True)
-    if tests:
+    if has_tests:
         steps += 1
         tests_out = run_tests(base)
         if tests_out.startswith("错误"):
@@ -505,12 +515,19 @@ def verify_project(path=None):
         lines.append("  " + tests_out.replace("\n", "\n  "))
         lines.append("")
 
-    if os.path.isfile(os.path.join(base, "package.json")):
+    front_dirs = [base]
+    webui_dir = os.path.join(base, "webui")
+    if os.path.isfile(os.path.join(webui_dir, "package.json")):
+        front_dirs.append(webui_dir)
+    for fdir in front_dirs:
+        if not os.path.isfile(os.path.join(fdir, "package.json")):
+            continue
         steps += 1
-        build_out = _verify_build(base)
+        build_out = _verify_build(fdir)
         if build_out.startswith("错误"):
             failed.append("前端构建")
-        lines.append(f"[{steps}] 前端构建（npm run build）：")
+        label = os.path.relpath(fdir, base) if fdir != base else "."
+        lines.append(f"[{steps}] 前端构建（{label} · npm run build）：")
         lines.append("  " + build_out.replace("\n", "\n  "))
         lines.append("")
 
@@ -875,7 +892,7 @@ def get_status(section=None):
             "type": "function",
             "function": {
                 "name": "project_map",
-                "description": "生成项目结构地图：文件树 + Python 符号表（函数/类+行号）+ import 依赖图。开发多文件项目前先调它掌握全貌，避免逐文件读全文、漏改跨文件依赖",
+                "description": "生成项目结构地图：文件树 + Python/JS/TS 符号表（函数/类+行号）+ import 依赖图（进程内缓存、增量失效）。开发多文件项目前先调它掌握全貌，避免逐文件读全文、漏改跨文件依赖",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -891,12 +908,7 @@ def get_status(section=None):
     preactivate=(('依赖图', '符号表', '项目结构', '代码地图', '函数定义', '调用关系', '引用'),),
 )
 def project_map(path=None, max_files=150):
-    """生成项目结构地图：文件树 + Python 符号表（函数/类+行号）+ import 依赖图。
-
-    让 AI 无需逐文件读全文即可掌握多文件项目的结构，避免跨文件漏改。
-    """
-    import ast
-
+    """生成项目结构地图：文件树 + Python/JS/TS 符号表 + import 依赖图（缓存）。"""
     base = path or _dc.WORKING_DIR or permissions.WORKSPACE_DIR or os.getcwd()
     ok, reason = permissions.check_filesystem(base, write=False)
     if not ok:
@@ -904,58 +916,7 @@ def project_map(path=None, max_files=150):
     base = permissions.resolve(base) or base
     if not os.path.isdir(base):
         return f"错误：目录不存在：{base}"
-
-    py_files = []
-    for root, dirs, files in os.walk(base):
-        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build")]
-        for fn in files:
-            if fn.endswith(".py"):
-                py_files.append(os.path.join(root, fn))
-        if len(py_files) >= max_files:
-            break
-    py_files = py_files[:max_files]
-
-    lines = [f"项目地图：{base}", f"Python 文件数：{len(py_files)}", "", "[文件树]"]
-    for p in py_files:
-        lines.append(f"  {os.path.relpath(p, base)}")
-
-    symbols = {}
-    imports = {}
-    for p in py_files:
-        rel = os.path.relpath(p, base)
-        try:
-            with open(p, encoding="utf-8", errors="replace") as f:
-                tree = ast.parse(f.read())
-        except Exception:
-            continue
-        syms, deps = [], []
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                syms.append(f"def {node.name} (L{node.lineno})")
-            elif isinstance(node, ast.ClassDef):
-                syms.append(f"class {node.name} (L{node.lineno})")
-            elif isinstance(node, ast.Import):
-                deps.extend(a.name for a in node.names)
-            elif isinstance(node, ast.ImportFrom):
-                deps.append("." * node.level + (node.module or ""))
-        if syms:
-            symbols[rel] = syms
-        if deps:
-            imports[rel] = deps
-
-    if symbols:
-        lines += ["", "[符号表]"]
-        for rel, syms in symbols.items():
-            lines.append(f"  {rel}:")
-            for s in syms:
-                lines.append(f"    - {s}")
-    if imports:
-        lines += ["", "[依赖图]"]
-        for rel, deps in imports.items():
-            lines.append(f"  {rel} -> {', '.join(deps[:10])}")
-    if not symbols and not imports:
-        lines += ["", "（未发现 Python 符号或 import）"]
-    return "\n".join(lines)
+    return code_intel.build_repo_map(base, max_files=max_files)
 
 
 @tool(
@@ -963,7 +924,7 @@ def project_map(path=None, max_files=150):
             "type": "function",
             "function": {
                 "name": "find_symbol",
-                "description": "定位 Python 符号（函数/类）的定义与引用位置（文件:行号）。改某个函数前先定位它的所有引用，避免漏改",
+                "description": "定位符号（Python/JS/TS 函数/类/常量）的定义与引用位置（文件:行号，缓存索引）。改某个函数前先定位它的所有引用，避免漏改",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -980,12 +941,7 @@ def project_map(path=None, max_files=150):
     preactivate=(('依赖图', '符号表', '项目结构', '代码地图', '函数定义', '调用关系', '引用'),),
 )
 def find_symbol(name, path=None, max_files=150):
-    """定位符号（函数/类）的定义与引用位置（Python ast）。
-
-    返回「定义（文件:行号 def/class ...）」与「引用（文件:行号）」，供精确修改前定位。
-    """
-    import ast
-
+    """定位符号（Python/JS/TS 函数/类/常量）的定义与引用位置（缓存索引）。"""
     name = (name or "").strip()
     if not name:
         return "错误：缺少符号名（函数/类名）"
@@ -997,58 +953,22 @@ def find_symbol(name, path=None, max_files=150):
     if not os.path.isdir(base):
         return f"错误：目录不存在：{base}"
 
-    def scan_one(b):
-        """在目录 b 下 AST 扫描 name 的定义/引用，返回 (defs, refs)。"""
-        d_local, r_local = [], []
-        n_files = 0
-        for root, dirs, files in os.walk(b):
-            dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build", ".workbuddy")]
-            for fn in files:
-                if not fn.endswith(".py"):
-                    continue
-                if n_files >= max_files:
-                    break
-                n_files += 1
-                p = os.path.join(root, fn)
-                rel = os.path.relpath(p, b)
-                try:
-                    with open(p, encoding="utf-8", errors="replace") as f:
-                        tree = ast.parse(f.read())
-                except Exception:
-                    continue
-                for node in ast.walk(tree):
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
-                        d_local.append(f"{rel}:{node.lineno}  def {node.name}(...)")
-                    elif isinstance(node, ast.ClassDef) and node.name == name:
-                        d_local.append(f"{rel}:{node.lineno}  class {node.name}")
-                    elif isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load) or isinstance(node, ast.Attribute) and node.attr == name:
-                        r_local.append(f"{rel}:{node.lineno}")
-                    elif isinstance(node, ast.ImportFrom):
-                        for a in node.names:
-                            if a.name == name:
-                                r_local.append(f"{rel}:{node.lineno}")
-            if n_files >= max_files:
-                break
-        return d_local, r_local
-
-    defs, refs = scan_one(base)
-
-    # P2 兜底：未显式给 path 时，若工作区/默认目录未命中定义，再补扫 WhaleTalk 源码目录，
-    # 以便定位鲸语自身工具函数（get_status/run_python 等定义在 agent_tools/ 域模块）。
+    defs, refs = code_intel.find_symbols(base, name, max_files=max(150, int(max_files or 150)))
+    # 未显式给 path 且默认目录未命中定义时，补扫 WhaleTalk 源码目录（定位自身工具函数）
     if not defs and not path:
         try:
-            _src_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # …/WhaleTalk
+            _src_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             if os.path.isdir(_src_dir) and os.path.abspath(_src_dir) != os.path.abspath(base):
-                d2, r2 = scan_one(_src_dir)
+                d2, r2 = code_intel.find_symbols(_src_dir, name, max_files=max(150, int(max_files or 150)))
                 defs = d2
                 refs = r2 + refs
-        except Exception:
+        except Exception:  # noqa: BLE001 - 兜底扫描失败不影响主结果
             pass
 
     lines = [f"符号「{name}」定位结果：", f"  定义（{len(defs)}）："]
-    lines += [f"    - {d}" for d in defs[:20]] or ["    - （未找到定义）"]
+    lines += [f"    - {d['file']}:{d['line']}  {d['kind']} {name}" for d in defs[:20]] or ["    - （未找到定义）"]
     lines.append(f"  引用（{len(refs)}）：")
-    lines += [f"    - {r}" for r in refs[:30]] or ["    - （未找到引用）"]
+    lines += [f"    - {r['file']}:{r['line']}" for r in refs[:30]] or ["    - （未找到引用）"]
     return "\n".join(lines)
 
 
@@ -1245,6 +1165,7 @@ def write_code_project(project_dir, files):
             failed.append((rel, str(e)))
     if not created:
         return "错误：全部文件写入失败：" + "；".join(f"{r}({why})" for r, why in failed)
+    code_intel.invalidate(base)
     permissions.audit("write_code_project", base, f"{len(created)} 个文件")
     lines = [f"已创建代码工程 {base}（{len(created)} 个文件，均核验存在）", "文件清单："]
     lines += ["· " + c for c in created]

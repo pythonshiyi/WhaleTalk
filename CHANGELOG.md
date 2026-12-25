@@ -2,6 +2,19 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-25）—— 🧠 编码能力升级：自动仓库上下文 · 编码验证闭环 · 跨语言索引 · 编码轮次预算
+
+### 🧠 编码适配层（不改模型，改工作流）
+- **编码策略覆盖通用效率约束**：`TASK_QUALITY_CODING` 明确「改前读原文 / 跨文件查符号 / 改完必须跑最小相关测试或 `verify(action="project")` / 失败修复重跑直到通过或说明无法验证」，并显式覆盖第 9 条「一轮即够/只修一次」；非编码任务保持原效率约束。`run_tests` / `verify` 工具描述同步改为客观失败驱动的验证闭环。
+- **自动注入仓库上下文**：新增 `code_intel.py`（纯标准库、进程内缓存、编辑落盘主动失效），编码任务通过 `context.code_context` Provider 自动注入工作根目录、文件/语言统计、布局、与用户问题相关的文件与符号摘要、未提交 git 变更；无需模型先盲调 `project_map`。
+- **跨语言索引**：`project_map` / `find_symbol` 升级为 Python AST + JS/TS 正则符号与 import 索引，支持缓存与增量失效；`project_map` 不再只扫 `.py`。
+- **编码工具默认预激活**：`smart_tools` 下识别到编码任务时自动预激活 `read_file/edit_file/write_file/project_map/find_symbol/code_lookup/run_tests/run_lint/verify/run_python/run_command/git/process` 等主链路工具，省掉先点菜 `activate_tools` 的一轮往返。
+- **编码轮次预算**：新增 `coding_max_tool_rounds`（默认 64）；用户未显式改过 `max_tool_rounds` 时，编码任务自动从 24 提升到 64，给「改→测→修」留足迭代空间；单次显式预算与用户显式配置仍优先。
+- **验证闭环护栏**：新增 `CodingGuard`（`chat/loop.py`）：编码任务中 `edit_file/write_file` 落盘后若未验证或最近验证失败，下一轮注入 `[编码验证闭环]` 提醒；`run_tests` / `run_lint` / `verify(action="project")` 通过后自动清除，不拦截、不污染历史。
+- **验证工具增强**：`verify(action="project")` 扫描跳过 `node_modules/data/backups/out` 等目录，并自动识别 `webui/package.json` 执行前端构建。
+- **修复乱列任务计划导致中断**：`task_plan._heuristic_steps` 不再按分号硬拆（Cookie/Header/配置粘贴 `a=1; b=2; ...` 曾被拆成多步计划）；新增 `_looks_like_data_paste` / `_valid_step_title`，`needs_plan` 拒绝 Cookie/Header/JSON/多组 key=value 粘贴，规划器返回的 key=value/纯 token 伪步骤被过滤，新建计划至少需要 2 个有效步骤（重规划仍允许 1 步）。
+- **回归**：新增 `tests/test_coding_upgrade.py` 8 用例 + `tests/test_task_plan_gate.py` 3 个计划防误拆用例；后端全量 1481 passed / 5 skipped（单条并发编辑用例在 Windows 上偶发文件占用，单独重跑通过）；ruff / check_docs / check_silent_except / audit_tools / validate_tools / island_check / check_tool_budget 全绿。
+
 ## 未发版（2026-12-24）—— 🕸 网页采集与检索能力包 web_crawl：模板化增量采集 · 去重 · FTS 索引 · 健康表
 
 ### 🕸 能力包 `web_crawl`（`capabilities/web_crawl.json` + `web_crawl/`）

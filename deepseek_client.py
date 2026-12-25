@@ -30,9 +30,10 @@ from openai import (
 
 import permissions
 import crypto
-from config_defaults import MAX_OUTPUT_TOKENS
+from config_defaults import CODING_MAX_TOOL_ROUNDS, MAX_OUTPUT_TOKENS
 from chat.loop import (
     REASONING_LANGUAGE_NOTICE,
+    CodingGuard,
     LoopGuard,
     ProgressGuard,
     build_round_messages,
@@ -5806,6 +5807,7 @@ class DeepSeekClient:
             strict_tools=strict_tools, smart_tools=smart_tools, preset_tools=preset_tools,
         )
         work = req.work
+        coding_task = bool(getattr(req, "coding_task", False))
         # 本轮（用户可见的一次回复）计时与速率聚合：跨工具轮次累加。
         # 具体算法在 chat/metrics.py；这里只负责在正常/停止/断线三种出口下发。
         metrics = TurnMetrics()
@@ -5856,7 +5858,8 @@ class DeepSeekClient:
         # max_tool_rounds 语义：None（未提供）→ 回退环境变量默认；<=0 → 不限轮数
         # （配置默认 0=不限）；>0 → 该值。
         if max_tool_rounds is None:
-            rounds = MAX_TOOL_ROUNDS if MAX_TOOL_ROUNDS and MAX_TOOL_ROUNDS > 0 else 10 ** 9
+            _default_rounds = CODING_MAX_TOOL_ROUNDS if coding_task else MAX_TOOL_ROUNDS
+            rounds = _default_rounds if _default_rounds and _default_rounds > 0 else 10 ** 9
         else:
             try:
                 _mr = int(max_tool_rounds)
@@ -5865,9 +5868,11 @@ class DeepSeekClient:
             rounds = _mr if _mr > 0 else 10 ** 9
         loop_guard = LoopGuard()
         progress_guard = ProgressGuard()
+        coding_guard = CodingGuard(enabled=coding_task)
         task_started = time.monotonic()
         time_warned = False
         pending_lang_notice = ""
+        pending_code_notice = ""
         try:
             for _round_idx in range(rounds):
                 if stop_event and stop_event.is_set():
@@ -5890,6 +5895,9 @@ class DeepSeekClient:
                 if pending_lang_notice:
                     extra_notices.append(pending_lang_notice)
                     pending_lang_notice = ""
+                if pending_code_notice:
+                    extra_notices.append(pending_code_notice)
+                    pending_code_notice = ""
                 # 轮次预算透明化：首轮即告知总可用轮数，让模型按预算决定精读/粗读，
                 # 不写入 work 历史，只影响本轮请求。（标签避开旧测试断言的「轮次预算」收尾提示）
                 if (isinstance(rounds, int) and 2 <= rounds < 10 ** 6
@@ -6079,6 +6087,8 @@ class DeepSeekClient:
                     work, tool_calls, exec_results, model=self.model,
                     loop_notice=tool_notice, on_tool=on_tool,
                 )
+                # 编码验证闭环：改完代码未验证/验证失败 → 下一轮注入提醒（不写入历史）
+                pending_code_notice = coding_guard.observe(tool_calls, exec_results)
             # for 循环自然结束 = 工具轮数耗尽（任务可能未完成）：告知 UI
             if on_truncated:
                 _safe_cb(

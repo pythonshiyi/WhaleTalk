@@ -64,3 +64,46 @@ def test_prepare_still_plans_multi_step_goal(tmp_path, monkeypatch):
     monkeypatch.setattr(task_plan, "create", lambda *a, **k: called.append(a) or plan)
     got = task_plan.prepare(None, "sess-multi", "先读源码，然后重构并跑测试")
     assert called and got is plan
+
+
+def test_cookie_paste_never_becomes_task_plan(tmp_path, monkeypatch):
+    """粘贴 Cookie/Header 片段不能被分号拆成多步计划（真实事故回归）。"""
+    cookie = (
+        "cookie：\n_xsrf=abc123; _zap=4697c6de-4f34; d_c0=UuOXPmE4|1793494013; "
+        "__snaker__id=S1HqJ0eDdTEnSZ22; q_c1=cb68799d|1795878085000; locale=zh-cn; "
+        "ff_supports_webp=1; __zse_ck=005_fRyEfAFdDKin52SE/g4v8ascAhqhQ"
+    )
+    assert task_plan.needs_plan(cookie) is False
+    assert task_plan._heuristic_steps(cookie) == []
+    task_plan.configure(str(tmp_path / "plans"), str(tmp_path))
+    called = []
+    monkeypatch.setattr(task_plan, "create", lambda *a, **k: called.append(a) or None)
+    assert task_plan.prepare(None, "sess-cookie", cookie) is None
+    assert not called, "Cookie 粘贴不应触发规划器"
+
+
+def test_planner_cookie_fragments_are_filtered():
+    payload = (
+        '{"strategy":"general","steps":['
+        '{"title":"_xsrf=04L4oVIDrV3Mrl9PKSYBm7OGQR5ng6Vf"},'
+        '{"title":"locale=zh-cn"},'
+        '{"title":"修复登录态校验 bug"},'
+        '{"title":"运行相关测试并验证通过"}]}'
+    )
+    steps, _ = task_plan._parse_steps(payload, "修复登录 bug")
+    titles = [s["title"] for s in steps]
+    assert titles == ["修复登录态校验 bug", "运行相关测试并验证通过"]
+
+
+def test_planner_single_valid_step_falls_back_to_no_plan(tmp_path, monkeypatch):
+    class _Planner:
+        def chat(self, messages, **kwargs):
+            cb = kwargs.get("on_content")
+            if cb:
+                cb('{"strategy":"general","steps":[{"title":"修复登录 bug"}]}')
+            return True
+
+    monkeypatch.setattr(task_plan, "_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setattr(task_plan, "_PLAN_DIR", str(tmp_path / "plans"))
+    plan = task_plan.create(_Planner(), "修复登录 bug", "sess-single")
+    assert plan.steps == []

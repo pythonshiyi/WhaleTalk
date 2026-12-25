@@ -8738,21 +8738,37 @@ class _Handler(BaseHTTPRequestHandler):
         return bool(body.get("quiet_mode", cfg.get("quiet_mode", False)))
 
     @staticmethod
-    def _round_budget(body, cfg):
+    def _round_budget(body, cfg, messages=None):
         """本轮工具轮数上限。
 
         前端「意图面板」允许给**单次任务**设预算（如「最多 12 步」），表达的是
         「这次别无限跑」——这是单次意图，不该改写全局配置。非法/负数按 0（不限）
         处理：宁可退回默认预算，也不要因为一个数字挡住用户的提问。
+
+        编码任务：用户未显式改过全局 max_tool_rounds 时，自动提升到
+        coding_max_tool_rounds（默认 64），给「改→测→修」留足迭代轮次。
         """
         raw = (body or {}).get("max_tool_rounds")
-        if raw is None:
-            return int(cfg.get("max_tool_rounds") or 0)
+        if raw is not None:
+            try:
+                v = int(raw)
+            except (TypeError, ValueError):
+                return int(cfg.get("max_tool_rounds") or 0)
+            return max(0, v)
+        base = int(cfg.get("max_tool_rounds") or 0)
         try:
-            v = int(raw)
-        except (TypeError, ValueError):
-            return int(cfg.get("max_tool_rounds") or 0)
-        return max(0, v)
+            import config_defaults as _cd
+            msgs = messages if messages is not None else (body or {}).get("messages")
+            if (msgs and not cfg.get("max_tool_rounds_explicit")
+                    and _cd.is_coding_task_messages(msgs)):
+                coding = int(cfg.get("coding_max_tool_rounds")
+                             or _cd.CODING_MAX_TOOL_ROUNDS or 64)
+                if base > 0 and coding > base:
+                    return coding
+        # silent-except: 预算判定失败回退配置值，不阻断请求
+        except Exception:  # noqa: BLE001
+            pass
+        return base
 
     def _chat_kwargs(self, body, cfg):
         import deepseek_client as dc
@@ -8790,8 +8806,8 @@ class _Handler(BaseHTTPRequestHandler):
             # 输出与工具模式：无条件透传（client.chat 内部判断生效场景）
             "json_output": bool(cfg.get("json_output")),
             "strict_tools": bool(cfg.get("strict_tools")),
-            # 工具轮数上限：本轮显式预算优先，否则用配置（0 = 不限）
-            "max_tool_rounds": self._round_budget(body, cfg),
+            # 工具轮数上限：本轮显式预算优先，否则用配置（0 = 不限；编码任务自动提升）
+            "max_tool_rounds": self._round_budget(body, cfg, body.get("messages")),
         }
 
     def _inject_system_messages(self, messages, cfg, pure_chat, quiet_mode=False):

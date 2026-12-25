@@ -205,6 +205,50 @@ _PLAN_SIMPLE_HINTS = (
 )
 
 
+_COOKIE_MARKERS = (
+    "_xsrf=", "__snaker__id=", "d_c0=", "__zse_ck=", "q_c1=", "z_c0=", "_zap=",
+    "cookie:", "set-cookie:", "authorization:", "bearer ",
+)
+_KV_PAIR_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_.-]{1,40})=([^;\s]{1,200})")
+
+
+def _looks_like_data_paste(text: str) -> bool:
+    """粘贴的 Cookie/Header/JSON/多组 key=value 不是任务目标，禁止拆成计划。"""
+    s = str(text or "").strip()
+    if not s:
+        return False
+    low = s.lower()
+    if any(k in low for k in _COOKIE_MARKERS):
+        return True
+    if s.startswith(("{", "[")) and s.endswith(("}", "]")):
+        try:
+            json.loads(s)
+            return True
+        # silent-except: 非合法 JSON 时继续按普通文本判定，不影响后续规则
+        except (TypeError, ValueError):
+            pass
+    pairs = _KV_PAIR_RE.findall(s)
+    if len(pairs) >= 2 and (s.count(";") >= 2 or (s.count("\n") >= 2 and len(pairs) >= 3)):
+        return True
+    return False
+
+
+def _valid_step_title(title: str) -> bool:
+    """过滤 key=value / Cookie 片段 / 纯 token 等伪步骤标题。"""
+    t = str(title or "").strip()
+    if len(t) < 4:
+        return False
+    if _looks_like_data_paste(t):
+        return False
+    if re.match(r"^[A-Za-z_][A-Za-z0-9_.-]{1,40}\s*=", t):
+        return False
+    if t.count("=") >= 2 and t.count(";") >= 1:
+        return False
+    if len(t) >= 40 and " " not in t and re.fullmatch(r"[A-Za-z0-9_\-+/=.|]+", t):
+        return False
+    return True
+
+
 def needs_plan(goal: str) -> bool:
     """目标是否值得开长任务计划（纯函数，供 prepare 与测试使用）。
 
@@ -218,6 +262,9 @@ def needs_plan(goal: str) -> bool:
     if any(h in low for h in SIMPLE_HINTS):
         return False
     if "只读" in text:
+        return False
+    # 粘贴的 Cookie/Header/JSON/配置片段不是任务，绝不能拆成步骤
+    if _looks_like_data_paste(text):
         return False
     # 用户已经写出显式步骤 → 值得建计划（按原文拆，贴合预期）
     if _explicit_steps(text) or _heuristic_steps(text):
@@ -1559,7 +1606,7 @@ def _explicit_steps(goal: str) -> List[Dict[str, Any]]:
         # 末尾的通用验收说明不属于某一步
         seg = re.split(r"每完成一步|每一步都|注意[:：]|请立即用", seg)[0]
         seg = seg.strip(" \t\r\n：:，,；;。！!、")
-        if len(seg) >= 4:
+        if _valid_step_title(seg):
             out.append({"id": len(out) + 1, "title": seg[:120], "step_type": infer_step_type(seg)})
     return out if len(out) >= 2 else []
 
@@ -1574,7 +1621,7 @@ def _heuristic_steps(goal: str) -> List[Dict[str, Any]]:
         out = []
         for t in titles[:8]:
             t = t.strip(" \t\r\n：:，,；;。！!、")
-            if len(t) >= 4:
+            if _valid_step_title(t):
                 out.append({"id": len(out) + 1, "title": t[:120], "step_type": infer_step_type(t)})
         return out if len(out) >= 2 else []
 
@@ -1613,8 +1660,9 @@ def _heuristic_steps(goal: str) -> List[Dict[str, Any]]:
         if packed:
             return packed
 
-    parts = [p for p in re.split(r"[；;]\s*", text) if p.strip()]
-    return _pack(parts)
+    # 不再按分号硬拆：Cookie/Header/配置粘贴（a=1; b=2; ...）会被误拆成多步计划。
+    # 没有显式编号/顺序词时宁可不建计划，让模型直接执行任务。
+    return []
 
 
 def _guess_strategy(goal: str) -> str:
@@ -1630,7 +1678,7 @@ def _guess_strategy(goal: str) -> str:
     return "general"
 
 
-def _parse_steps(text: str, goal: str) -> Tuple[List[Dict[str, Any]], str]:
+def _parse_steps(text: str, goal: str, min_steps: int = 1) -> Tuple[List[Dict[str, Any]], str]:
     raw = str(text or "").strip()
     if raw.startswith("```"):
         raw = re.sub(r"^```[a-zA-Z]*\s*", "", raw)
@@ -1649,7 +1697,7 @@ def _parse_steps(text: str, goal: str) -> Tuple[List[Dict[str, Any]], str]:
     for s in steps[:8]:
         title = s.get("title") if isinstance(s, dict) else s
         title = str(title or "").strip()
-        if title:
+        if _valid_step_title(title):
             item: Dict[str, Any] = {"id": len(out) + 1, "title": title[:120]}
             if isinstance(s, dict):
                 item["depends_on"] = _norm_ids(s.get("depends_on") or [])
@@ -1659,7 +1707,8 @@ def _parse_steps(text: str, goal: str) -> Tuple[List[Dict[str, Any]], str]:
                     item["step_type"] = _st
             item.setdefault("step_type", infer_step_type(title))
             out.append(item)
-    return out, strategy
+    # 新建计划至少需要 2 个有效步骤（避免单步计划强制验收循环）；重规划允许 1 步
+    return (out if len(out) >= max(1, int(min_steps or 1)) else []), strategy
 
 
 def _apply_target_route(steps: List[Dict[str, Any]], goal: str) -> List[Dict[str, Any]]:
@@ -1733,7 +1782,7 @@ def create(client, goal: str, session_id: str, priority: Optional[int] = None, o
         except Exception as e:
             logger.warning("任务规划模型不可用，改用本地步进：%s", e)
             parts = []
-        steps, strategy = _parse_steps("".join(parts), goal_safe)
+        steps, strategy = _parse_steps("".join(parts), goal_safe, min_steps=2)
     if not steps:
         steps = _heuristic_steps(goal_safe)
     steps = _apply_target_route(steps, goal_safe)

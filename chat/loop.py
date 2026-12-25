@@ -466,6 +466,124 @@ class ProgressGuard:
         return ""
 
 
+_CODE_EDIT_EXTS = {
+    ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue",
+    ".json", ".html", ".css", ".scss", ".sql", ".sh", ".bat", ".ps1",
+}
+_EDIT_TOOLS = {"edit_file", "write_file"}
+_VERIFY_TOOLS = {"run_tests", "run_lint", "verify"}
+_TEST_CMD_HINTS = (
+    "pytest", "unittest", "ruff", "tsc", "npm test", "npm run build", "vite build",
+    "py_compile", "compileall", "go test", "cargo test", "mvn test", "gradle test",
+)
+
+
+def _tool_result_ok(name, result):
+    """粗略判断工具结果是否成功（用于编码验证闭环状态机）。"""
+    text = str(result or "").strip()
+    if not text or text.startswith(("错误", "工具执行失败", "工具参数", "权限拒绝", "操作未通过")):
+        return False
+    if name in _EDIT_TOOLS:
+        return any(k in text for k in ("已替换", "已插入", "已追加", "已写入", "已修改"))
+    if name == "run_tests":
+        return text.startswith("退出码 0") or "passed" in text.lower() and "failed" not in text.lower()
+    if name == "run_lint":
+        return text.startswith("无问题") or "检查通过" in text
+    if name == "verify":
+        return "验证完成" in text and "未通过" not in text
+    return True
+
+
+class CodingGuard:
+    """编码验证闭环护栏：改完代码后若未验证，下一轮注入提醒（不拦截）。
+
+    与 ProgressGuard 的区别：ProgressGuard 防「无进展碎片循环」，本类防
+    「改完就收口、不跑测试/验收」——编码任务需要客观失败驱动的修复循环，
+    但最终必须落到验证结果上。只在编码任务启用。
+    """
+
+    def __init__(self, enabled=False):
+        self.enabled = bool(enabled)
+        self.dirty = set()
+        self.last_failed = False
+        self.nudges = 0
+
+    @staticmethod
+    def _args(entry, tc):
+        if entry and isinstance(entry[1], dict) and entry[1]:
+            return entry[1]
+        raw = (tc or {}).get("args")
+        if isinstance(raw, dict):
+            return raw
+        try:
+            import json
+            val = json.loads(raw or "{}")
+            return val if isinstance(val, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
+    def observe(self, tool_calls, exec_results):
+        """执行工具后调用；返回需要注入下一轮的提醒文本（无则空串）。"""
+        if not self.enabled:
+            return ""
+        touched = False
+        verified_attempt = False
+        for tc in tool_calls or []:
+            if not isinstance(tc, dict):
+                continue
+            cid = tc.get("id")
+            entry = (exec_results or {}).get(cid)
+            name = str((entry[0] if entry else tc.get("name")) or "")
+            result = entry[2] if entry else ""
+            args = self._args(entry, tc)
+            if name in _EDIT_TOOLS:
+                path = str(args.get("path") or args.get("file_path") or "").strip()
+                ext = ""
+                if path:
+                    import os
+                    ext = os.path.splitext(path)[1].lower()
+                if path and (not ext or ext in _CODE_EDIT_EXTS) and _tool_result_ok(name, result):
+                    self.dirty.add(path)
+                    touched = True
+            elif name in _VERIFY_TOOLS:
+                if name == "verify" and str(args.get("action") or "").lower() not in ("project", "proj", "项目"):
+                    continue
+                verified_attempt = True
+                if _tool_result_ok(name, result):
+                    self.dirty.clear()
+                    self.last_failed = False
+                else:
+                    self.last_failed = True
+            elif name in ("run_python", "run_command"):
+                cmd = str(args.get("command") or args.get("code") or "").lower()
+                if any(h in cmd for h in _TEST_CMD_HINTS):
+                    verified_attempt = True
+                    if _tool_result_ok(name, result) and "错误" not in str(result)[:80]:
+                        self.dirty.clear()
+                        self.last_failed = False
+                    else:
+                        self.last_failed = True
+        if not self.dirty:
+            return ""
+        if not (touched or verified_attempt):
+            return ""
+        self.nudges += 1
+        names = "、".join(sorted(self.dirty)[:4])
+        if len(self.dirty) > 4:
+            names += f" 等 {len(self.dirty)} 个文件"
+        if self.last_failed:
+            return (
+                "[编码验证闭环] 修改已落盘，但最近一次验证未通过。请先读失败输出定位原因并修复，"
+                "然后重新运行最小相关测试（run_tests）或 verify(action=\"project\")；"
+                "通过后再给出最终结论。"
+            )
+        return (
+            f"[编码验证闭环] 已修改代码文件（{names}），但修改后尚未验证。"
+            "请现在运行最小相关测试（run_tests）或 verify(action=\"project\")；"
+            "失败就继续修复并重跑，通过后再收口。未实际验证不要声称已通过。"
+        )
+
+
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _FENCED_CODE_RE = re.compile(r"```[^\n]*\n.*?```", re.S)

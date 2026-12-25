@@ -155,16 +155,16 @@ TASK_QUALITY_CORE = (
     "6 交付：产物落工作区并给路径；一次性脚本用完即弃。\n"
     "7 引用：给来源与时间；查不到就说查不到。\n"
     "8 扩展：新增可复用工具/接口/命令能力 → create_capability 做成能力包；带界面的独立程序/网站/App/小游戏等 → create_plugin 做成插件（安装后到左侧「插件中心」打开），管理用 plugin_manage；改主程序按「能否被自动证明」选路——能被编译/测试证明的 → evolve(action=\"apply\")（tier=auto 自动合入留回滚点）；跑不起来的取舍用 evolve(action=\"propose\")。\n"
-    "9 自检预算与效率：一轮即够，只在客观失败时修一次；主观风格不反复重做。读源码用 read_file（带行范围），改文件用 edit_file；独立操作同轮并行；连续 5 轮没有实际产物落地就收尾；插件开发/更新优先 create_plugin / plugin_manage。"
+    "9 自检预算与效率：非编码交付一轮即够，只在客观失败时修一次；主观风格不反复重做。读源码用 read_file（带行范围），改文件用 edit_file；独立操作同轮并行；连续 5 轮没有实际产物落地就收尾；编码任务按编码节的验证闭环推进；插件开发/更新优先 create_plugin / plugin_manage。"
 )
 
 # 按需追加：编码类（要写/改代码或文件时）
 TASK_QUALITY_CODING = (
     "[编码]\n"
-    "10 最小改动：优先 edit_file 局部替换，只有新建或整体重写才用 write_file。\n"
-    "11 edit_file 的目标原文要唯一；重复时扩上下文，或声明全部替换。\n"
-    "12 计划用 dev_plan；上下文被压缩后先 read_file 复核，别凭记忆重写。\n"
-    "13 改完用 run_tests / verify(action=\"project\") 收口；语法与 lint 由工具自动附上。"
+    "10 先看后改：仓库地图会自动注入；改前用 read_file 读原文，跨文件用 find_symbol/code_lookup 查定义与引用，不凭记忆改。\n"
+    "11 最小改动：局部用 edit_file（多处用 replacements 一次完成），只有新建或整体重写才用 write_file；目标原文须唯一。\n"
+    "12 验证闭环：改完必须运行最小相关测试（run_tests）或 verify(action=\"project\")；失败先读报错再修复并重跑，直到通过或说明无法验证。本条覆盖第9条：编码不受“一轮即够/只修一次”限制，但同一失败不原样重试。\n"
+    "13 交付：说明改了哪些文件、跑了哪些验证及结果；未验证不要声称通过。计划用 dev_plan；上下文压缩后先 read_file 复核。"
 )
 
 # 按需追加：长任务后台化
@@ -237,6 +237,32 @@ def _is_coding_task(text):
     if any(h in t for h in _CODING_TOOL_HINTS):
         return True
     return any(a in t for a in _CODING_ACTIONS) and any(o in t for o in _CODING_OBJECTS)
+
+
+def is_coding_task(text):
+    """公开的编码任务判定（供上下文注入 / 轮次预算 / 工具预激活共用）。"""
+    return _is_coding_task(text)
+
+
+def last_user_text(messages):
+    """最近一条 user 消息的纯文本（供编码上下文/工具预激活判定）。"""
+    return _last_user_text(messages)
+
+
+def is_coding_task_messages(messages):
+    """按最近一条 user 消息判定是否编码任务。"""
+    return _is_coding_task(_last_user_text(messages))
+
+
+# 编码任务默认预激活的工具集：避免 smart_tools 下模型先花一轮 activate_tools
+# 才发现 read_file/edit_file/run_tests 等编码主链路工具。
+CODING_TOOLS = (
+    "read_file", "write_file", "edit_file", "list_dir", "search_local",
+    "project_map", "find_symbol", "code_lookup", "run_tests", "run_lint",
+    "verify", "run_python", "run_command", "git", "process",
+)
+# 编码任务默认工具轮次上限（非编码仍用 max_tool_rounds=24）。
+CODING_MAX_TOOL_ROUNDS = 64
 
 
 def build_task_guide(messages=None, tools_enabled=True):
@@ -434,6 +460,7 @@ DEFAULT_CONFIG = {
     "welcomed": False,
     "max_tool_rounds": 24,  # 单条消息工具轮数上限：默认 24 轮；0 = 不限（需 max_tool_rounds_explicit=true）
     "max_tool_rounds_explicit": False,  # 用户是否显式改过轮数上限（区分历史默认 0 与主动不限）
+    "coding_max_tool_rounds": 64,  # 编码任务默认轮次上限（未显式改过 max_tool_rounds 时生效）
     "monthly_budget": 0.0,
     "block_on_budget": False,
     "confirm_over_cost": 0.0,  # 任务预检 HITL：单次请求预估费用 ≥ 此值(元) 需确认后执行（0=关闭）

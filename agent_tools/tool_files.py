@@ -17,6 +17,7 @@ import time
 from collections import deque
 from datetime import datetime
 
+import code_intel
 import deepseek_client as _dc  # 可变注入配置动态访问（dc.X 注入后立即生效）
 import permissions
 import snapshot as snapshot_mod
@@ -492,6 +493,7 @@ def write_file(path, content):
         if not os.path.exists(p):
             return f"错误：写入后核验失败，文件不存在：{p}"
         _mark_read(p)  # 写后即最新，避免 AI 改自己刚写的文件时被要求先读
+        code_intel.invalidate(p)
         permissions.audit("write_file", p, f"{real_size} 字节")
         return (
             f"已写入 {p}（{'新建' if created else '覆盖'}，"
@@ -768,6 +770,7 @@ def _edit_file_impl(path, old="", new="", regex=None, replacements=None, replace
         if not os.path.exists(p):
             return f"错误：写入后核验失败，文件不存在：{p}"
         _mark_read(p)
+        code_intel.invalidate(p)
         permissions.audit("edit_file", p, f"{action} {n} 处")
         diff_note = _edit_diff_summary(orig_content, content)
         return (
