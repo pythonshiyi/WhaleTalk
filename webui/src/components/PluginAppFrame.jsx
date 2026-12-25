@@ -110,10 +110,12 @@ export default function PluginAppFrame({ plugin, active, onClose }) {
           return;
         }
         if (method === "plugin.invoke") {
+          const sec = Number(cur && cur.runtime && cur.runtime.timeout) || 120;
+          const timeout = Math.max(60000, sec * 1000 + 15000);
           const r = await api.pluginAction({
             plugin_id: cur.id, action: "invoke",
             call_action: params.action || "", args: params.args && typeof params.args === "object" ? params.args : {},
-          });
+          }, { timeout });
           if (r && r.ok === false) throw new Error(String(r.error || "插件调用失败"));
           reply(true, r ? (r.result === undefined ? "" : r.result) : "");
           return;

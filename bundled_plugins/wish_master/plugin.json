@@ -15,7 +15,7 @@
   "runtime": {
     "mode": "worker",
     "entry": "main.py",
-    "timeout": 300
+    "timeout": 600
   },
   "triggers": [
     {
@@ -114,7 +114,7 @@
           "max_chars": 12000
         },
         "budget": {
-          "timeout": 300,
+          "timeout": 600,
           "write": false
         },
         "examples": [

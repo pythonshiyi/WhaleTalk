@@ -88,7 +88,8 @@ export default function PluginsPage({ embedded = false, onOpenApp = null }) {
     setBusy(String(body.plugin_id || body.action || "op"));
     setErr("");
     try {
-      const r = await pluginAction(body);
+      const timeout = body.action === "invoke" ? 330000 : 60000;
+      const r = await pluginAction(body, { timeout });
       if (r && r.ok === false) setErr(String(r.error || "操作失败"));
       else flash(okText || "操作完成");
       await load();

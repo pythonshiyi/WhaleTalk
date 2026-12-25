@@ -280,11 +280,31 @@ class TestAnalyzeHeuristicEndToEnd:
                 {"name": "web_crawl"}, {"name": "read_file"}, {"name": "create_plugin"},
             ]}
 
+        def start_job(self, kind, fn, meta=None):
+            class _Job:
+                id = "job_test"
+
+                def __init__(self):
+                    self.updates = []
+                    self.result = None
+
+                def update(self, **kw):
+                    self.updates.append(kw)
+
+            job = _Job()
+            job.result = fn(job)
+            self.started_job = job
+            return job
+
         def ai_complete(self, messages, **kw):
             self.last_messages = messages
             if self.raise_err:
                 raise RuntimeError("未配置模型")
             txt = self.reply
+            on_chunk = kw.get("on_chunk")
+            if callable(on_chunk):
+                on_chunk(txt[:5])
+                on_chunk(txt[5:])
             return {"ok": True, "text": txt, "truncated": False, "elapsed_ms": 12}
 
         def state_load(self, name, default=None):
@@ -394,6 +414,21 @@ class TestAnalyzeHeuristicEndToEnd:
         assert "给团队成员看" in out["prompt"]
         assert "## 任务目标" in out["prompt"]
         assert "## 执行步骤" in out["prompt"]
+
+    def test_async_job_reports_steps_and_streaming(self):
+        ctx = self._Ctx(reply=self.GOOD)
+        out = m.analyze(ctx, {"requirement": SAMPLES["clear"], "async": True})
+        assert out["ok"] is True and out["async"] is True
+        assert out["job_id"] == "job_test"
+        job = ctx.started_job
+        assert job.result["ok"] is True
+        phases = [u.get("phase") for u in job.updates if u.get("phase")]
+        assert phases and phases[-1] == "done"
+        assert any("generating" == p for p in phases)
+        assert any(u.get("output") for u in job.updates), "模型输出应通过 job.output 流式上报"
+        final_steps = next(u["steps"] for u in reversed(job.updates) if u.get("steps"))
+        assert len(final_steps) == 5
+        assert all(s["status"] == "done" for s in final_steps), final_steps
 
     def test_host_capabilities_are_injected(self):
         ctx = self._Ctx(reply=self.GOOD)

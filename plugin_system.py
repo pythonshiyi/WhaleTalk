@@ -1067,7 +1067,7 @@ def _plugin_ai_budget(params):
     return max(1024, min(_MAX_AI_OUTPUT_TOKENS, est))
 
 
-def _plugin_ai_complete(manifest, params, log_fn=None):
+def _plugin_ai_complete(manifest, params, log_fn=None, stream_fn=None):
     """插件 worker 调用宿主当前模型的唯一官方入口（host.ai.complete）。
 
     为什么放宿主：插件如果自行 import deepseek_client / 读 config.json，会绕过
@@ -1134,12 +1134,25 @@ def _plugin_ai_complete(manifest, params, log_fn=None):
                 except (TypeError, ValueError):
                     continue
 
+    stream_enabled = bool(opts.get("stream")) and callable(stream_fn)
+
+    def _on_content(t):
+        s = str(t or "")
+        if not s:
+            return
+        parts.append(s)
+        if stream_enabled:
+            try:
+                stream_fn(s)
+            except Exception:  # noqa: BLE001 - 流式通知失败不影响最终结果
+                pass
+
     def _run():
         try:
             client.chat(
                 messages, thinking=thinking_mode, max_tokens=max_tokens, temperature=temperature,
                 tools_enabled=False, stop_event=stop_ev,
-                on_content=lambda t: parts.append(str(t or "")),
+                on_content=_on_content,
                 on_usage=_on_usage,
                 result_out=res_box,
             )
@@ -1442,7 +1455,14 @@ class PluginProcess:
                 self._send({"jsonrpc": "2.0", "id": rid, "ok": True,
                             "result": str(secrets_map.get(name) or "")})
             elif method == "host.ai.complete":
-                result = _plugin_ai_complete(self.manifest, params, log_fn=self._log_line)
+                def _stream(text, _rid=rid):
+                    try:
+                        self._send({"jsonrpc": "2.0", "method": "host.stream", "id": _rid,
+                                    "params": {"text": str(text or "")}})
+                    except Exception:  # noqa: BLE001 - worker 已退出时忽略流式通知
+                        pass
+
+                result = _plugin_ai_complete(self.manifest, params, log_fn=self._log_line, stream_fn=_stream)
                 self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": result})
             elif method == "host.ai.budget":
                 result = _plugin_ai_budget(params)

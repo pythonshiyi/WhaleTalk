@@ -391,20 +391,22 @@ async function _errMessage(r, fallback) {
 /**
  * 通用请求（GET 默认；带 body 时须 method:"POST"）。401 自动自取 token 重试一次。
  * @param {string} path
- * @param {RequestInit & {body?: string}} [opts]
+ * @param {RequestInit & {body?: string, timeout?: number}} [opts] timeout 毫秒，默认 15s；长任务按场景传
  * @returns {Promise<any>} 后端 JSON 响应体
  */
 async function api(path, opts = {}) {
   // 先拿到 token 再发请求：启动时各组件并发初始化不再先吃一轮 401
   await ensureToken();
+  const { timeout, ...fetchOpts } = opts;
+  const timeoutMs = Number(timeout) > 0 ? Number(timeout) : REQUEST_TIMEOUT;
   const attempt = async (/** @type {string} */ token) => {
     const r = await fetch(`${getBase()}${path}`, {
-      ...opts,
-      signal: opts.signal || AbortSignal.timeout(REQUEST_TIMEOUT),
+      ...fetchOpts,
+      signal: fetchOpts.signal || AbortSignal.timeout(timeoutMs),
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
-        ...(opts.headers || {}),
+        ...(fetchOpts.headers || {}),
       },
     });
     return r;
@@ -1040,9 +1042,11 @@ export async function installPlugin(body) {
 }
 
 /** 插件管理/调用统一动作：enable/disable/start/stop/reload/uninstall/config/invoke/info
- * @param {Object} body */
-export async function pluginAction(body) {
-  return api("/v1/plugins/action", { method: "POST", body: JSON.stringify(body) });
+ * 默认 60s；同步 invoke 可能跑长任务，调用方应按插件 runtime.timeout 传入 timeout（毫秒）。
+ * @param {Object} body @param {{timeout?: number}} [opts] */
+export async function pluginAction(body, opts = {}) {
+  const ms = Number(opts.timeout) > 0 ? Number(opts.timeout) : 60000;
+  return api("/v1/plugins/action", { method: "POST", body: JSON.stringify(body), timeout: ms });
 }
 
 /** 导出 .wtp 分享包（base64）
@@ -1052,15 +1056,17 @@ export async function exportPlugin(pluginId) {
 }
 
 /** 插件界面鲸语桥：调用鲸语对话（/v1/chat 非流式整段返回）
- * @param {Object} body @returns {Promise<{content?:string, error?:string, code?:string}>} */
-export async function pluginChat(body) {
-  return api("/v1/chat", { method: "POST", body: JSON.stringify(body) });
+ * @param {Object} body @param {{timeout?: number}} [opts] @returns {Promise<{content?:string, error?:string, code?:string}>} */
+export async function pluginChat(body, opts = {}) {
+  const ms = Number(opts.timeout) > 0 ? Number(opts.timeout) : 180000;
+  return api("/v1/chat", { method: "POST", body: JSON.stringify(body), timeout: ms });
 }
 
 /** 插件界面鲸语桥：纯模型补全（OpenAI 兼容端点）
- * @param {Object} body @returns {Promise<Object>} */
-export async function pluginAiComplete(body) {
-  return api("/v1/chat/completions", { method: "POST", body: JSON.stringify(body) });
+ * @param {Object} body @param {{timeout?: number}} [opts] @returns {Promise<Object>} */
+export async function pluginAiComplete(body, opts = {}) {
+  const ms = Number(opts.timeout) > 0 ? Number(opts.timeout) : 180000;
+  return api("/v1/chat/completions", { method: "POST", body: JSON.stringify(body), timeout: ms });
 }
 
 // ── 诊断包 ───────────────────────────────────────────

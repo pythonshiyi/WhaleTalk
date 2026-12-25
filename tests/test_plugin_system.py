@@ -733,6 +733,40 @@ def test_plugin_ai_invalid_thinking_is_rejected(monkeypatch):
         )
 
 
+def test_plugin_ai_streams_chunks_to_worker(tmp_path, monkeypatch):
+    main_py = '''from whale_plugin import Plugin
+plugin = Plugin()
+
+
+@plugin.action("stream")
+def stream(ctx, args):
+    chunks = []
+    full = ctx.ai_complete("say hi", max_tokens=16, on_chunk=lambda c: chunks.append(c))
+    return {"chunks": "".join(chunks), "full": full}
+
+
+if __name__ == "__main__":
+    plugin.run()
+'''
+    class FakeClient:
+        def chat(self, messages, **kw):
+            cb = kw.get("on_content")
+            if cb:
+                cb("你")
+                cb("好")
+            return True
+
+    monkeypatch.setattr(dc, "get_active_client", lambda: FakeClient())
+    root = _write_plugin(tmp_path / "stream_src", _manifest(pid="stream_plugin"), main_py)
+    res = ps.install_from_payload({"path": str(root)})
+    assert res["ok"], res
+    out = ps.invoke("stream_plugin", "stream", {})
+    assert out["ok"], out
+    payload = json.loads(out["result"])
+    assert payload["chunks"] == "你好", payload
+    assert payload["full"] == "你好", payload
+
+
 def test_bundled_plugins_auto_sync_update_and_protect_uninstall(tmp_path, monkeypatch):
     bundled = tmp_path / "bundled_plugins"
     src = _write_plugin(bundled / "bundled_demo", _manifest(pid="bundled_demo"), DEMO_MAIN)

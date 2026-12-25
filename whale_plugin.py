@@ -55,17 +55,23 @@ class PluginJob:
         self._data = {
             "id": self.id, "kind": self.kind, "running": True, "phase": "queued",
             "message": "", "progress": None, "total": None,
+            "steps": [], "output": "",
             "meta": dict(meta) if isinstance(meta, dict) else {},
             "result": None, "error": "", "cancelled": False,
             "started_at": time.time(), "finished_at": None,
         }
 
     def update(self, **fields):
-        """更新阶段/消息/进度：支持 phase、message、progress、total。线程安全。"""
+        """更新阶段/消息/进度/步骤/流式输出：支持 phase、message、progress、total、steps、output。线程安全。"""
         with self._lock:
             for key in ("phase", "message", "progress", "total"):
                 if key in fields:
                     self._data[key] = fields[key]
+            if "steps" in fields:
+                steps = fields.get("steps")
+                self._data["steps"] = [dict(x) if isinstance(x, dict) else str(x) for x in (steps or [])][:50]
+            if "output" in fields:
+                self._data["output"] = str(fields.get("output") or "")[-40000:]
 
     @property
     def cancelled(self):
@@ -225,17 +231,19 @@ class PluginContext:
         return self.plugin._call_host("host.secret", {"name": str(name)})
 
     def ai_complete(self, messages, *, max_tokens=None, temperature=None, timeout=90.0,
-                    thinking=None, return_meta=False):
+                    thinking=None, return_meta=False, on_chunk=None):
         """调用鲸语当前模型补全（host.ai.complete）：官方唯一 AI 入口，勿 import deepseek_client。
 
         需要 permissions.ai 不为 false；messages 可为字符串或 [{role, content}] 数组。
         thinking 可选 none/minimal/low/medium/high/xhigh/max/ultra/auto，默认 none。
+        on_chunk 可选：模型流式文本回调（逐块收到增量）。
         return_meta=True 时返回 {ok, text, finish_reason, usage, truncated, timed_out, elapsed_ms, error}，
         默认仍返回纯文本（向后兼容）。
         """
         return self.plugin.ai_complete(messages, max_tokens=max_tokens,
                                        temperature=temperature, timeout=timeout,
-                                       thinking=thinking, return_meta=return_meta)
+                                       thinking=thinking, return_meta=return_meta,
+                                       on_chunk=on_chunk)
 
     def ai_budget(self, target_chars, json_output=True):
         """向宿主请求建议输出预算（max_tokens），插件无需自行猜字数→token 系数。"""
@@ -320,6 +328,7 @@ class Plugin:
         self._write_lock = threading.Lock()
         self._pending_lock = threading.Lock()
         self._pending = {}
+        self._stream_cbs = {}
         self._seq = 0
         self.config = self._load_config()
         self._running = False
@@ -335,7 +344,7 @@ class Plugin:
         self._action_meta[key] = _describe_action(fn, key)
 
     def ai_complete(self, messages, *, max_tokens=None, temperature=None, timeout=90.0,
-                    thinking=None, return_meta=False):
+                    thinking=None, return_meta=False, on_chunk=None):
         """调用鲸语当前模型：走宿主 host.ai.complete，受 permissions.ai 约束并统一超时。"""
         if isinstance(messages, str):
             messages = [{"role": "user", "content": messages}]
@@ -352,8 +361,10 @@ class Plugin:
             options["thinking"] = str(thinking)
         if return_meta:
             options["return_meta"] = True
+        if callable(on_chunk):
+            options["stream"] = True
         res = self._call_host("host.ai.complete", {"messages": messages, "options": options},
-                              timeout=options["timeout"] + 15.0)
+                              timeout=options["timeout"] + 15.0, on_stream=on_chunk)
         if return_meta:
             if isinstance(res, dict):
                 return res
@@ -455,17 +466,20 @@ class Plugin:
         self._send({"jsonrpc": "2.0", "method": "log",
                     "params": {"level": str(level or "info"), "message": str(message)[:2000]}})
 
-    def _call_host(self, method, params, timeout=30.0):
+    def _call_host(self, method, params, timeout=30.0, on_stream=None):
         with self._pending_lock:
             self._seq += 1
             rid = f"c-{self._seq}"
             event = threading.Event()
             box = {}
             self._pending[rid] = (event, box)
+            if callable(on_stream):
+                self._stream_cbs[rid] = on_stream
         self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params if isinstance(params, dict) else {}})
         if not event.wait(float(timeout or 30.0)):
             with self._pending_lock:
                 self._pending.pop(rid, None)
+                self._stream_cbs.pop(rid, None)
             raise TimeoutError(f"宿主调用超时：{method}")
         resp = box.get("resp") or {}
         if not resp.get("ok"):
@@ -473,12 +487,25 @@ class Plugin:
         return resp.get("result")
 
     def _finish_host_response(self, msg):
+        rid = str(msg.get("id"))
         with self._pending_lock:
-            entry = self._pending.pop(str(msg.get("id")), None)
+            entry = self._pending.pop(rid, None)
+            self._stream_cbs.pop(rid, None)
         if entry is not None:
             event, box = entry
             box["resp"] = msg
             event.set()
+
+    def _handle_host_stream(self, msg):
+        rid = str(msg.get("id"))
+        with self._pending_lock:
+            cb = self._stream_cbs.get(rid)
+        if callable(cb):
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            try:
+                cb(str(params.get("text") or ""))
+            except Exception as e:  # noqa: BLE001 - 流式回调异常不影响最终响应
+                self.log(f"流式回调异常：{type(e).__name__}: {e}", level="warning")
 
     # ── 请求处理 ──
     def _handle_call(self, msg):
@@ -534,10 +561,13 @@ class Plugin:
                     continue
                 if not isinstance(msg, dict):
                     continue
+                method = str(msg.get("method") or "")
+                if method == "host.stream":
+                    self._handle_host_stream(msg)
+                    continue
                 if "id" in msg and "method" not in msg and ("ok" in msg or "result" in msg or "error" in msg):
                     self._finish_host_response(msg)
                     continue
-                method = str(msg.get("method") or "")
                 if method == "call":
                     threading.Thread(target=self._handle_call, args=(msg,), daemon=True).start()
                 elif method == "shutdown":

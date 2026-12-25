@@ -457,7 +457,7 @@ def _classify_degraded(error_text, meta=None):
 # ── 模型调用 ──────────────────────────────────────────────────────────────
 
 def _call_model(ctx, requirement, *, context="", detail_level="auto", kind="general",
-                clarify=True, max_questions=5, extra="", profile=None):
+                clarify=True, max_questions=5, extra="", profile=None, on_chunk=None):
     """调用鲸语当前模型拿结构化 JSON。返回 (obj | None, meta)。"""
     timeout = float(ctx.cfg("model_timeout", 240) or 240)
     temperature = float(ctx.cfg("temperature", 0.4) or 0.4)
@@ -478,6 +478,8 @@ def _call_model(ctx, requirement, *, context="", detail_level="auto", kind="gene
         kwargs = {"temperature": temperature, "timeout": timeout, "return_meta": True}
         if max_tokens:
             kwargs["max_tokens"] = int(max_tokens)
+        if callable(on_chunk):
+            kwargs["on_chunk"] = on_chunk
         res = ctx.ai_complete(messages, **kwargs)
     except Exception as e:  # noqa: BLE001 - 模型不可用时降级
         meta["error"] = f"{type(e).__name__}: {e}"
@@ -792,16 +794,84 @@ def _history_save(ctx, item):
 
 # ── 核心动作 ──────────────────────────────────────────────────────────────
 
+_PIPELINE_STEPS = (
+    "识别需求画像",
+    "读取鲸语宿主能力",
+    "调用鲸语模型深度分析",
+    "整理结构并生成提示词",
+    "保存历史记录",
+)
+
+
+def _new_steps():
+    return [{"name": name, "status": "pending", "detail": ""} for name in _PIPELINE_STEPS]
+
+
+def _set_step(steps, index, status, detail=""):
+    if 0 <= index < len(steps):
+        item = dict(steps[index])
+        item["status"] = status
+        if detail:
+            item["detail"] = detail
+        steps[index] = item
+
+
+def _job_update(job, *, steps=None, phase=None, message=None, progress=None, output=None):
+    if job is None:
+        return
+    payload = {}
+    if steps is not None:
+        payload["steps"] = [dict(x) for x in steps]
+    if phase is not None:
+        payload["phase"] = phase
+    if message is not None:
+        payload["message"] = message
+    if progress is not None:
+        payload["progress"] = progress
+        payload["total"] = len(_PIPELINE_STEPS)
+    if output is not None:
+        payload["output"] = output
+    try:
+        job.update(**payload)
+    except Exception:  # noqa: BLE001 - 进度回报失败不影响主流程
+        pass
+
+
 @plugin.action("analyze")
 def analyze(ctx, args):
-    """需求解析 → 澄清要点 → 生成鲸语提示词（核心动作，UI/命令/工具共用）。"""
-    args = args if isinstance(args, dict) else {}
+    """需求解析 → 澄清要点 → 生成鲸语提示词（核心动作，UI/命令/工具共用）。
+
+    `args.async=true` 时立即返回 job_id，后台分步执行并支持流式输出（UI 用）。
+    """
+    args = args if isinstance(args, dict) else dict(args or {})
     requirement = _norm_space(args.get("requirement") or args.get("text") or args.get("query") or "")
     if not requirement:
         return {"ok": False, "error": "请提供需求内容（requirement）"}
     if len(requirement) > 12000:
         requirement = requirement[:12000]
+    req_args = dict(args)
+    req_args["requirement"] = requirement
+    async_flag = req_args.get("async")
+    if isinstance(async_flag, str):
+        async_flag = async_flag.strip().lower() in ("1", "true", "yes", "on")
+    if async_flag:
+        def _work(job):
+            return _analyze_impl(ctx, req_args, job=job)
 
+        job = ctx.start_job("analyze", _work, meta={
+            "requirement": requirement[:120],
+            "detail_level": str(req_args.get("detail_level") or ctx.cfg("detail_level", "auto") or "auto"),
+        })
+        return {"ok": True, "async": True, "job_id": job.id, "steps": list(_PIPELINE_STEPS)}
+    return _analyze_impl(ctx, req_args, job=None)
+
+
+def _analyze_impl(ctx, args, job=None):
+    if job is not None and hasattr(job, "check_cancelled"):
+        job.check_cancelled()
+    requirement = _norm_space(args.get("requirement") or args.get("text") or args.get("query") or "")
+    if len(requirement) > 12000:
+        requirement = requirement[:12000]
     context = _norm_space(args.get("context") or "")
     if len(context) > 8000:
         context = context[:8000]
@@ -819,28 +889,65 @@ def analyze(ctx, args):
         max_questions = 5
     max_questions = max(0, min(8, max_questions))
 
+    steps = _new_steps()
+    _job_update(job, steps=steps, phase="profile", message="正在识别需求画像…", progress=0, output="")
+    _set_step(steps, 0, "running")
+    _job_update(job, steps=steps)
+
     profile = profile_requirement(requirement, context)
     used_level = pick_detail_level(profile, detail_level)
+    coverage_pct = int(round(float(profile.get("coverage") or 0) * 100))
+    _set_step(steps, 0, "done", f"{prompts_mod._KIND_NAMES.get(profile['kind'], '通用任务')} · {profile['intent_level']} · 完整度 {coverage_pct}%")
+    _job_update(job, steps=steps, phase="profile", message=f"已识别：{prompts_mod._KIND_NAMES.get(profile['kind'], '通用任务')}", progress=1)
 
     ctx.log(
         f"analyze: kind={profile['kind']} intent={profile['intent_level']} "
         f"level={used_level} coverage={profile.get('coverage')}"
     )
 
+    _set_step(steps, 1, "running")
+    _job_update(job, steps=steps, phase="host", message="正在读取鲸语宿主能力与工具清单…", progress=1)
     extra_parts = []
     if args.get("extra"):
         extra_parts.append(_clip(str(args.get("extra") or ""), 600))
     host_ctx = _host_context(ctx)
     if host_ctx:
         extra_parts.append(host_ctx)
+    _set_step(steps, 1, "done", "已读取真实可用工具" if host_ctx else "未读取到工具清单，按通用能力生成")
+    _job_update(job, steps=steps, phase="host", message="宿主能力读取完成", progress=2)
     missing = profile.get("missing") or []
     if missing:
         extra_parts.append("本地检查到以下信息可能缺失，请在不阻塞交付的前提下做合理假设，并把真正影响结果的问题放进 questions：" + "、".join(missing))
+
+    _set_step(steps, 2, "running")
+    _job_update(job, steps=steps, phase="generating", message="正在调用鲸语模型深度分析需求…", progress=2, output="")
+    stream_parts = []
+    last_push = [0.0]
+
+    def _on_chunk(chunk):
+        s = str(chunk or "")
+        if not s:
+            return
+        stream_parts.append(s)
+        now = time.time()
+        if now - last_push[0] >= 0.12:
+            last_push[0] = now
+            text = "".join(stream_parts)
+            _job_update(
+                job,
+                phase="generating",
+                message=f"模型正在流式输出…（已 {len(text)} 字）",
+                output=text[-40000:],
+            )
+
     obj, meta = _call_model(
         ctx, requirement, context=context, detail_level=used_level,
         kind=profile["kind"], clarify=clarify, max_questions=max_questions,
         extra="\n".join(extra_parts), profile=profile,
+        on_chunk=_on_chunk if job is not None else None,
     )
+    if job is not None and hasattr(job, "check_cancelled"):
+        job.check_cancelled()
     degraded = obj is None
     degraded_reason = ""
     if degraded:
@@ -875,6 +982,11 @@ def analyze(ctx, args):
             "acceptance": _default_acceptance(profile["kind"]),
             "next_actions": ["确认澄清要点后把提示词发给鲸语执行", "如已配置模型，重试可获得更深入的分析与提示词"],
         }
+    _set_step(steps, 2, "done", "已降级为本地画像兜底" if degraded else f"模型返回 {len(''.join(stream_parts))} 字原始输出")
+    _job_update(job, steps=steps, phase="assembling", message="正在整理分析结果并生成提示词…", progress=3)
+
+    _set_step(steps, 3, "running")
+    _job_update(job, steps=steps)
     data = merge_result(
         obj, profile, requirement=requirement, context=context,
         detail_level=used_level, clarify=clarify, max_questions=max_questions,
@@ -897,7 +1009,11 @@ def analyze(ctx, args):
     data["id"] = "wm_" + str(int(time.time() * 1000))
     data["ok"] = True
     data["text"] = render_text(data)
+    _set_step(steps, 3, "done", f"已生成 {data['prompt_chars']} 字提示词")
+    _job_update(job, steps=steps, phase="saving", message="提示词已生成，正在保存历史…", progress=4, output="")
 
+    _set_step(steps, 4, "running")
+    _job_update(job, steps=steps)
     try:
         snapshot = {
             k: data.get(k) for k in (
@@ -915,7 +1031,8 @@ def analyze(ctx, args):
         _history_save(ctx, snapshot)
     except Exception as e:  # noqa: BLE001 - 历史写入失败不影响返回
         ctx.log(f"history save failed: {e}", level="warning")
-
+    _set_step(steps, 4, "done", "已保存到历史记录")
+    _job_update(job, steps=steps, phase="done", message="生成完成", progress=len(_PIPELINE_STEPS))
     return data
 
 

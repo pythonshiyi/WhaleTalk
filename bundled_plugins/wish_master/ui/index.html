@@ -93,6 +93,21 @@
   .output { min-height: 360px; }
   .placeholder { color: var(--muted); font-size: 13px; padding: 44px 4px; text-align: center; }
   .loading { color: var(--muted); font-size: 13px; padding: 36px 4px; text-align: center; }
+  .progress { height: 6px; background: var(--line-soft); border-radius: 3px; overflow: hidden; margin-top: 10px; }
+  .progress i { display: block; height: 100%; background: var(--accent); transition: width .25s ease; }
+  .steps { list-style: none; padding: 0; margin: 12px 0 0; }
+  .steps li { display: flex; gap: 8px; align-items: flex-start; padding: 7px 0; border-bottom: 1px dashed var(--line-soft); font-size: 13px; color: var(--muted); }
+  .steps li:last-child { border-bottom: none; }
+  .step-ic { width: 18px; flex-shrink: 0; text-align: center; color: var(--muted); }
+  .steps li.running { color: var(--text); }
+  .steps li.running .step-ic { color: var(--accent); }
+  .steps li.done .step-ic { color: var(--ok); }
+  .steps li.error .step-ic { color: var(--err); }
+  .step-name { font-weight: 600; }
+  .step-detail { font-size: 12px; color: var(--muted); margin-left: 8px; word-break: break-word; }
+  .stream-box { margin-top: 12px; border: 1px solid var(--line); background: var(--soft); border-radius: 6px; padding: 10px 12px; max-height: 260px; overflow: auto; }
+  .stream-box .st { font-size: 12px; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
+  .stream-box pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12px/1.7 Consolas, "Microsoft YaHei", monospace; color: var(--text-2); }
   .result-head { padding-bottom: 12px; border-bottom: 1px solid var(--line-soft); margin-bottom: 14px; }
   .result-title { font-size: 17px; font-weight: 600; margin-bottom: 4px; word-break: break-word; }
   .result-summary { color: var(--muted); font-size: 13px; margin-bottom: 8px; white-space: pre-wrap; }
@@ -226,6 +241,8 @@
   var $ = function (id) { return document.getElementById(id); };
   var busy = false;
   var timer = null;
+  var pollTimer = null;
+  var currentJobId = "";
   var currentPrompt = "";
   var currentText = "";
   var clearArmed = false;
@@ -260,6 +277,11 @@
       return Promise.reject(new Error("未连接到鲸语插件桥"));
     }
     return window.whale.plugin.invoke(action, args || {}).then(parseResult);
+  }
+
+  function coerceObject(value) {
+    if (typeof value === "string") return parseResult(value);
+    return (value && typeof value === "object") ? value : value;
   }
 
   function setStatus(msg, cls) {
@@ -345,6 +367,106 @@
     addList("验收标准", d.acceptance);
     addList("下一步建议", d.next_actions);
     return lines.join("\n").trim();
+  }
+
+  function stopPolling() {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  }
+  function releaseBusy() {
+    busy = false;
+    stopTimer();
+    stopPolling();
+    $("go").disabled = false;
+    $("go").textContent = "生成鲸语提示词";
+  }
+
+  function renderJob(job, elapsedSec) {
+    var steps = Array.isArray(job.steps) && job.steps.length ? job.steps : [];
+    var total = Number(job.total) > 0 ? Number(job.total) : (steps.length || 5);
+    var progress = Number(job.progress) > 0 ? Number(job.progress) : 0;
+    var pct = Math.max(0, Math.min(100, Math.round(progress / total * 100)));
+    var html = '<div class="result-head"><div class="result-title">许愿大师正在工作…</div>' +
+      '<div class="result-summary">' + esc(job.message || "正在分析需求…") +
+      (elapsedSec ? " · 已用时 " + elapsedSec + "s" : "") + "</div>" +
+      '<div class="progress"><i style="width:' + pct + '%"></i></div></div>';
+    if (steps.length) {
+      html += '<ol class="steps">';
+      steps.forEach(function (s, idx) {
+        var name = typeof s === "string" ? s : (s.name || ("步骤 " + (idx + 1)));
+        var st = typeof s === "string"
+          ? (idx < progress ? "done" : (idx === progress ? "running" : "pending"))
+          : (s.status || "pending");
+        var detail = typeof s === "string" ? "" : (s.detail || "");
+        var ic = st === "done" ? "✓" : (st === "running" ? "●" : (st === "error" ? "!" : "○"));
+        html += '<li class="' + esc(st) + '"><span class="step-ic">' + ic + '</span><span>' +
+          '<span class="step-name">' + esc(name) + "</span>" +
+          (detail ? '<span class="step-detail">' + esc(detail) + "</span>" : "") + "</span></li>";
+      });
+      html += "</ol>";
+    }
+    var streamText = String(job.output || "");
+    if (streamText) {
+      html += '<div class="stream-box"><div class="st">模型流式输出（实时）</div><pre>' + esc(streamText) + "</pre></div>";
+    }
+    $("out").innerHTML = html;
+    $("refill").classList.add("hidden");
+  }
+
+  function pollJob(jobId, startedAt, fallbackSteps) {
+    stopPolling();
+    var tick = function () {
+      if (!busy || currentJobId !== jobId) return;
+      invoke("__job_status", { job_id: jobId }).then(function (res) {
+        if (!busy || currentJobId !== jobId) return;
+        var job = res && res.job;
+        if (!job) {
+          releaseBusy();
+          currentJobId = "";
+          var lost = "任务状态丢失，请重试";
+          setStatus(lost, "err");
+          render({ ok: false, error: lost });
+          return;
+        }
+        if ((!job.steps || !job.steps.length) && fallbackSteps && fallbackSteps.length) {
+          job.steps = fallbackSteps.map(function (name, idx) {
+            var p = Number(job.progress) || 0;
+            return { name: name, status: idx < p ? "done" : (idx === p ? "running" : "pending"), detail: "" };
+          });
+        }
+        renderJob(job, Math.floor((Date.now() - startedAt) / 1000));
+        if (job.running) {
+          pollTimer = setTimeout(tick, 350);
+          return;
+        }
+        releaseBusy();
+        currentJobId = "";
+        if (job.error) {
+          var emsg = "生成失败：" + job.error;
+          setStatus(emsg, "err");
+          render({ ok: false, error: job.error });
+          return;
+        }
+        var result = coerceObject(job.result);
+        if (!result || typeof result !== "object" || result.ok === false) {
+          var rmsg = (result && result.error) || "生成结果为空";
+          setStatus(rmsg, "err");
+          render({ ok: false, error: rmsg });
+          return;
+        }
+        var sec = Number(job.elapsed_s) > 0 ? "（" + Number(job.elapsed_s).toFixed(1) + "s）" : "";
+        setStatus(result.degraded ? "已生成（降级模式）" + sec : "已生成 ✓" + sec, result.degraded ? "" : "ok");
+        render(result);
+        loadHistory();
+      }).catch(function (err) {
+        if (!busy || currentJobId !== jobId) return;
+        releaseBusy();
+        currentJobId = "";
+        var msg = "调用失败：" + (err && err.message ? err.message : err);
+        setStatus(msg, "err");
+        render({ ok: false, error: msg });
+      });
+    };
+    pollTimer = setTimeout(tick, 250);
   }
 
   function render(d) {
@@ -477,32 +599,49 @@
     var req = $("req").value.trim();
     if (!req) { setStatus("请先输入需求", "err"); $("req").focus(); return; }
     busy = true;
+    currentJobId = "";
+    stopPolling();
     $("go").disabled = true;
     $("go").textContent = "分析中…";
     startTimer();
-    $("out").innerHTML = '<div class="loading">许愿大师正在深入分析需求并生成提示词…</div>';
+    var waitSteps = ["识别需求画像", "读取鲸语宿主能力", "调用鲸语模型深度分析", "整理结构并生成提示词", "保存历史记录"];
+    renderJob({
+      running: true, message: "正在启动分析任务…", progress: 0, total: waitSteps.length,
+      steps: waitSteps.map(function (name, idx) {
+        return { name: name, status: idx === 0 ? "running" : "pending", detail: "" };
+      }),
+      output: ""
+    }, 0);
+    var started = Date.now();
     invoke("analyze", {
       requirement: req,
       context: $("ctx").value.trim(),
       detail_level: $("level").value,
       clarify: $("clarify").checked,
-      max_questions: parseInt($("qmax").value, 10) || 0
+      max_questions: parseInt($("qmax").value, 10) || 0,
+      async: true
     }).then(function (res) {
-      busy = false; $("go").disabled = false; $("go").textContent = "生成鲸语提示词";
-      stopTimer();
+      if (!busy) return;
       if (!res || res.ok === false) {
+        releaseBusy();
         var msg = (res && res.error) || "生成失败";
         setStatus(msg, "err");
         render({ ok: false, error: msg });
         return;
       }
+      if (res.async && res.job_id) {
+        currentJobId = res.job_id;
+        pollJob(res.job_id, started, res.steps || waitSteps);
+        return;
+      }
+      releaseBusy();
       var sec = res.model && res.model.elapsed_ms ? ("（" + (res.model.elapsed_ms / 1000).toFixed(1) + "s）") : "";
       setStatus(res.degraded ? "已生成（降级模式）" + sec : "已生成 ✓" + sec, res.degraded ? "" : "ok");
       render(res);
       loadHistory();
     }).catch(function (err) {
-      busy = false; $("go").disabled = false; $("go").textContent = "生成鲸语提示词";
-      stopTimer();
+      if (!busy) return;
+      releaseBusy();
       var msg = "调用失败：" + (err && err.message ? err.message : err);
       setStatus(msg, "err");
       render({ ok: false, error: msg });
@@ -511,6 +650,11 @@
 
   $("go").onclick = go;
   $("clear").onclick = function () {
+    if (busy && currentJobId) {
+      invoke("__job_cancel", { job_id: currentJobId }).catch(function () {});
+    }
+    currentJobId = "";
+    releaseBusy();
     $("req").value = ""; $("ctx").value = "";
     currentPrompt = ""; currentText = "";
     $("out").innerHTML = '<div class="placeholder">输入需求，点击「生成鲸语提示词」<br>右侧会显示可复制的结果</div>';
