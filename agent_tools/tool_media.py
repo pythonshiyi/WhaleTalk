@@ -231,7 +231,7 @@ def ocr_image(path):
             "type": "function",
             "function": {
                 "name": "image_understand",
-                "description": "分析指定路径/URL 的图片文件（OCR 提取文字、放大细节、回答图片相关问题）。注意：用户消息中已附带的图片（对话中的图片块）你能直接看到，解读它们无需调用本工具，直接回答即可",
+                "description": "分析指定路径/URL 的图片文件（OCR 提取文字、放大细节、回答图片相关问题）。用户消息中已附带的图片（对话中的图片块）你能直接看到并回答；需要 OCR、放大细节或分析本地图片时可用本工具或 read_file（图片文件会自动多模态识别）",
                 "parameters": {
                     "type": "object",
                     "properties": {

@@ -194,7 +194,7 @@ def _provide_workspace(ctx):
             pass
     return (
         "[工作区目录] " + active_dir
-        + "\n所有新任务产物写入该目录下的独立子任务子目录（按任务名新建并写入其中）；"
+        + "\n新任务产物通常写入该目录下的独立子任务子目录（按任务名新建并写入其中）；"
         + "相对路径以工作区为基准；文档/PPT/PDF/图片等交付物放该子目录或用户指定位置。"
     )
 
@@ -358,11 +358,11 @@ def _provide_capabilities(ctx):
     import capability
     packs = capability.list_plugins()
     lines = [
-        "[能力包] 新增可复用工具/接口/命令能力 → create_capability 做成能力包；"
-        "带界面的独立程序/网站/App/小游戏等 → create_plugin 做成插件（可含 UI 与 main.py 后端，"
-        "安装后到左侧「插件中心」打开），管理用 plugin_manage；"
-        "插件后端调模型用 ctx.ai_complete，长任务用 ctx.start_job + 内置 __job_status/__job_cancel 轮询；"
-        "源码改完 plugin_manage(action='reload') 自动同步。"
+        "[能力包] 如需新增可复用工具/接口/命令能力，可优先考虑 create_capability 做成能力包；"
+        "带界面的独立程序/网站/App/小游戏等可用 create_plugin 做成插件（可含 UI 与 main.py 后端，"
+        "安装后到左侧「插件中心」打开），管理可用 plugin_manage；"
+        "插件后端调模型可用 ctx.ai_complete，长任务可用 ctx.start_job + 内置 __job_status/__job_cancel 轮询；"
+        "源码改完可用 plugin_manage(action='reload') 自动同步。"
     ]
     if packs:
         lines.append("已装载能力包（运行时装载，不是内置工具）：")

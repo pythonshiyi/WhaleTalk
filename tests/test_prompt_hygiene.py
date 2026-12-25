@@ -225,3 +225,22 @@ def test_dialog_prompt_no_longer_literary_first():
 def test_dialog_prompt_length_is_bounded():
     """对话模式没有工具与尾部注入，system 可以稍长，但不应失衡。"""
     assert 300 <= len(cd.DIALOG_SYSTEM_PROMPT) <= 600
+
+
+def test_image_hint_does_not_forbid_tools_or_force_single_path():
+    """图片须知不能写死「无需调用任何工具/只有需要 OCR 才调用」，
+    否则模型会误以为本地截图也不能用 read_file / image_understand 查看。"""
+    import deepseek_client as dc
+    h = dc.IMAGE_INLINE_HINT
+    assert "无需调用任何工具" not in h
+    assert "只有需要" not in h
+    assert "read_file" in h and "image_understand" in h
+
+
+def test_meta_prompts_avoid_absolute_tool_mandates():
+    """元提示词保留判断空间：不把工具选择写成唯一命令。"""
+    assert "必须运行最小相关测试" not in cd.TASK_QUALITY_CODING
+    assert "只有新建或整体重写才用 write_file" not in cd.TASK_QUALITY_CODING
+    assert "先用 environment_info 确认" not in cd.DEFAULT_SYSTEM_PROMPT
+    assert "必须用 process" not in cd.TASK_QUALITY_LONGRUN
+    assert "请改用 process" not in cd.TASK_QUALITY_LONGRUN

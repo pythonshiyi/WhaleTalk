@@ -2,6 +2,14 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-25）—— 🧭 元提示词去误导：移除绝对工具命令与图片禁用引导
+
+- **图片须知修正**：`IMAGE_INLINE_HINT` 去掉「解读图片无需调用任何工具」「只有需要 OCR 才调用 image_understand」的绝对引导，改为：消息内图片可直接看；本地图片/截图可用 `read_file`（自动多模态识别）或 `image_understand`，按任务需要选择。
+- **系统提示词软化**：`DEFAULT_SYSTEM_PROMPT` 的「先用 environment_info」「才用图像工具」改为可用/按需；`DIALOG_SYSTEM_PROMPT` 改为「以直接回答为主」。
+- **任务纪律去绝对化**：`TASK_QUALITY_CORE/CODING/LONGRUN` 的「只在客观失败时修一次」「必须运行」「只有新建才用 write_file」「用 process 后台起」等改为默认/优先/可用，保留验证闭环与安全边界；`build_smart_hint`、能力包 Provider、`task_plan` 渲染/续跑提示同步软化。
+- **工具描述同步**：`image_understand`、`run_python`、`run_command`、`verify` 描述去掉绝对禁用/必须措辞，改为优先建议。
+- **回归**：`tests/test_prompt_hygiene.py` 新增图片须知与绝对工具命令回归；相关测试 145 passed。
+
 ## 未发版（2026-12-25）—— 🖼 恢复看图多模态入口：read_file 支持图片自动识别
 
 - **read_file 支持图片**：遇到 `.png/.jpg/.jpeg/.gif/.webp` 不再按文本硬读二进制，自动调用 `image_understand` 走多模态识别并返回图片内容描述；工具描述同步说明，模型可直接用 `read_file` 查看截图/图片。

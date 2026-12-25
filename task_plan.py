@@ -1827,16 +1827,16 @@ def render_prompt(plan: TaskPlan) -> str:
     lines += [
         "",
         "执行规则：",
-        f"1. 按依赖顺序执行；每完成一步，必须调用 task_step_done(plan_id=\"{plan.plan_id}\", step=N, "
+        f"1. 按依赖顺序执行；每完成一步，调用 task_step_done(plan_id=\"{plan.plan_id}\", step=N, "
         "evidence=\"可核验的证据\", verify_path=\"可选产物路径\", verification={可选结构化验收})。",
-        "2. 没有调用 task_step_done 的步骤不算完成，不要提前声称全部完成。",
+        "2. 没有调用 task_step_done 的步骤不算完成，避免提前声称全部完成。",
         "3. 同一个 parallel_group 且无依赖关系的步骤可以在同一轮里批量执行，但每一步都要分别调用 task_step_done 验收。",
         "4. waiting 步骤要等它依赖的步骤 done/skipped 后再执行；某步失败只影响依赖它的步骤，其余分支继续。",
         "5. 某步失败时调用 task_step_done(status=\"failed\", evidence=\"失败原因\")；同一错误最多自动重试 "
-        f"{MAX_STEP_ATTEMPTS} 次，仍失败会阻塞该分支并可能触发剩余步骤重规划。已验收完成(done)的步骤不得改标 failed。",
-        "6. step_type 为 code / artifact 的步骤必须提供 verify_path 或结构化 verification，否则拒收；"
-        "research / docs / general 才允许纯文字证据。",
-        "7. 完成后汇总产物与验收证据；被用户暂停/取消的计划不得继续执行。",
+        f"{MAX_STEP_ATTEMPTS} 次，仍失败会阻塞该分支并可能触发剩余步骤重规划。已验收完成(done)的步骤通常不再改标 failed。",
+        "6. step_type 为 code / artifact 的步骤需要提供 verify_path 或结构化 verification，否则拒收；"
+        "research / docs / general 可用纯文字证据。",
+        "7. 完成后汇总产物与验收证据；被用户暂停/取消的计划不再继续执行。",
     ]
     return "\n".join(lines)
 
@@ -1933,7 +1933,7 @@ def resume_prompt(plan: TaskPlan) -> str:
         lines.append(f"- 第 {s.get('id')} 步：{s.get('title')}{dep_text}{err}")
     done = [s for s in plan.steps if s.get("status") in DONE_STATUSES]
     if done:
-        lines += ["", "【已完成·只读，禁止重新执行或重写】"]
+        lines += ["", "【已完成·通常无需重做】"]
         for s in done[:8]:
             lines.append(f"  ✓ 第 {s.get('id')} 步：{str(s.get('title'))[:90]}")
         arts = [str(a.get("relpath") or a.get("path") or "")
@@ -1944,8 +1944,8 @@ def resume_prompt(plan: TaskPlan) -> str:
     lines += [
         "",
         "只执行上面列出的未验收步骤，每步调用 task_step_done 提交证据；"
-        "waiting 步骤等前置完成后再执行，失败的步骤要换方法。"
-        "已完成步骤及其产物已存在，任何情况下都不要重做或覆盖。",
+        "waiting 步骤等前置完成后再执行，失败的步骤可换方法。"
+        "已完成步骤及其产物通常无需重做或覆盖；如发现遗漏，先说明再补做。",
     ]
     return "\n".join(lines)
 
