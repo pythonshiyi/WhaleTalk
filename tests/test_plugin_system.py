@@ -807,3 +807,18 @@ def test_bundled_plugins_auto_sync_update_and_protect_uninstall(tmp_path, monkey
     restored = ps.sync_bundled_plugins()
     assert "bundled_demo" in restored["installed"], restored
     assert os.path.isdir(ps.plugin_dir("bundled_demo"))
+
+
+def test_bundled_weaver_is_second_default_plugin_and_valid():
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = os.path.join(repo, "bundled_plugins")
+    dirs = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+    assert "wish_master" in dirs and "weaver" in dirs
+    ok, errs, manifest = ps.validate_plugin_dir(os.path.join(root, "weaver"))
+    assert ok, errs
+    assert manifest["id"] == "weaver" and manifest["version"] == "1.1.0"
+    caps = manifest["contributes"]["capabilities"]
+    names = {c["name"] for c in caps}
+    assert {"p_weaver_fetch", "p_weaver_run", "p_weaver_login", "p_weaver_diff"} <= names
+    assert all(c.get("groups") == ["🌐 浏览器与网页"] for c in caps)
+    assert manifest["permissions"]["ai"] is True and manifest["permissions"]["net"] is True

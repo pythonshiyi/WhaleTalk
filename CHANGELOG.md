@@ -2,7 +2,18 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
-## 未发版（2026-12-25）—— 🧭 元提示词去误导：移除绝对工具命令与图片禁用引导
+## 未发版（2026-12-25）—— 🧠 编码能力升级 · 🖼 看图恢复 · 🧭 元提示词去误导 · 🕸 织网者自带插件
+
+- **内置自带插件**：`bundled_plugins/weaver/` 随仓库分发，宿主启动时由 `sync_bundled_plugins()` 自动同步到 `data/plugins/weaver`（保留 `data/plugin_data/weaver/` 配置/配方/登录态；自带插件可停用不可卸载，删除后自动恢复）。当前默认自带插件：`wish_master`（许愿大师）+ `weaver`（织网者）。
+- **V1.1 能力升级**：
+  - **Playwright 渲染兜底**：`engine=playwright` 直接渲染；`render_fallback=true` 时 HTTP 返回 SPA 空壳/风控自动用真实浏览器再取一次，失败保留 HTTP 结果；可选依赖，未安装自动跳过。
+  - **LLM 兜底抽取**：确定性候选全为空时，可选调用宿主当前模型按字段从页面文本抽取（`llm_fallback`，`permissions.ai=true`）。
+  - **快照对比监控**：新增 `monitor` 动作与 `p_weaver_diff` 能力，按 `dedup_key` 返回新增/删除/变更（`added` / `removed` / `changed_items` / `counts`），首次运行建立快照，配合宿主 `schedule_task` 可定时监控。
+  - **UI 增强**：采集台新增「对比变更」按钮，直接展示变化统计与新增/变更条目。
+  - **内置插件文档**：`docs/插件系统.md` 同步当前自带插件清单；插件 `readme.md` 更新到 v1.1.0。
+- **验证**：`bundled_plugins/weaver/tests` 22 passed；`tests/test_plugin_system.py` + 自带插件校验通过；已同步本机安装目录为 `bundled=true` v1.1.0 / running，四个能力工具 `p_weaver_fetch` / `p_weaver_run` / `p_weaver_login` / `p_weaver_diff` 均注册。
+
+### 🧭 元提示词去误导：移除绝对工具命令与图片禁用引导
 
 - **图片须知修正**：`IMAGE_INLINE_HINT` 去掉「解读图片无需调用任何工具」「只有需要 OCR 才调用 image_understand」的绝对引导，改为：消息内图片可直接看；本地图片/截图可用 `read_file`（自动多模态识别）或 `image_understand`，按任务需要选择。
 - **系统提示词软化**：`DEFAULT_SYSTEM_PROMPT` 的「先用 environment_info」「才用图像工具」改为可用/按需；`DIALOG_SYSTEM_PROMPT` 改为「以直接回答为主」。
@@ -10,12 +21,12 @@
 - **工具描述同步**：`image_understand`、`run_python`、`run_command`、`verify` 描述去掉绝对禁用/必须措辞，改为优先建议。
 - **回归**：`tests/test_prompt_hygiene.py` 新增图片须知与绝对工具命令回归；相关测试 145 passed。
 
-## 未发版（2026-12-25）—— 🖼 恢复看图多模态入口：read_file 支持图片自动识别
+### 🖼 恢复看图多模态入口：read_file 支持图片自动识别
 
 - **read_file 支持图片**：遇到 `.png/.jpg/.jpeg/.gif/.webp` 不再按文本硬读二进制，自动调用 `image_understand` 走多模态识别并返回图片内容描述；工具描述同步说明，模型可直接用 `read_file` 查看截图/图片。
 - **回归**：`tests/test_image_pipeline.py` 新增 `test_read_file_image_uses_multimodal`；相关测试 34 passed。
 
-## 未发版（2026-12-25）—— 🧠 编码能力升级：自动仓库上下文 · 编码验证闭环 · 跨语言索引 · 编码轮次预算
+### 🧠 编码能力升级：自动仓库上下文 · 编码验证闭环 · 跨语言索引 · 编码轮次预算
 
 ### 🧠 编码适配层（不改模型，改工作流）
 - **编码策略覆盖通用效率约束**：`TASK_QUALITY_CODING` 明确「改前读原文 / 跨文件查符号 / 改完必须跑最小相关测试或 `verify(action="project")` / 失败修复重跑直到通过或说明无法验证」，并显式覆盖第 9 条「一轮即够/只修一次」；非编码任务保持原效率约束。`run_tests` / `verify` 工具描述同步改为客观失败驱动的验证闭环。

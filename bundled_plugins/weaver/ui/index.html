@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>织网者</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">🕸</span>
+      <div>
+        <h1>织网者</h1>
+        <p id="subtitle">通用采集 · 登录态 · 抗改版</p>
+      </div>
+    </div>
+    <nav class="tabs">
+      <button class="tab on" data-tab="collect" type="button">采集台</button>
+      <button class="tab" data-tab="recipes" type="button">配方</button>
+      <button class="tab" data-tab="auth" type="button">登录态</button>
+    </nav>
+  </header>
+
+  <!-- 采集台 -->
+  <section id="tab-collect" class="panel on">
+    <div class="row">
+      <input id="url" type="text" placeholder="列表页 URL（可分页：https://example.com/list?page={page}）" autocomplete="off">
+      <select id="authSel" title="登录态档案">
+        <option value="">不使用登录态</option>
+      </select>
+    </div>
+    <div class="row">
+      <select id="recipeSel" title="从配方载入">
+        <option value="">— 从配方载入（可选） —</option>
+      </select>
+      <input id="pages" type="text" placeholder="页码 1-3" value="1" style="max-width:110px">
+      <button id="btnProbe" class="btn" type="button">探测</button>
+      <button id="btnDiscover" class="btn" type="button">识别结构</button>
+      <button id="btnExtract" class="btn primary" type="button">抽取一次</button>
+      <button id="btnRun" class="btn" type="button">分页采集</button>
+      <button id="btnMonitor" class="btn" type="button" title="与上次快照对比新增/删除/变更">对比变更</button>
+    </div>
+    <div id="status" class="status">填 URL → 探测看状态 → 识别结构看预览 → 抽取 / 分页采集</div>
+
+    <div id="draftBox" class="card hidden">
+      <div class="cardhead">
+        <b>结构草稿</b>
+        <span id="draftInfo" class="hint"></span>
+        <button id="btnSaveRecipe" class="btn primary small" type="button">保存为配方</button>
+      </div>
+      <textarea id="fieldsJson" rows="8" spellcheck="false" title="fields 候选规则，可手工改"></textarea>
+    </div>
+
+    <div id="resultBox" class="card hidden">
+      <div class="cardhead">
+        <b id="resultTitle">结果</b>
+        <span id="resultInfo" class="hint"></span>
+        <button id="btnExport" class="btn small" type="button">导出 CSV</button>
+      </div>
+      <div class="tablewrap"><table id="resultTable"></table></div>
+    </div>
+    <pre id="log" class="log"></pre>
+  </section>
+
+  <!-- 配方 -->
+  <section id="tab-recipes" class="panel">
+    <div class="row"><button id="btnRefreshRecipes" class="btn" type="button">刷新</button></div>
+    <div id="recipeList" class="list"></div>
+  </section>
+
+  <!-- 登录态 -->
+  <section id="tab-auth" class="panel">
+    <div class="row">
+      <input id="authName" type="text" placeholder="档案名（如 shop_a）" style="max-width:180px">
+      <input id="authCookie" type="text" placeholder="Cookie 头：a=1; b=2   或粘贴 [{&quot;name&quot;:&quot;sid&quot;,&quot;value&quot;:&quot;...&quot;}]">
+    </div>
+    <div class="row">
+      <input id="authHeaders" type="text" placeholder="额外请求头 JSON（可选）：{&quot;Referer&quot;:&quot;https://...&quot;}">
+      <button id="btnAuthSave" class="btn primary" type="button">保存登录态</button>
+    </div>
+    <div id="authList" class="list"></div>
+    <div class="row">
+      <input id="verifyUrl" type="text" placeholder="验证会话：输入一个需要登录的 URL">
+      <button id="btnAuthVerify" class="btn" type="button">用选中档案验证</button>
+    </div>
+  </section>
+
+  <div id="toast" class="toast hidden"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -43,9 +43,9 @@
         },
         {
           "role": "system",
-          "content": "[图片须知] 用户消息中已附带的图片（对话中的图片块）你能直接看到内容，解读它们无需调用任何工具、无需文件路径，直接描述/回答即可。只有需要 OCR 提取文字、放大查看细节、或分析工具生成的文件图片时，才调用 image_understand 并传入明确的本地路径或 URL（路径见下方列表）。\n当前图片路径：\n- {ws}\\chat_input.png",
-          "content_sha": "56c0b8601d36",
-          "content_len": 177,
+          "content": "[图片须知] 用户消息中已附带的图片（对话中的图片块）你能直接看到内容，可直接描述/回答。需要查看本地图片路径/截图、提取文字、放大细节或分析工具生成的图片时，可用 read_file（图片文件会自动多模态识别）或 image_understand；按任务需要选择，路径见下方列表。\n当前图片路径：\n- {ws}\\chat_input.png",
+          "content_sha": "e1f82d5e98f4",
+          "content_len": 171,
           "has_image": false
         },
         {

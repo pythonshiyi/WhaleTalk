@@ -1,0 +1,282 @@
+{
+  "api": "whaletalk.plugin/1",
+  "id": "weaver",
+  "name": "织网者",
+  "version": "1.1.0",
+  "description": "通用采集插件：登录态档案 + 取数阶梯（curl_cffi → httpx → requests，可选 Playwright 渲染兜底）+ 抗改版抽取（语义锚点 + 多候选回退，命中候选自动前移自愈）+ 可选 LLM 兜底抽取 + 快照对比（新增/删除/变更）。支持无配方启发式发现列表、按配方分页采集、结果结构化入 SQLite。",
+  "runtime": {
+    "mode": "worker",
+    "entry": "main.py",
+    "timeout": 120
+  },
+  "ui": {
+    "title": "织网者",
+    "icon": "globe",
+    "entry": "ui/index.html",
+    "keep_alive": true
+  },
+  "triggers": [
+    {
+      "type": "command",
+      "command": "weaver",
+      "action": "overview",
+      "description": "看看织网者采集器状态"
+    }
+  ],
+  "permissions": {
+    "tools": [],
+    "secrets": [],
+    "net": true,
+    "files": [
+      "workspace"
+    ],
+    "ai": true
+  },
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "engine": {
+        "type": "string",
+        "title": "默认取数引擎",
+        "description": "auto（curl_cffi → httpx → requests 阶梯升级）/ curl_cffi / httpx / requests / playwright",
+        "default": "auto"
+      },
+      "render_fallback": {
+        "type": "boolean",
+        "title": "自动启用 Playwright 渲染兜底",
+        "description": "HTTP 返回空壳 SPA 或被风控时，若本机安装了 Playwright 则用真实浏览器再取一次（失败自动保留 HTTP 结果）",
+        "default": true
+      },
+      "render_wait_ms": {
+        "type": "integer",
+        "title": "渲染等待（毫秒）",
+        "description": "Playwright 打开页面后额外等待前端异步渲染的时间",
+        "default": 1800
+      },
+      "llm_fallback": {
+        "type": "boolean",
+        "title": "LLM 兜底抽取",
+        "description": "确定性选择器抽取为 0 条时，允许调用鲸语当前模型按字段从页面文本抽取（需宿主 AI 权限）",
+        "default": true
+      },
+      "monitor_max_pages": {
+        "type": "integer",
+        "title": "监控对比最多页数",
+        "description": "monitor/diff 单次最多对比前 N 页，避免一次抓太多",
+        "default": 5
+      },
+      "timeout_s": {
+        "type": "integer",
+        "title": "单页超时（秒）",
+        "default": 20
+      },
+      "default_auth": {
+        "type": "string",
+        "title": "默认登录态档案",
+        "description": "未显式指定登录态时使用的档案名（在登录态面板里创建）",
+        "default": ""
+      },
+      "polite_delay_ms": {
+        "type": "integer",
+        "title": "分页抓取间隔（毫秒）",
+        "description": "礼貌延迟：每页抓完等这么久再抓下一页",
+        "default": 400
+      },
+      "max_items": {
+        "type": "integer",
+        "title": "单任务最大返回条数",
+        "default": 500
+      }
+    },
+    "required": []
+  },
+  "contributes": {
+    "capabilities": [
+      {
+        "name": "p_weaver_fetch",
+        "description": "织网者：抓取任意网页并返回标题与正文纯文本（支持按名称携带登录态 cookie/headers；带 TLS 指纹伪装，能识别风控/需登录页）。适用于需要读取网页内容、比内置 web_crawl 更灵活的一次性抓取。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "要抓取的页面 URL"
+            },
+            "auth": {
+              "type": "string",
+              "description": "登录态档案名（可选，在织网者登录态面板里创建）"
+            },
+            "engine": {
+              "type": "string",
+              "description": "取数引擎：auto / curl_cffi / httpx / requests / playwright（可选）"
+            },
+            "render_fallback": {
+              "type": "boolean",
+              "description": "可选：是否在 HTTP 空壳/风控时自动尝试 Playwright 渲染，默认跟随插件配置"
+            },
+            "max_chars": {
+              "type": "integer",
+              "description": "返回正文最大字符数（默认 6000）"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        },
+        "exec": {
+          "type": "plugin",
+          "action": "capability_fetch"
+        },
+        "groups": [
+          "🌐 浏览器与网页"
+        ],
+        "phrases": "织网者 抓网页 读取网页 采集页面",
+        "budget": {
+          "timeout": 90
+        }
+      },
+      {
+        "name": "p_weaver_run",
+        "description": "织网者：按采集配方（recipe）抓取并结构化抽取列表条目。可传 recipe_id 使用已保存的配方，或直接传 url + fields（候选解析规则）现场抽取；抗改版：多候选回退 + 命中候选自动前移自愈，成功的修复会持久化回配方。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "recipe_id": {
+              "type": "string",
+              "description": "已保存的配方 id（在织网者面板「配方」里查看）"
+            },
+            "url": {
+              "type": "string",
+              "description": "要采集的列表页 URL；支持 {page} 占位（page 用 pages 指定）"
+            },
+            "pages": {
+              "type": "string",
+              "description": "页码，如 '1-3' 或 '1,4'（默认 1）"
+            },
+            "auth": {
+              "type": "string",
+              "description": "登录态档案名（可选）"
+            },
+            "fields": {
+              "type": "object",
+              "description": "字段定义（与配方 fields 同构：{字段名:{type,candidates:[{kind:'css'|'anchor'|'semantic'|'regex',...}]}}）"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "最多返回条目数（默认 100）"
+            }
+          },
+          "required": []
+        },
+        "exec": {
+          "type": "plugin",
+          "action": "capability_run"
+        },
+        "groups": [
+          "🌐 浏览器与网页"
+        ],
+        "phrases": "织网者 采集列表 按配方采集 结构化抓取",
+        "budget": {
+          "timeout": 180
+        }
+      },
+      {
+        "name": "p_weaver_login",
+        "description": "织网者：管理登录态档案（cookies + headers）。op=list 列出档案（不回传 cookie 值）；op=save 保存/更新（cookies 支持 Cookie 头字符串或 [{name,value}] 数组）；op=delete 删除；op=verify 用一个 URL 验证会话是否仍有效。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "description": "list / save / delete / verify"
+            },
+            "name": {
+              "type": "string",
+              "description": "档案名"
+            },
+            "cookies": {
+              "type": "string",
+              "description": "cookie 头字符串（a=1; b=2）或 JSON"
+            },
+            "headers": {
+              "type": "string",
+              "description": "额外请求头 JSON（如 {'Referer':'...'}）"
+            },
+            "url": {
+              "type": "string",
+              "description": "op=verify 时用于验证的 URL"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        },
+        "exec": {
+          "type": "plugin",
+          "action": "capability_login"
+        },
+        "groups": [
+          "🌐 浏览器与网页"
+        ],
+        "phrases": "织网者 登录态 cookie 管理 会话验证",
+        "budget": {
+          "timeout": 90
+        }
+      },
+      {
+        "name": "p_weaver_diff",
+        "description": "织网者：对比某采集配方与上次快照的变化。抓取当前列表并返回新增/删除/变更条目（added / removed / changed_items / counts）；首次运行建立快照。适合定时监控页面更新、发现新公告/新商品/价格变化。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "recipe_id": {
+              "type": "string",
+              "description": "已保存的配方 id（推荐；快照按配方分别保存）"
+            },
+            "url": {
+              "type": "string",
+              "description": "未保存配方时可直接传 URL"
+            },
+            "pages": {
+              "type": "string",
+              "description": "可选：页码，如 '1-2'（默认配方 pages 或 1，受 monitor_max_pages 限制）"
+            },
+            "auth": {
+              "type": "string",
+              "description": "可选：登录态档案名"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "最多返回条目数（默认 100）"
+            },
+            "save": {
+              "type": "boolean",
+              "description": "可选：是否把本次结果保存为新快照（默认 true；仅变化时更新）"
+            }
+          },
+          "required": []
+        },
+        "exec": {
+          "type": "plugin",
+          "action": "monitor"
+        },
+        "groups": [
+          "🌐 浏览器与网页"
+        ],
+        "phrases": "织网者 监控 变化对比 快照 diff 新增",
+        "preactivate": [
+          [
+            "监控",
+            "变化对比",
+            "快照对比",
+            "页面更新",
+            "定时监控"
+          ]
+        ],
+        "budget": {
+          "timeout": 180
+        }
+      }
+    ]
+  }
+}

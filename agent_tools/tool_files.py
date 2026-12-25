@@ -320,7 +320,7 @@ def _clip_utf8_bytes(text, max_bytes):
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "读取本地文本文件（UTF-8，默认最多约 100KB/500 行，须在允许目录内）；可指定 start_line/max_lines 按行续读。图片文件（png/jpg/jpeg/gif/webp）会自动调用多模态识别并返回图片内容描述",
+                "description": "读取本地文本文件（UTF-8，默认最多约 100KB/500 行，须在允许目录内）；可指定 start_line/max_lines 按行续读；图片文件自动多模态识别",
                 "parameters": {
                     "type": "object",
                     "properties": {
