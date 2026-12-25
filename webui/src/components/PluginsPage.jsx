@@ -271,6 +271,7 @@ export default function PluginsPage({ embedded = false, onOpenApp = null }) {
                   {open ? "▾" : "▸"} {p.name || p.id}
                 </button>
                 <span style={{ ...muted }}>{p.id} · v{p.version || "?"}{(p.author ? ` · ${p.author}` : "")}</span>
+                {p.bundled && <span style={{ ...muted, fontSize: "var(--fs-2xs)", padding: "1px 6px", border: "1px solid var(--border)", borderRadius: 4 }}>自带</span>}
                 <span style={{ ...muted, color: statusColor(p), fontWeight: 600 }}>{statusText(p)}</span>
                 {p.ui && p.ui.url && <span style={muted}>有界面</span>}
                 {p.capabilities && p.capabilities.length > 0 && <span style={muted}>贡献 {p.capabilities.length} 工具</span>}
@@ -292,7 +293,9 @@ export default function PluginsPage({ embedded = false, onOpenApp = null }) {
                 )}
                 <button type="button" className="pm-op" disabled={!!busy} onClick={() => act({ plugin_id: p.id, action: "reload" }, "已重载插件")} style={opBtn(!!busy)}>重载</button>
                 <button type="button" className="pm-op" disabled={!!busy} onClick={() => doExport(p)} style={opBtn(!!busy)}>导出 .wtp</button>
-                <button type="button" className="pm-op pm-op-danger" disabled={!!busy} onClick={() => uninstall(p)} style={opBtn(!!busy)}>卸载</button>
+                {!p.bundled && (
+                  <button type="button" className="pm-op pm-op-danger" disabled={!!busy} onClick={() => uninstall(p)} style={opBtn(!!busy)}>卸载</button>
+                )}
               </div>
               {p.description && <div style={{ ...muted, marginTop: 4, marginLeft: 28 }}>{p.description}</div>}
               {p.last_error && <div style={{ color: "var(--danger-text)", fontSize: "var(--fs-sm)", marginTop: 4, marginLeft: 28 }}>{p.last_error}</div>}

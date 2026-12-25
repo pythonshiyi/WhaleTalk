@@ -1,0 +1,138 @@
+{
+  "api": "whaletalk.plugin/1",
+  "id": "wish_master",
+  "name": "许愿大师",
+  "version": "1.2.0",
+  "description": "把任何模糊/简单/清晰/详细的需求，深度解析成一份可直接交给鲸语 AI 执行的自包含提示词（含需求画像、合理假设、澄清要点、交付物与路径、执行步骤、风险与验收标准，支持一键复制与历史回看）。",
+  "author": "WhaleTalk",
+  "ui": {
+    "title": "许愿大师",
+    "icon": "sparkles",
+    "entry": "ui/index.html",
+    "keep_alive": true,
+    "status_bar": true
+  },
+  "runtime": {
+    "mode": "worker",
+    "entry": "main.py",
+    "timeout": 300
+  },
+  "triggers": [
+    {
+      "type": "command",
+      "command": "wish",
+      "action": "analyze",
+      "description": "许愿大师：分析需求并生成鲸语提示词"
+    }
+  ],
+  "permissions": {
+    "tools": ["*"],
+    "secrets": [],
+    "net": false,
+    "files": [],
+    "ai": true
+  },
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "detail_level": {
+        "type": "string",
+        "default": "auto",
+        "enum": ["auto", "lite", "standard", "deep"],
+        "description": "提示词详细度：auto 按需求自动选择，lite 精简，standard 标准，deep 深入"
+      },
+      "ask_questions_max": {
+        "type": "integer",
+        "default": 5,
+        "minimum": 0,
+        "maximum": 8,
+        "description": "最多给出多少条澄清要点"
+      },
+      "model_timeout": {
+        "type": "number",
+        "default": 240,
+        "minimum": 10,
+        "maximum": 600,
+        "description": "调用鲸语当前模型的超时时间（秒）；深度分析或慢模型建议 180-300"
+      },
+      "temperature": {
+        "type": "number",
+        "default": 0.4,
+        "minimum": 0,
+        "maximum": 1.5,
+        "description": "模型温度：越低越稳定，建议 0.2-0.6"
+      },
+      "history_limit": {
+        "type": "integer",
+        "default": 20,
+        "minimum": 0,
+        "maximum": 100,
+        "description": "本插件保留的历史记录条数上限"
+      }
+    }
+  },
+  "contributes": {
+    "capabilities": [
+      {
+        "name": "p_wish_master_prompt",
+        "description": "许愿大师：把用户模糊/简单/清晰/详细的需求深度分析后，生成一份自包含、可直接执行的鲸语 AI 提示词，包含目标、输入、交付物与路径、执行步骤、约束、风险与验收标准。用户在对话里说「许愿/许个愿/帮我把需求写清楚/生成提示词/让鲸语更好地完成任务」时调用。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "requirement": {
+              "type": "string",
+              "description": "用户的原始需求，可以是模糊的一句话，也可以是详细的长文"
+            },
+            "context": {
+              "type": "string",
+              "description": "可选：补充背景，如行业、交付物格式、时间约束、已有材料"
+            },
+            "detail_level": {
+              "type": "string",
+              "enum": ["auto", "lite", "standard", "deep"],
+              "description": "可选：提示词详细度，默认 auto"
+            },
+            "clarify": {
+              "type": "boolean",
+              "description": "可选：是否包含澄清要点，默认 true"
+            }
+          },
+          "required": ["requirement"]
+        },
+        "exec": {
+          "type": "plugin",
+          "plugin": "wish_master",
+          "action": "analyze"
+        },
+        "perms": {
+          "files": []
+        },
+        "groups": ["✨ 内容与创作"],
+        "phrases": "许愿 许愿大师 需求分析 生成提示词",
+        "preactivate": [["许愿", "许愿大师", "帮我写提示词", "需求分析"]],
+        "io": {
+          "max_chars": 12000
+        },
+        "budget": {
+          "timeout": 300,
+          "write": false
+        },
+        "examples": [
+          {
+            "args": {
+              "requirement": "帮我做一个能自动汇总每日AI新闻的插件"
+            },
+            "expect": "返回结构化提示词"
+          },
+          {
+            "args": {
+              "requirement": "写个关于奶茶店的开业文案",
+              "detail_level": "standard"
+            },
+            "expect": "返回对应详细度提示词"
+          }
+        ]
+      }
+    ]
+  }
+}

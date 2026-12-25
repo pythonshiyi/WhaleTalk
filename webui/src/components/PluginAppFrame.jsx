@@ -56,7 +56,8 @@ export default function PluginAppFrame({ plugin, active, onClose }) {
           const name = String(params.name || "").trim();
           const allowed = (cur.permissions && Array.isArray(cur.permissions.tools)) ? cur.permissions.tools : [];
           if (!name) throw new Error("缺少工具名");
-          if (!allowed.includes(name)) throw new Error(`插件未声明工具权限：${name}`);
+          const allowAll = allowed.includes("*") || allowed.includes("all");
+          if (!allowAll && !allowed.includes(name)) throw new Error(`插件未声明工具权限：${name}（可在 permissions.tools 加 "${name}" 或 "*"）`);
           const r = await api.invokeTool(name, params.args && typeof params.args === "object" ? params.args : {});
           reply(true, r && typeof r === "object" && "result" in r ? r.result : r);
           return;

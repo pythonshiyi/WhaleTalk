@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>许愿大师</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --panel: #ffffff;
+    --panel-2: #ffffff;
+    --line: #e5e7eb;
+    --line-soft: #eef0f3;
+    --text: #1f2328;
+    --muted: #6b7280;
+    --accent: #1f6feb;
+    --accent-2: #1a61d4;
+    --ok: #1a7f4b;
+    --warn: #9a6700;
+    --err: #c0392b;
+    --soft: #f6f8fa;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.7 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header {
+    padding: 12px 24px;
+    border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    background: var(--panel);
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  header .spacer { flex: 1; }
+  .badge {
+    font-size: 12px; padding: 2px 8px; border-radius: 4px;
+    border: 1px solid var(--line); color: var(--muted); background: #fff;
+  }
+  .badge.on { color: var(--ok); border-color: #b7dfc7; background: #f2fbf6; }
+  main { flex: 1; overflow: auto; padding: 18px 24px 32px; }
+  .grid { display: grid; gap: 18px; grid-template-columns: 360px minmax(0, 1fr); align-items: start; }
+  @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+    padding: 16px;
+  }
+  .card h2 { font-size: 13px; margin: 0 0 10px; color: var(--text); font-weight: 600; letter-spacing: .2px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 5px; }
+  textarea, input, select {
+    width: 100%; background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px;
+    font: inherit; outline: none;
+  }
+  textarea { resize: vertical; min-height: 96px; }
+  textarea:focus, input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(31,111,235,.12); }
+  .row { display: flex; gap: 10px; }
+  .row > * { flex: 1; }
+  .switch { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--text); }
+  .switch input { width: auto; }
+  .actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+  button {
+    border: 1px solid var(--line); border-radius: 4px; padding: 8px 14px;
+    background: #fff; color: var(--text); cursor: pointer; font: inherit;
+    transition: .12s;
+  }
+  button:hover { border-color: #b6bcc6; background: #fafbfc; }
+  button.primary {
+    background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600;
+  }
+  button.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+  button.primary:disabled { opacity: .6; cursor: progress; }
+  button.mini { padding: 4px 10px; font-size: 12px; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .status { margin-top: 10px; font-size: 12px; color: var(--muted); min-height: 20px; }
+  .status.err { color: var(--err); }
+  .status.ok { color: var(--ok); }
+  .examples { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .example {
+    font-size: 12px; padding: 3px 9px; border-radius: 4px;
+    border: 1px solid var(--line-soft); background: var(--soft);
+    color: var(--muted); cursor: pointer;
+  }
+  .example:hover { color: var(--text); border-color: var(--line); background: var(--bg); }
+  .out-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .out-head h2 { margin: 0; }
+  .out-head .spacer { flex: 1; }
+  .output { min-height: 360px; }
+  .placeholder { color: var(--muted); font-size: 13px; padding: 44px 4px; text-align: center; }
+  .loading { color: var(--muted); font-size: 13px; padding: 36px 4px; text-align: center; }
+  .result-head { padding-bottom: 12px; border-bottom: 1px solid var(--line-soft); margin-bottom: 14px; }
+  .result-title { font-size: 17px; font-weight: 600; margin-bottom: 4px; word-break: break-word; }
+  .result-summary { color: var(--muted); font-size: 13px; margin-bottom: 8px; white-space: pre-wrap; }
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .tag {
+    font-size: 12px; color: var(--muted); background: var(--soft);
+    border: 1px solid var(--line-soft); border-radius: 4px; padding: 2px 8px;
+  }
+  .tag b { color: var(--text); font-weight: 600; }
+  .notice {
+    font-size: 12px; padding: 8px 10px; border-radius: 4px; margin-bottom: 12px;
+    border: 1px solid #eadfbe; background: #fffaf0; color: var(--warn); line-height: 1.6;
+    white-space: pre-wrap;
+  }
+  .notice.bad { border-color: #edc9c4; background: #fdf3f2; color: var(--err); }
+  .prompt-sec { margin-bottom: 16px; }
+  .copybar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  .copybar .t { font-size: 12px; color: var(--muted); flex: 1; min-width: 160px; }
+  .copybar .t b { color: var(--text); font-weight: 600; }
+  .prompt-box {
+    position: relative; background: var(--soft); border: 1px solid var(--line);
+    border-radius: 6px; padding: 14px 16px; max-height: 62vh; overflow: auto;
+  }
+  .prompt-box pre {
+    margin: 0; white-space: pre-wrap; word-break: break-word;
+    font: 13px/1.85 "Microsoft YaHei", "Segoe UI", Consolas, monospace;
+    color: #1f2328;
+  }
+  details.analysis { border-top: 1px solid var(--line-soft); padding-top: 10px; }
+  details.analysis summary {
+    cursor: pointer; font-size: 13px; color: var(--muted); font-weight: 600;
+    margin-bottom: 8px; user-select: none;
+  }
+  .sec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 20px; }
+  .sec { margin-bottom: 14px; }
+  .sec h3 { font-size: 13px; margin: 0 0 4px; color: var(--text); font-weight: 600;
+    border-left: 3px solid var(--accent); padding-left: 8px; letter-spacing: .2px; }
+  .sec.warn h3 { border-left-color: var(--warn); }
+  .sec.bad h3 { border-left-color: var(--err); }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 3px 0; word-break: break-word; }
+  .sec pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; color: var(--text); }
+  .hist-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .hist-head h2 { margin: 0; flex: 1; }
+  .hist-item { padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 4px; margin-bottom: 6px; cursor: pointer; background: #fff; }
+  .hist-item:hover { border-color: var(--accent); background: var(--soft); }
+  .hist-item .t { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hist-item .m { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .empty { color: var(--muted); font-size: 12px; }
+  .foot { font-size: 11px; color: var(--muted); margin-top: 10px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>许愿大师</h1>
+  <span class="sub">把模糊需求变成鲸语的清晰指令</span>
+  <span class="spacer"></span>
+  <span id="conn" class="badge">连接中…</span>
+</header>
+
+<main>
+  <div class="grid">
+    <aside>
+      <div class="card">
+        <h2>许个愿</h2>
+        <label for="req">你的需求（一句话也行，长篇也行）</label>
+        <textarea id="req" placeholder="例如：帮我做一个每天自动汇总 AI 新闻的插件&hellip;"></textarea>
+        <div class="examples" id="examples"></div>
+
+        <label for="ctx">补充背景（可选）</label>
+        <textarea id="ctx" style="min-height:64px" placeholder="例如：给老板看的，周五前要，放在 data/workspace/report 目录"></textarea>
+
+        <div class="row">
+          <div>
+            <label for="level">详细度</label>
+            <select id="level">
+              <option value="auto">自动</option>
+              <option value="lite">精简</option>
+              <option value="standard">标准</option>
+              <option value="deep">深入</option>
+            </select>
+          </div>
+          <div>
+            <label for="qmax">澄清问题数</label>
+            <select id="qmax">
+              <option value="0">不需要</option>
+              <option value="3">3 条</option>
+              <option value="5" selected>5 条</option>
+              <option value="8">8 条</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="switch">
+          <input type="checkbox" id="clarify" checked>
+          <span>需要澄清要点</span>
+        </div>
+
+        <div class="actions">
+          <button id="go" class="primary">生成鲸语提示词</button>
+          <button id="clear" class="mini">清空</button>
+        </div>
+        <div id="status" class="status"></div>
+        <div class="hint">提示：生成后结果在右侧，可直接复制提示词发给鲸语。</div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <div class="hist-head">
+          <h2>历史记录</h2>
+          <button id="clearHist" class="mini hidden">清空历史</button>
+        </div>
+        <div id="hist"><div class="empty">暂无记录</div></div>
+      </div>
+    </aside>
+
+    <section class="card output">
+      <div class="out-head">
+        <h2>生成结果</h2>
+        <span class="spacer"></span>
+        <button id="refill" class="mini hidden">补充信息再生成</button>
+      </div>
+      <div id="out"><div class="placeholder">输入需求，点击「生成鲸语提示词」<br>右侧会显示可复制的结果</div></div>
+    </section>
+  </div>
+</main>
+
+<script src="/plugin-ui/_whale_bridge.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var busy = false;
+  var timer = null;
+  var currentPrompt = "";
+  var currentText = "";
+  var clearArmed = false;
+  var clearTimer = null;
+
+  var EXAMPLES = [
+    "帮我弄个 AI 新闻的东西",
+    "每天 8 点自动汇总 5 个 AI 媒体头条到 data/workspace/news/ 的 Markdown 文件",
+    "写一篇奶茶店开业文案，发朋友圈，150 字左右",
+    "做一个鲸语插件：输入客户需求，输出选型报价表",
+    "帮我调研 3 款本地知识库工具的优缺点，给选型建议"
+  ];
+
+  var INTENT_NAMES = { vague: "模糊", simple: "简单", clear: "清晰", detailed: "详细" };
+  var LEVEL_NAMES = { auto: "自动", lite: "精简", standard: "标准", deep: "深入" };
+
+  function parseResult(res) {
+    var cur = res;
+    for (var i = 0; i < 4; i++) {
+      if (typeof cur !== "string") break;
+      try { cur = JSON.parse(cur); } catch (e) { break; }
+    }
+    if (typeof cur === "string") {
+      var text = cur.trim();
+      return { ok: false, error: text ? ("插件返回结果无法解析：" + text.slice(0, 200)) : "插件返回空结果" };
+    }
+    return (cur && typeof cur === "object") ? cur : {};
+  }
+
+  function invoke(action, args) {
+    if (!window.whale || !window.whale.plugin || !window.whale.plugin.invoke) {
+      return Promise.reject(new Error("未连接到鲸语插件桥"));
+    }
+    return window.whale.plugin.invoke(action, args || {}).then(parseResult);
+  }
+
+  function setStatus(msg, cls) {
+    var el = $("status");
+    el.textContent = msg || "";
+    el.className = "status" + (cls ? " " + cls : "");
+  }
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function copy(text, btn) {
+    if (!text) return;
+    var done = function () {
+      if (btn) {
+        var old = btn.textContent;
+        btn.textContent = "已复制 ✓";
+        setTimeout(function () { btn.textContent = old; }, 1400);
+      }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+    } else { fallbackCopy(text); done(); }
+  }
+  function fallbackCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+
+  function tagsHtml(d) {
+    var parts = [];
+    if (d.kind_name || d.kind) {
+      parts.push('<span class="tag">类型：<b>' + esc(d.kind_name || d.kind) + "</b></span>");
+    }
+    if (d.intent_level) {
+      parts.push('<span class="tag">清晰度：<b>' + esc(INTENT_NAMES[d.intent_level] || d.intent_level) + "</b></span>");
+    }
+    if (d.detail_level) {
+      parts.push('<span class="tag">档位：<b>' + esc(LEVEL_NAMES[d.detail_level] || d.detail_level) + "</b></span>");
+    }
+    var chars = typeof d.prompt_chars === "number" ? d.prompt_chars : String(d.prompt || "").length;
+    parts.push('<span class="tag">提示词：<b>' + chars + " 字</b></span>");
+    if (d.profile && typeof d.profile.coverage === "number") {
+      parts.push('<span class="tag">信息完整度：<b>' + Math.round(d.profile.coverage * 100) + "%</b></span>");
+    }
+    if (d.degraded) {
+      parts.push('<span class="tag" style="color:var(--warn)">降级结果</span>');
+    } else if (d.model && d.model.parse_mode === "raw") {
+      parts.push('<span class="tag" style="color:var(--warn)">原始文本提取</span>');
+    }
+    return '<div class="badges">' + parts.join("") + "</div>";
+  }
+
+  function sec(title, arr, cls) {
+    if (!arr || !arr.length) return "";
+    return '<div class="sec ' + (cls || "") + '"><h3>' + esc(title) + "</h3><ul>" +
+      arr.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ul></div>";
+  }
+
+  function buildReport(d) {
+    var lines = ["# 许愿大师 · " + (d.title || "许愿任务"), ""];
+    if (d.summary) lines.push("> " + d.summary, "");
+    lines.push("## 可直接复制的鲸语提示词", "", String(d.prompt || ""), "", "---", "");
+    var addList = function (title, arr) {
+      if (!arr || !arr.length) return;
+      lines.push("## " + title, "");
+      arr.forEach(function (x) {
+        if (x && typeof x === "object") lines.push("- **" + (x.name || "交付物") + "**：" + (x.detail || ""));
+        else lines.push("- " + x);
+      });
+      lines.push("");
+    };
+    addList("核心目标", d.goals);
+    addList("交付物", d.deliverables);
+    addList("约束与边界", d.constraints);
+    addList("合理假设", d.assumptions);
+    addList("需要澄清的要点", d.questions);
+    addList("风险与易踩坑", d.risks);
+    addList("验收标准", d.acceptance);
+    addList("下一步建议", d.next_actions);
+    return lines.join("\n").trim();
+  }
+
+  function render(d) {
+    if (!d || typeof d !== "object") {
+      $("out").innerHTML = '<div class="sec bad"><h3>出错了</h3><div>返回结果格式异常</div></div>';
+      return;
+    }
+    if (d.ok === false) {
+      $("out").innerHTML = '<div class="sec bad"><h3>出错了</h3><div>' + esc(d.error || "未知错误") + "</div></div>";
+      $("refill").classList.add("hidden");
+      return;
+    }
+    currentPrompt = String(d.prompt || "");
+    currentText = String(d.text || buildReport(d));
+    var chars = typeof d.prompt_chars === "number" ? d.prompt_chars : currentPrompt.length;
+    var html = "";
+
+    if (d.degraded) {
+      var reasons = {
+        parse_failed: "模型返回格式异常，已改用本地画像生成兜底提示词；可直接重试。",
+        timeout: "模型调用超时，先用本地画像生成兜底提示词；可在插件配置中调高 model_timeout，或直接重试。",
+        no_api_key: "未配置可用的模型 API Key，以下为本地画像生成的兜底提示词；请在「设置 → 模型与网关」配置后重试。",
+        model_unavailable: "当前模型调用失败，以下为本地画像生成的兜底提示词；请查看下方错误后重试。"
+      };
+      var why = reasons[d.degraded_reason] || reasons.model_unavailable;
+      var err = (d.model && d.model.error) || "";
+      html += '<div class="notice bad"><b>已降级</b> · ' + esc(why) + (err ? "\n模型错误：" + esc(err) : "") + "</div>";
+    } else if (d.model && d.model.parse_mode === "raw") {
+      html += '<div class="notice">模型未按标准 JSON 返回，已直接从其 Markdown 中提取提示词；分析字段使用本地画像补齐。</div>';
+    }
+
+    html += '<div class="result-head"><div class="result-title">' + esc(d.title || "许愿任务") + "</div>";
+    if (d.summary) html += '<div class="result-summary">' + esc(d.summary) + "</div>";
+    html += tagsHtml(d) + "</div>";
+
+    html += '<div class="prompt-sec"><div class="copybar">' +
+      '<span class="t">可直接发给鲸语的提示词 · <b>' + chars + ' 字</b></span>' +
+      '<button class="primary mini" id="copyPrompt">复制提示词</button>' +
+      '<button class="mini" id="copyFull">复制完整报告</button></div>' +
+      '<div class="prompt-box"><pre>' + esc(currentPrompt) + "</pre></div></div>";
+
+    var analysis = "";
+    analysis += sec("核心目标", d.goals);
+    if (d.deliverables && d.deliverables.length) {
+      analysis += '<div class="sec"><h3>交付物</h3><ul>' + d.deliverables.map(function (x) {
+        if (typeof x === "string") return "<li>" + esc(x) + "</li>";
+        return "<li><b>" + esc(x.name || "交付物") + "</b>：" + esc(x.detail || "") + "</li>";
+      }).join("") + "</ul></div>";
+    }
+    analysis += sec("约束与边界", d.constraints);
+    analysis += sec("合理假设", d.assumptions);
+    analysis += sec("需要澄清的要点", d.questions, "warn");
+    analysis += sec("风险与易踩坑", d.risks, "warn");
+    analysis += sec("验收标准", d.acceptance);
+    analysis += sec("下一步建议", d.next_actions);
+    if (d.profile && d.profile.missing && d.profile.missing.length) {
+      analysis += sec("本地检测缺失信息", d.profile.missing);
+    }
+    if (d.requirement) {
+      analysis += '<div class="sec"><h3>原始需求</h3><pre>' + esc(d.requirement) + "</pre></div>";
+    }
+    if (analysis) {
+      html += '<details class="analysis" open><summary>需求分析详情</summary><div class="sec-grid">' + analysis + "</div></details>";
+    }
+
+    $("out").innerHTML = html;
+    $("refill").classList.remove("hidden");
+    var cp = $("copyPrompt"), cf = $("copyFull");
+    if (cp) cp.onclick = function () { copy(currentPrompt, cp); };
+    if (cf) cf.onclick = function () { copy(currentText, cf); };
+  }
+
+  function renderExamples() {
+    $("examples").innerHTML = EXAMPLES.map(function (x) {
+      return '<button type="button" class="example" data-text="' + esc(x) + '">' + esc(x) + "</button>";
+    }).join("");
+    Array.prototype.forEach.call($("examples").querySelectorAll(".example"), function (el) {
+      el.onclick = function () {
+        $("req").value = el.getAttribute("data-text") || "";
+        $("req").focus();
+      };
+    });
+  }
+
+  function loadHistory() {
+    invoke("history", { limit: 10 }).then(function (res) {
+      var items = (res && Array.isArray(res.items)) ? res.items : [];
+      $("clearHist").classList.toggle("hidden", !items.length);
+      if (!items.length) { $("hist").innerHTML = '<div class="empty">暂无记录</div>'; return; }
+      $("hist").innerHTML = items.map(function (it, i) {
+        var title = it.title || "未命名";
+        var meta = it.created_at || "";
+        if (it.degraded) meta += " · 降级";
+        if (typeof it.prompt_chars === "number") meta += " · " + it.prompt_chars + " 字";
+        return '<div class="hist-item" data-i="' + i + '"><div class="t">' + esc(title) +
+          '</div><div class="m">' + esc(meta) + "</div></div>";
+      }).join("");
+      Array.prototype.forEach.call($("hist").querySelectorAll(".hist-item"), function (el) {
+        el.onclick = function () {
+          var it = items[+el.getAttribute("data-i")];
+          if (!it) return;
+          $("req").value = it.requirement || "";
+          $("ctx").value = it.context || "";
+          if (it.detail_level && LEVEL_NAMES[it.detail_level]) $("level").value = it.detail_level;
+          render(it);
+          setStatus("已恢复历史记录", "ok");
+          try { $("out").scrollIntoView({ block: "nearest" }); } catch (e) {}
+        };
+      });
+    }).catch(function () {
+      $("hist").innerHTML = '<div class="empty">历史加载失败</div>';
+    });
+  }
+
+  function stopTimer() {
+    if (timer) { clearInterval(timer); timer = null; }
+  }
+  function startTimer() {
+    stopTimer();
+    var t0 = Date.now();
+    setStatus("正在请许愿大师分析需求…（已用时 0s）");
+    timer = setInterval(function () {
+      var sec = Math.floor((Date.now() - t0) / 1000);
+      setStatus("正在请许愿大师分析需求…（已用时 " + sec + "s）");
+    }, 1000);
+  }
+
+  function go() {
+    if (busy) return;
+    var req = $("req").value.trim();
+    if (!req) { setStatus("请先输入需求", "err"); $("req").focus(); return; }
+    busy = true;
+    $("go").disabled = true;
+    $("go").textContent = "分析中…";
+    startTimer();
+    $("out").innerHTML = '<div class="loading">许愿大师正在深入分析需求并生成提示词…</div>';
+    invoke("analyze", {
+      requirement: req,
+      context: $("ctx").value.trim(),
+      detail_level: $("level").value,
+      clarify: $("clarify").checked,
+      max_questions: parseInt($("qmax").value, 10) || 0
+    }).then(function (res) {
+      busy = false; $("go").disabled = false; $("go").textContent = "生成鲸语提示词";
+      stopTimer();
+      if (!res || res.ok === false) {
+        var msg = (res && res.error) || "生成失败";
+        setStatus(msg, "err");
+        render({ ok: false, error: msg });
+        return;
+      }
+      var sec = res.model && res.model.elapsed_ms ? ("（" + (res.model.elapsed_ms / 1000).toFixed(1) + "s）") : "";
+      setStatus(res.degraded ? "已生成（降级模式）" + sec : "已生成 ✓" + sec, res.degraded ? "" : "ok");
+      render(res);
+      loadHistory();
+    }).catch(function (err) {
+      busy = false; $("go").disabled = false; $("go").textContent = "生成鲸语提示词";
+      stopTimer();
+      var msg = "调用失败：" + (err && err.message ? err.message : err);
+      setStatus(msg, "err");
+      render({ ok: false, error: msg });
+    });
+  }
+
+  $("go").onclick = go;
+  $("clear").onclick = function () {
+    $("req").value = ""; $("ctx").value = "";
+    currentPrompt = ""; currentText = "";
+    $("out").innerHTML = '<div class="placeholder">输入需求，点击「生成鲸语提示词」<br>右侧会显示可复制的结果</div>';
+    $("refill").classList.add("hidden");
+    setStatus("");
+  };
+  $("refill").onclick = function () {
+    $("ctx").focus();
+    setStatus("在补充背景中填写澄清答案或补充要求，然后重新生成");
+    try { $("ctx").scrollIntoView({ block: "center" }); } catch (e) {}
+  };
+  $("clearHist").onclick = function () {
+    var btn = $("clearHist");
+    if (!clearArmed) {
+      clearArmed = true;
+      btn.textContent = "再点一次清空";
+      clearTimer = setTimeout(function () { clearArmed = false; btn.textContent = "清空历史"; }, 2200);
+      return;
+    }
+    clearTimeout(clearTimer);
+    clearArmed = false;
+    btn.disabled = true;
+    invoke("clear_history", {}).then(function () {
+      btn.textContent = "清空历史";
+      loadHistory();
+      setStatus("历史已清空", "ok");
+    }).catch(function (err) {
+      setStatus("清空失败：" + (err && err.message ? err.message : err), "err");
+    }).then(function () { btn.disabled = false; });
+  };
+  $("req").addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); }
+  });
+
+  renderExamples();
+  if (window.whale && window.whale.ready) {
+    window.whale.ready.then(function () {
+      var c = $("conn");
+      c.textContent = "已连接鲸语"; c.className = "badge on";
+      loadHistory();
+    }).catch(function () {
+      $("conn").textContent = "连接失败"; $("conn").className = "badge";
+    });
+  } else {
+    $("conn").textContent = "未连接鲸语"; $("conn").className = "badge";
+  }
+})();
+</script>
+</body>
+</html>

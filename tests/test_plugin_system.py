@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import os
+import shutil
 import time
 import zipfile
 from datetime import datetime
@@ -642,3 +643,133 @@ def test_uninstall_backs_up_private_data_before_delete(tmp_path):
         assert json.load(f)["greeting"] == "保留我"
     assert not os.path.isdir(data_dir)
     assert not os.path.isdir(ps.plugin_dir("backup_plugin"))
+
+
+def test_wildcard_tool_permission_and_host_capability_apis(tmp_path):
+    main_py = '''from whale_plugin import Plugin
+plugin = Plugin()
+
+
+@plugin.action("use_date")
+def use_date(ctx, args):
+    return ctx.call_tool("get_date")
+
+
+@plugin.action("discover")
+def discover(ctx, args):
+    caps = ctx.list_capabilities()
+    return {
+        "names": [t.get("name") for t in (caps.get("tools") or [])][:200],
+        "tool_count": caps.get("tool_count"),
+        "info": ctx.host_info(),
+        "cfg": ctx.host_config(),
+    }
+
+
+if __name__ == "__main__":
+    plugin.run()
+'''
+    m = _manifest(pid="wild_plugin", permissions={"tools": ["*"], "secrets": [], "ai": True})
+    root = _write_plugin(tmp_path / "wild_src", m, main_py)
+    res = ps.install_from_payload({"path": str(root)})
+    assert res["ok"], res
+    out = ps.invoke("wild_plugin", "use_date", {})
+    assert out["ok"] and len(str(out["result"])) >= 6
+    disc = ps.invoke("wild_plugin", "discover", {})
+    assert disc["ok"], disc
+    payload = json.loads(disc["result"])
+    assert "get_date" in payload["names"] and payload["tool_count"] >= 1
+    assert isinstance(payload["info"], dict) and payload["info"].get("ok") is True
+    assert isinstance(payload["cfg"], dict) and payload["cfg"].get("ok") is True
+    cfg_data = payload["cfg"].get("config") or {}
+    assert "api_key" not in cfg_data and "fallback_api_key" not in cfg_data
+
+
+def test_plugin_ai_resolves_client_from_config_when_no_active(tmp_path, monkeypatch):
+    import config_utils
+
+    seen = {"init": [], "calls": []}
+
+    class FakeClient:
+        def __init__(self, key, base_url=None, model=None, timeout=None):
+            seen["init"].append((key, base_url, model, timeout))
+
+        def chat(self, messages, **kw):
+            seen["calls"].append(kw)
+            cb = kw.get("on_content")
+            if cb:
+                cb("fallback-ok")
+            return True
+
+    monkeypatch.setattr(dc, "get_active_client", lambda: None)
+    monkeypatch.setattr(config_utils, "load_config", lambda *a, **k: {
+        "api_key": "test-key", "base_url": "https://example.test/v1",
+        "model": "test-model", "timeout": 0,
+    })
+    monkeypatch.setattr(dc, "DeepSeekClient", FakeClient)
+    meta = ps._plugin_ai_complete(
+        _manifest(pid="ai_fallback_plugin"),
+        {"messages": [{"role": "user", "content": "hi"}],
+         "options": {"return_meta": True, "max_tokens": 32, "timeout": 5, "thinking": "high"}},
+        log_fn=lambda *a, **k: None,
+    )
+    assert meta["ok"] is True and meta["text"] == "fallback-ok", meta
+    assert seen["init"] and seen["init"][0][0] == "test-key"
+    assert seen["calls"][0]["thinking"] == "high"
+    assert seen["calls"][0]["tools_enabled"] is False
+
+
+def test_plugin_ai_invalid_thinking_is_rejected(monkeypatch):
+    class FakeClient:
+        def chat(self, messages, **kw):
+            return True
+
+    monkeypatch.setattr(dc, "get_active_client", lambda: FakeClient())
+    with pytest.raises(ValueError, match="thinking"):
+        ps._plugin_ai_complete(
+            _manifest(pid="ai_bad_thinking"),
+            {"messages": [{"role": "user", "content": "hi"}],
+             "options": {"return_meta": True, "thinking": "not-a-mode"}},
+        )
+
+
+def test_bundled_plugins_auto_sync_update_and_protect_uninstall(tmp_path, monkeypatch):
+    bundled = tmp_path / "bundled_plugins"
+    src = _write_plugin(bundled / "bundled_demo", _manifest(pid="bundled_demo"), DEMO_MAIN)
+    monkeypatch.setattr(ps, "_BUNDLED_DIR", str(bundled))
+
+    summary = ps.load_all()
+    assert "bundled_demo" in summary["bundled"]["installed"], summary
+    info = ps.plugin_info("bundled_demo")
+    assert info["bundled"] is True
+    assert info["enabled"] is True and info["status"] == "running"
+    assert os.path.abspath(info["source_dir"]) == os.path.abspath(str(src))
+    out = ps.invoke("bundled_demo", "hello", {"text": "bundled"})
+    assert out["ok"] and "bundled" in out["result"]
+
+    # 文件未变化：不重复安装，仅保持 bundled 状态
+    again = ps.sync_bundled_plugins()
+    assert "bundled_demo" in again["unchanged"] and not again["installed"]
+
+    # 配置/停用状态保留；内置源更新后自动覆盖升级
+    assert ps.set_config("bundled_demo", {"greeting": "内置"}).get("ok")
+    assert ps.disable_plugin("bundled_demo")["ok"]
+    with open(src / "main.py", "w", encoding="utf-8") as f:
+        f.write(DEMO_MAIN.replace('"message": msg', '"message": "v2:" + msg'))
+    updated = ps.sync_bundled_plugins()
+    assert "bundled_demo" in updated["updated"], updated
+    info2 = ps.plugin_info("bundled_demo")
+    assert info2["bundled"] is True and info2["enabled"] is False
+    assert info2["config"]["greeting"] == "内置"
+    assert ps.enable_plugin("bundled_demo")["ok"]
+    out2 = ps.invoke("bundled_demo", "hello", {"text": "x"})
+    assert out2["ok"] and "v2:内置" in out2["result"], out2
+
+    # 自带插件不可卸载（只能停用），安装目录被删后下次同步恢复
+    refused = ps.uninstall_plugin("bundled_demo")
+    assert refused["ok"] is False and "自带插件不可卸载" in refused["error"]
+    ps.stop_plugin("bundled_demo")
+    shutil.rmtree(ps.plugin_dir("bundled_demo"))
+    restored = ps.sync_bundled_plugins()
+    assert "bundled_demo" in restored["installed"], restored
+    assert os.path.isdir(ps.plugin_dir("bundled_demo"))

@@ -74,6 +74,7 @@ _MAX_AI_PROMPT_CHARS = 80_000
 _MAX_AI_TIMEOUT = 600.0
 
 _DATA_DIR = None
+_BUNDLED_DIR = ""
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 _LOCK = threading.RLock()
 _RUNTIMES = {}        # plugin_id -> PluginProcess（worker 常驻进程）
@@ -86,10 +87,12 @@ _SCHED_THREAD = None
 
 # ── 路径与状态 ────────────────────────────────────────────────────────────
 
-def configure(*, data_dir=None):
-    """注入数据目录（api_server 启动时调用；CLI 可省略，自动按 runtime 解析）。"""
-    global _DATA_DIR
+def configure(*, data_dir=None, bundled_plugins_dir=None):
+    """注入数据目录与自带插件目录（api_server 启动时调用；CLI 可省略自动解析）。"""
+    global _DATA_DIR, _BUNDLED_DIR
     _DATA_DIR = os.path.abspath(str(data_dir)) if data_dir else None
+    if bundled_plugins_dir is not None:
+        _BUNDLED_DIR = os.path.abspath(str(bundled_plugins_dir)) if bundled_plugins_dir else ""
     return _DATA_DIR
 
 
@@ -107,6 +110,16 @@ def data_dir():
         return os.path.join(base, "data")
 
 
+def bundled_plugins_root():
+    """仓库内置插件源目录（随产品分发；启动时同步到 data/plugins 并可热更新）。"""
+    if _BUNDLED_DIR:
+        return _BUNDLED_DIR
+    env = os.environ.get("WHALETALK_BUNDLED_PLUGINS", "").strip()
+    if env:
+        return os.path.abspath(env)
+    return os.path.join(_BASE_DIR, "bundled_plugins")
+
+
 def plugins_root():
     return os.path.join(data_dir(), "plugins")
 
@@ -117,6 +130,41 @@ def plugin_dir(plugin_id):
 
 def plugin_data_dir(plugin_id):
     return os.path.join(data_dir(), "plugin_data", _safe_id(plugin_id))
+
+
+def _is_bundled_origin(origin):
+    if not str(origin or "").strip():
+        return False
+    try:
+        root = os.path.abspath(bundled_plugins_root())
+        p = os.path.abspath(str(origin))
+        return os.path.commonpath([root, p]) == root
+    except (OSError, ValueError):
+        return False
+
+
+def _dir_fingerprint(path):
+    """目录内容指纹（忽略缓存/锁文件），用于判断自带插件是否需要同步。"""
+    root = os.path.abspath(str(path or ""))
+    if not os.path.isdir(root):
+        return ""
+    h = hashlib.sha256()
+    for cur, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in ("__pycache__", ".git", "node_modules"))
+        for name in sorted(files):
+            if name.endswith((".pyc", ".pyo", ".lock")) or name.startswith("."):
+                continue
+            full = os.path.join(cur, name)
+            rel = os.path.relpath(full, root).replace("\\", "/")
+            try:
+                with open(full, "rb") as f:
+                    data = f.read()
+            except OSError:
+                continue
+            h.update(rel.encode("utf-8"))
+            h.update(b"\0")
+            h.update(hashlib.sha256(data).hexdigest().encode("ascii"))
+    return h.hexdigest()
 
 
 def _state_path():
@@ -612,13 +660,16 @@ def install_archive(archive_bytes, *, overwrite=False, enable=True, source="arch
             tmp_dir = ""
             state = _load_state()
             entry = dict(state.get(pid) if isinstance(state.get(pid), dict) else {})
+            origin_abs = os.path.abspath(str(origin))[:500] if origin else ""
+            is_bundled = str(source or "") == "bundled" or _is_bundled_origin(origin_abs)
             entry.update({
                 "enabled": bool(enable),
                 "installed_at": entry.get("installed_at") or datetime.now().isoformat(timespec="seconds"),
                 "updated_at": datetime.now().isoformat(timespec="seconds"),
                 "source": str(source or "archive")[:120],
                 # 源码目录（目录安装/许愿生成时记录）：reload 时自动从它同步，形成单一事实源
-                "origin": os.path.abspath(str(origin))[:500] if origin else "",
+                "origin": origin_abs,
+                "bundled": bool(is_bundled),
             })
             state[pid] = entry
             _save_state(state)
@@ -792,6 +843,212 @@ def _ai_elapsed_ms(t0):
         return 0.0
 
 
+def _ensure_host_config_path():
+    """确保 config_utils 能找到宿主 config.json。
+
+    宿主由 api_server 启动时通常会设置 ``DEFAULT_CONFIG_PATH``；但插件系统也可能被
+    CLI / 测试 / 独立脚本导入，或从非 Web 入口调用。没有路径时 ``load_config`` 会回退到
+    默认配置（空 API Key），插件 AI 就会被误判为“模型不可用”。这里只在路径未设置时
+    按运行环境和 runtime 约定探测，不覆盖显式配置。
+    """
+    try:
+        import config_utils
+        if getattr(config_utils, "DEFAULT_CONFIG_PATH", None):
+            return config_utils.DEFAULT_CONFIG_PATH
+    except Exception:  # noqa: BLE001 - 配置模块不可用时由调用方报错
+        return None
+    candidates = []
+    env_cfg = os.environ.get("WHALETALK_CONFIG", "").strip()
+    if env_cfg:
+        candidates.append(env_cfg)
+    candidates.extend([
+        os.path.join(_BASE_DIR, "config.json"),
+        os.path.join(os.getcwd(), "config.json"),
+    ])
+    try:
+        import runtime
+        rt = runtime.get_runtime()
+        candidates.append(getattr(rt, "config_path", ""))
+    except Exception:  # noqa: BLE001 - runtime 不可用时继续用候选路径
+        pass
+    try:
+        d = data_dir()
+        candidates.append(os.path.join(os.path.dirname(d), "config.json"))
+    except Exception:  # noqa: BLE001 - data_dir 不可用时忽略
+        pass
+    seen = set()
+    for raw in candidates:
+        if not raw:
+            continue
+        path = os.path.abspath(str(raw))
+        if path in seen:
+            continue
+        seen.add(path)
+        if os.path.isfile(path):
+            try:
+                import config_utils
+                config_utils.DEFAULT_CONFIG_PATH = path
+                return path
+            except Exception:  # noqa: BLE001 - 设置失败则继续探测
+                return None
+    return None
+
+
+def _resolve_ai_client():
+    """解析宿主当前模型客户端：会话客户端 → 按配置自动重建 → 明确报错。"""
+    import deepseek_client as dc
+    _ensure_host_config_path()
+    try:
+        client = dc.get_active_client()
+    except Exception:  # noqa: BLE001 - 兜底走显式配置重建
+        client = None
+    if client is not None:
+        return client
+    try:
+        import config_utils
+        cfg = config_utils.load_config()
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"读取宿主模型配置失败：{type(e).__name__}: {e}") from None
+    key = str(cfg.get("api_key") or "").strip()
+    if not key:
+        raise RuntimeError("未配置可用的模型 API Key（请在「设置 → 模型与网关」中配置后重试）")
+    base_url = str(cfg.get("base_url") or dc.DEFAULT_BASE_URL)
+    model = str(cfg.get("model") or dc.DEFAULT_MODEL)
+    try:
+        timeout = float(cfg.get("timeout") or 0.0)
+    except (TypeError, ValueError):
+        timeout = 0.0
+    try:
+        return dc.DeepSeekClient(key, base_url=base_url, model=model, timeout=timeout)
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"创建模型客户端失败：{type(e).__name__}: {e}") from None
+
+
+def _host_tools_payload(params=None):
+    """暴露宿主工具清单（可供插件发现与调用）。"""
+    params = params if isinstance(params, dict) else {}
+    with_schema = bool(params.get("with_schema"))
+    query = str(params.get("query") or "").strip().lower()
+    try:
+        import deepseek_client as dc
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"宿主工具模块不可用：{e}", "tools": [], "count": 0}
+    schemas = {}
+    for item in (getattr(dc, "TOOLS", None) or []):
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") if isinstance(item.get("function"), dict) else item
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        schemas[name] = {
+            "description": str(fn.get("description") or ""),
+            "parameters": fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {},
+        }
+    for name in (getattr(dc, "TOOL_CALL_MAP", None) or {}):
+        key = str(name or "").strip()
+        if key and key not in schemas:
+            schemas[key] = {"description": "", "parameters": {}}
+    tools = []
+    for name in sorted(schemas):
+        meta = schemas[name]
+        desc = meta["description"]
+        if query and query not in name.lower() and query not in desc.lower():
+            continue
+        entry = {"name": name, "description": desc[:500]}
+        if with_schema:
+            entry["parameters"] = meta.get("parameters") or {}
+        tools.append(entry)
+    return {"ok": True, "count": len(tools), "total": len(schemas), "tools": tools}
+
+
+def _host_capabilities_payload(params=None):
+    """暴露宿主能力总览：内置工具 + 能力包（含插件贡献的能力）。"""
+    tools_res = _host_tools_payload(params)
+    capabilities = []
+    try:
+        import capability
+        for pack in (capability.list_plugins() or []):
+            if not isinstance(pack, dict):
+                continue
+            capabilities.append({
+                "plugin_id": str(pack.get("plugin_id") or ""),
+                "name": str(pack.get("name") or pack.get("plugin_id") or ""),
+                "bundled": bool(pack.get("bundled")),
+                "tools": [str(x) for x in (pack.get("tools") or [])][:200],
+            })
+    except Exception:  # noqa: BLE001 - 能力包模块不可用时仍返回工具清单
+        capabilities = []
+    return {
+        "ok": bool(tools_res.get("ok", True)),
+        "tools": tools_res.get("tools") or [],
+        "tool_count": tools_res.get("count", 0),
+        "tool_total": tools_res.get("total", 0),
+        "capabilities": capabilities,
+        "capability_count": len(capabilities),
+    }
+
+
+def _host_info_payload():
+    """插件可读取的宿主摘要（模型/主题/工作区；不含任何密钥）。"""
+    info = {"ok": True, "data_dir": data_dir(), "base_dir": _BASE_DIR}
+    try:
+        import runtime
+        rt = runtime.get_runtime()
+        info["workspace_dir"] = str(getattr(rt, "workspace_dir", "") or "")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        _ensure_host_config_path()
+        import config_utils
+        cfg = config_utils.load_config()
+        info["model"] = str(cfg.get("model") or "")
+        info["base_url"] = str(cfg.get("base_url") or "")
+        info["thinking"] = str(cfg.get("thinking") or "")
+        info["theme"] = str(cfg.get("theme") or "")
+        info["max_tokens"] = cfg.get("max_tokens")
+        info["has_api_key"] = bool(str(cfg.get("api_key") or "").strip())
+        info["active_dir"] = str(cfg.get("active_dir") or "")
+    except Exception as e:  # noqa: BLE001
+        info["config_error"] = f"{type(e).__name__}: {e}"
+    try:
+        import deepseek_client as dc
+        info["tool_count"] = len(getattr(dc, "TOOLS", None) or [])
+    except Exception:  # noqa: BLE001
+        info["tool_count"] = 0
+    return info
+
+
+_SENSITIVE_CFG_PARTS = (
+    "api_key", "secret", "token", "password", "passwd", "cookie",
+    "credential", "private_key", "authorization",
+)
+
+
+def _sanitize_host_config(value):
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            kl = str(k).lower()
+            if any(part in kl for part in _SENSITIVE_CFG_PARTS):
+                continue
+            out[k] = _sanitize_host_config(v)
+        return out
+    if isinstance(value, list):
+        return [_sanitize_host_config(v) for v in value]
+    return value
+
+
+def _host_config_payload():
+    _ensure_host_config_path()
+    try:
+        import config_utils
+        cfg = config_utils.load_config()
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"读取宿主配置失败：{type(e).__name__}: {e}", "config": {}}
+    return {"ok": True, "config": _sanitize_host_config(cfg if isinstance(cfg, dict) else {})}
+
+
 def _plugin_ai_budget(params):
     """宿主预算估算（P2-1）：按目标字符数估算建议 max_tokens（中文字符 + JSON 转义 + 余量）。
 
@@ -832,9 +1089,15 @@ def _plugin_ai_complete(manifest, params, log_fn=None):
     timeout = max(5.0, min(timeout, _MAX_AI_TIMEOUT))
 
     import deepseek_client as dc
-    client = dc.get_active_client()
-    if client is None:
-        raise RuntimeError("未配置可用的模型 API Key（请先在「设置 → 模型与网关」完成配置）")
+    client = _resolve_ai_client()
+    raw_thinking = opts.get("thinking")
+    if raw_thinking in (None, ""):
+        thinking_mode = "none"
+    else:
+        thinking_mode = str(raw_thinking).strip().lower()
+        valid_modes = getattr(dc, "THINKING_MODES", None) or {}
+        if valid_modes and thinking_mode not in valid_modes:
+            raise ValueError(f"thinking 参数非法：{thinking_mode}（可选：{'/'.join(valid_modes)}）")
     raw_max = opts.get("max_tokens")
     if raw_max in (None, ""):
         max_tokens = min(int(dc.get_output_budget()), _MAX_AI_OUTPUT_TOKENS)
@@ -874,7 +1137,7 @@ def _plugin_ai_complete(manifest, params, log_fn=None):
     def _run():
         try:
             client.chat(
-                messages, thinking="none", max_tokens=max_tokens, temperature=temperature,
+                messages, thinking=thinking_mode, max_tokens=max_tokens, temperature=temperature,
                 tools_enabled=False, stop_event=stop_ev,
                 on_content=lambda t: parts.append(str(t or "")),
                 on_usage=_on_usage,
@@ -920,7 +1183,7 @@ def _plugin_ai_complete(manifest, params, log_fn=None):
 
     text = "".join(parts).strip()
     if timed_out:
-        meta = _meta(bool(text), text, "timeout")
+        meta = _meta(False, text, "timeout")
         _log_meta(meta)
         if return_meta:
             return meta
@@ -1129,12 +1392,15 @@ class PluginProcess:
         method = str(msg.get("method") or "")
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         try:
-            if method == "host.call_tool":
+            if method in ("host.call_tool", "host.tool.call"):
                 name = str(params.get("name") or "").strip()
                 args = params.get("args") if isinstance(params.get("args"), dict) else {}
                 allowed = manifest_permissions(self.manifest)["tools"]
-                if name not in allowed:
-                    raise PermissionError(f"未声明 tools 权限：{name}")
+                if "*" not in allowed and "all" not in allowed and name not in allowed:
+                    raise PermissionError(
+                        f"未声明 tools 权限：{name}"
+                        f"（在 permissions.tools 中加入 \"{name}\" 或 \"*\"）"
+                    )
                 import deepseek_client as dc
                 fn = (dc.TOOL_CALL_MAP or {}).get(name)
                 if not callable(fn):
@@ -1143,6 +1409,27 @@ class PluginProcess:
                 self._send({"jsonrpc": "2.0", "id": rid, "ok": True,
                             "result": result if isinstance(result, str) else json.dumps(
                                 result, ensure_ascii=False, default=str)})
+            elif method in ("host.tools.list", "host.capabilities.list"):
+                result = (_host_tools_payload(params) if method == "host.tools.list"
+                          else _host_capabilities_payload(params))
+                self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": result})
+            elif method == "host.info":
+                self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": _host_info_payload()})
+            elif method == "host.config.get":
+                self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": _host_config_payload()})
+            elif method == "host.plugin.invoke":
+                target = str(params.get("plugin_id") or "").strip()
+                act = params.get("action")
+                call_args = params.get("args") if isinstance(params.get("args"), dict) else {}
+                if not target:
+                    raise ValueError("host.plugin.invoke 缺少 plugin_id")
+                res = invoke(target, act, call_args, trigger="plugin")
+                if not res.get("ok"):
+                    raise RuntimeError(str(res.get("error") or f"调用插件 {target} 失败"))
+                self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": {
+                    "ok": True, "plugin_id": target, "action": res.get("action"),
+                    "result": res.get("result", ""), "duration_ms": res.get("duration_ms", 0),
+                }})
             elif method == "host.secret":
                 name = str(params.get("name") or "").strip()
                 allowed = manifest_permissions(self.manifest)["secrets"]
@@ -1829,9 +2116,82 @@ def stop_scheduler():
 
 # ── 启停 / 插拔 / 列表 ────────────────────────────────────────────────────
 
+def sync_bundled_plugins():
+    """把仓库自带的 bundled_plugins/<id>/ 同步到 data/plugins（保留配置/启停状态）。
+
+    - 文件指纹一致：只校正 state（标记 bundled=True、origin 指向内置源），不重启 worker；
+    - 文件有变化/首次安装：走标准 install_directory 覆盖升级（保留 plugin_data 配置）；
+    - 自带插件在 data/plugins 被删会在此处自动恢复，用户不可卸载只能停用。
+    """
+    root = bundled_plugins_root()
+    out = {
+        "ok": True, "root": root, "installed": [], "updated": [],
+        "unchanged": [], "errors": [],
+    }
+    if not root or not os.path.isdir(root):
+        return out
+    os.makedirs(plugins_root(), exist_ok=True)
+    for name in sorted(os.listdir(root)):
+        if not _ID_RE.match(name):
+            continue
+        src = os.path.join(root, name)
+        if not os.path.isdir(src) or name.startswith("."):
+            continue
+        ok, errs, manifest = validate_plugin_dir(src)
+        if not ok:
+            msg = f"{name}: {'；'.join(errs)}"
+            out["errors"].append(msg)
+            out["ok"] = False
+            continue
+        pid = str(manifest.get("id") or "").strip()
+        if pid != name:
+            msg = f"{name}: 目录名与 manifest.id（{pid}）不一致"
+            out["errors"].append(msg)
+            out["ok"] = False
+            continue
+        target = plugin_dir(pid)
+        existed = os.path.isdir(target)
+        src_sig = _dir_fingerprint(src)
+        dst_sig = _dir_fingerprint(target) if existed else ""
+        if existed and src_sig and src_sig == dst_sig:
+            state = _load_state()
+            entry = dict(state.get(pid) if isinstance(state.get(pid), dict) else {})
+            src_abs = os.path.abspath(src)[:500]
+            if (not entry.get("bundled")
+                    or os.path.abspath(str(entry.get("origin") or "")) != os.path.abspath(src)):
+                entry.update({
+                    "enabled": bool(entry.get("enabled", True)),
+                    "installed_at": entry.get("installed_at") or datetime.now().isoformat(timespec="seconds"),
+                    "updated_at": entry.get("updated_at") or datetime.now().isoformat(timespec="seconds"),
+                    "source": "bundled",
+                    "origin": src_abs,
+                    "bundled": True,
+                })
+                state[pid] = entry
+                _save_state(state)
+            out["unchanged"].append(pid)
+            continue
+        state = _load_state()
+        entry = state.get(pid) if isinstance(state.get(pid), dict) else {}
+        enabled = bool(entry.get("enabled", True)) if existed else True
+        res = install_directory(src, overwrite=True, enable=enabled, source="bundled", origin=src)
+        if not res.get("ok"):
+            out["ok"] = False
+            out["errors"].append(f"{pid}: {res.get('error') or '同步失败'}")
+            continue
+        (out["updated"] if existed else out["installed"]).append(pid)
+    return out
+
+
 def load_all():
     """扫描已安装插件：为启用的插件注册贡献（不启动进程，启动由 start_workers 完成）。"""
     os.makedirs(plugins_root(), exist_ok=True)
+    bundled_summary = {"ok": True, "installed": [], "updated": [], "unchanged": [], "errors": []}
+    try:
+        bundled_summary = sync_bundled_plugins()
+    except Exception as e:  # noqa: BLE001 - 自带插件同步失败不阻塞其它插件
+        logger.warning("同步自带插件失败：%s", e)
+        bundled_summary = {"ok": False, "errors": [str(e)]}
     loaded, errors = 0, []
     with _LOCK:
         for name in sorted(os.listdir(plugins_root())):
@@ -1852,7 +2212,8 @@ def load_all():
             res = _activate_locked(name, manifest, p)
             if not res.get("ok"):
                 errors.extend(f"{name}: {e}" for e in res.get("errors") or [])
-    return {"ok": not errors, "loaded": loaded, "errors": errors, "plugins": len(list_installed())}
+    return {"ok": not errors, "loaded": loaded, "errors": errors,
+            "plugins": len(list_installed()), "bundled": bundled_summary}
 
 
 def start_workers():
@@ -2134,6 +2495,10 @@ def uninstall_plugin(plugin_id, *, keep_data=False):
         p = plugin_dir(pid)
         if not os.path.isdir(p):
             return {"ok": False, "error": f"插件不存在：{pid}"}
+        state0 = _load_state()
+        entry0 = state0.get(pid) if isinstance(state0.get(pid), dict) else {}
+        if entry0.get("bundled"):
+            return {"ok": False, "error": f"自带插件不可卸载：{pid}（可停用；随版本更新自动同步）"}
         backup_dir = ""
         if not keep_data:
             # 先备份再删除：卸载误触/默认删数据的代价不可逆，备份失败则中止卸载
@@ -2213,6 +2578,7 @@ def plugin_info(plugin_id, *, include_logs=True):
         "author": str(manifest.get("author") or ""),
         "api": str(manifest.get("api") or ""),
         "source_dir": origin if origin and os.path.isdir(origin) else "",
+        "bundled": bool(entry.get("bundled")),
         "valid": ok,
         "errors": list(errs),
         "enabled": _is_enabled(pid),

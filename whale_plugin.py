@@ -192,24 +192,50 @@ class PluginContext:
         self.plugin.log(message, level=level)
 
     def call_tool(self, name, **args):
-        """调用鲸语内置工具：需在 plugin.json 的 permissions.tools 中声明工具名。"""
+        """调用鲸语内置工具：在 permissions.tools 声明工具名，或填 ``"*"`` 授权全部工具。"""
         return self.plugin._call_host("host.call_tool", {"name": str(name), "args": dict(args)})
+
+    def list_tools(self, *, with_schema=False, query=""):
+        """列出宿主当前可用工具（name/description，可选完整 parameters schema）。"""
+        return self.plugin._call_host("host.tools.list", {
+            "with_schema": bool(with_schema), "query": str(query or ""),
+        }, timeout=15.0)
+
+    def list_capabilities(self):
+        """列出宿主能力总览：内置工具 + 能力包（含插件贡献的能力）。"""
+        return self.plugin._call_host("host.capabilities.list", {}, timeout=15.0)
+
+    def host_info(self):
+        """读取宿主运行摘要（模型、主题、工作区、工具数量等；不含任何密钥）。"""
+        return self.plugin._call_host("host.info", {}, timeout=15.0)
+
+    def host_config(self):
+        """读取宿主配置的非敏感部分（已剔除 API Key/secret/token/cookie 等字段）。"""
+        return self.plugin._call_host("host.config.get", {}, timeout=15.0)
+
+    def call_plugin(self, plugin_id, action=None, args=None):
+        """调用其他插件的动作（由宿主 plugin_system 编排，返回含 result 的字典）。"""
+        return self.plugin._call_host("host.plugin.invoke", {
+            "plugin_id": str(plugin_id or ""), "action": action,
+            "args": args if isinstance(args, dict) else {},
+        }, timeout=300.0)
 
     def secret(self, name):
         """读取鲸语密钥保险箱：需在 permissions.secrets 中声明名称。"""
         return self.plugin._call_host("host.secret", {"name": str(name)})
 
     def ai_complete(self, messages, *, max_tokens=None, temperature=None, timeout=90.0,
-                    return_meta=False):
+                    thinking=None, return_meta=False):
         """调用鲸语当前模型补全（host.ai.complete）：官方唯一 AI 入口，勿 import deepseek_client。
 
         需要 permissions.ai 不为 false；messages 可为字符串或 [{role, content}] 数组。
+        thinking 可选 none/minimal/low/medium/high/xhigh/max/ultra/auto，默认 none。
         return_meta=True 时返回 {ok, text, finish_reason, usage, truncated, timed_out, elapsed_ms, error}，
         默认仍返回纯文本（向后兼容）。
         """
         return self.plugin.ai_complete(messages, max_tokens=max_tokens,
                                        temperature=temperature, timeout=timeout,
-                                       return_meta=return_meta)
+                                       thinking=thinking, return_meta=return_meta)
 
     def ai_budget(self, target_chars, json_output=True):
         """向宿主请求建议输出预算（max_tokens），插件无需自行猜字数→token 系数。"""
@@ -309,7 +335,7 @@ class Plugin:
         self._action_meta[key] = _describe_action(fn, key)
 
     def ai_complete(self, messages, *, max_tokens=None, temperature=None, timeout=90.0,
-                    return_meta=False):
+                    thinking=None, return_meta=False):
         """调用鲸语当前模型：走宿主 host.ai.complete，受 permissions.ai 约束并统一超时。"""
         if isinstance(messages, str):
             messages = [{"role": "user", "content": messages}]
@@ -322,6 +348,8 @@ class Plugin:
             options["max_tokens"] = int(max_tokens)
         if temperature is not None:
             options["temperature"] = float(temperature)
+        if thinking is not None:
+            options["thinking"] = str(thinking)
         if return_meta:
             options["return_meta"] = True
         res = self._call_host("host.ai.complete", {"messages": messages, "options": options},

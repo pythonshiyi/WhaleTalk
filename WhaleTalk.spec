@@ -18,6 +18,7 @@ _datas = [(name, dest) for name, dest in (
     ('static', 'static'),
     ('templates', 'templates'),
     ('capabilities', 'capabilities'),
+    ('bundled_plugins', 'bundled_plugins'),
     ('evolutions', 'evolutions'),
     ('app.ico', '.'),
 ) if os.path.exists(os.path.join(_root, name))]
