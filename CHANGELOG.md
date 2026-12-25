@@ -12,7 +12,7 @@
 - **编码轮次预算**：新增 `coding_max_tool_rounds`（默认 64）；用户未显式改过 `max_tool_rounds` 时，编码任务自动从 24 提升到 64，给「改→测→修」留足迭代空间；单次显式预算与用户显式配置仍优先。
 - **验证闭环护栏**：新增 `CodingGuard`（`chat/loop.py`）：编码任务中 `edit_file/write_file` 落盘后若未验证或最近验证失败，下一轮注入 `[编码验证闭环]` 提醒；`run_tests` / `run_lint` / `verify(action="project")` 通过后自动清除，不拦截、不污染历史。
 - **验证工具增强**：`verify(action="project")` 扫描跳过 `node_modules/data/backups/out` 等目录，并自动识别 `webui/package.json` 执行前端构建。
-- **修复乱列任务计划导致中断**：`task_plan._heuristic_steps` 不再按分号硬拆（Cookie/Header/配置粘贴 `a=1; b=2; ...` 曾被拆成多步计划）；新增 `_looks_like_data_paste` / `_valid_step_title`，`needs_plan` 拒绝 Cookie/Header/JSON/多组 key=value 粘贴，规划器返回的 key=value/纯 token 伪步骤被过滤，新建计划至少需要 2 个有效步骤（重规划仍允许 1 步）。
+- **修复乱列任务计划导致中断（决策权归模型）**：移除 `needs_plan` 关键词/长度/分号硬判定与 `_heuristic_steps` 本地硬拆兜底；`prepare` 对非空目标一律交给规划模型判断，模型返回空 `steps` 或规划失败即不建计划、按普通任务执行。代码只保留输出结构校验：`_valid_step_title` 过滤 key=value/Cookie/纯 token 伪步骤，新建计划至少需要 2 个有效步骤（重规划仍允许 1 步）；`PLANNER_PROMPT` 明确 Cookie/Header/JSON/配置粘贴应返回空计划。
 - **回归**：新增 `tests/test_coding_upgrade.py` 8 用例 + `tests/test_task_plan_gate.py` 3 个计划防误拆用例；后端全量 1481 passed / 5 skipped（单条并发编辑用例在 Windows 上偶发文件占用，单独重跑通过）；ruff / check_docs / check_silent_except / audit_tools / validate_tools / island_check / check_tool_budget 全绿。
 
 ## 未发版（2026-12-24）—— 🕸 网页采集与检索能力包 web_crawl：模板化增量采集 · 去重 · FTS 索引 · 健康表

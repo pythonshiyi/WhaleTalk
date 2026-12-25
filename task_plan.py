@@ -157,6 +157,8 @@ PLANNER_PROMPT = (
     "你是任务规划器。先判断目标是否需要多步执行："
     "只需一次回答、一次查询、一次读取/列出/统计，或用户明确要求只读/直接回答时，"
     "输出 {\"strategy\":\"general\",\"steps\":[]}。"
+    "用户粘贴的 Cookie/Header/JSON/配置片段（如 a=1; b=2; ...）不是任务目标，"
+    "同样输出 {\"strategy\":\"general\",\"steps\":[]}，不要把这些片段拆成步骤。"
     "确实需要多次工具调用、跨文件改动或长流程时，拆成 3-8 个可验收步骤，按执行顺序排列；"
     "每步标题用动词开头，写清对象与可验收结果，避免空泛表述。"
     "用户明确要求无需确认/全自动时，直接执行并验收，不安排确认步骤。"
@@ -181,28 +183,9 @@ CONTINUE_HINTS = ("继续", "接着", "然后", "下一步", "剩下的", "没�
 SIMPLE_HINTS = ("只回复", "不要调用工具", "直接回答", "一句话回答", "简单说",
                 "just answer", "no tools", "one sentence", "keep it simple")
 
-# 「是否需要计划」的确定性判定（v3.28.1）。
-# 历史缺陷：任务模式对**每一条**消息都调用规划器，规划器返回空时还会用
-# _heuristic_steps 兜底；而兜底对「一句话目标」也会按分号/顺序词拆出 2+ 步。
-# 结果是「列出前 5 个文件」也会生成 5 步计划、读 69 个文件、跑几十轮工具——
-# 用户看到的是「很忙但没做对」。计划是长任务增强，不是任务模式的入口门槛。
-_PLAN_MULTI_HINTS = (
-    "首先", "然后", "接着", "最后", "第一步", "第二步", "第三步", "第四步", "第五步",
-    "再", "之后", "并且", "同时", "分别", "逐个", "逐条", "批量", "全部", "完整",
-    "全流程", "端到端", "调研", "研究", "分析", "实现", "开发", "重构", "迁移",
-    "部署", "修复", "排查", "测试", "验证", "搭建", "集成", "定时", "每半小时",
-    "每小时", "每天",
-    "first", "then", "next", "finally", "step 1", "step 2", "research", "analyze",
-    "implement", "refactor", "migrate", "deploy", "fix", "test", "verify", "build",
-    "integrate", "schedule", "every ",
-)
-_PLAN_SIMPLE_HINTS = (
-    "只读", "查看", "列出", "告诉我", "查一下", "统计一下", "读取", "显示",
-    "解释", "是什么", "多少", "几个", "几条", "哪些", "是否", "能否", "怎么",
-    "为什么", "翻译", "总结一下", "一句话",
-    "read-only", "list", "show me", "tell me", "what is", "how many", "which",
-    "read ", "explain", "translate", "summarize", "one-line",
-)
+# 规划决策权归模型：代码只做「输出结构校验」与「显式步骤解析」，不再用
+# 关键词/长度/分号等硬规则判断用户是否需要计划。历史教训：硬规则既会把
+# Cookie/Header 粘贴误拆成多步计划，也会把真正需要规划的任务挡在门外。
 
 
 _COOKIE_MARKERS = (
@@ -250,41 +233,13 @@ def _valid_step_title(title: str) -> bool:
 
 
 def needs_plan(goal: str) -> bool:
-    """目标是否值得开长任务计划（纯函数，供 prepare 与测试使用）。
+    """兼容旧接口：规划决策已交给模型，非空目标一律交由规划器判断。
 
-    原则：**宁可不计划，也不要给简单任务套 5 步计划**。不计划时模型仍可
-    直接调工具完成任务；计划缺失的代价远小于「简单任务被拆成工程」。
+    保留函数只为外部旧调用不报错；内部 prepare 不再用它做硬判定。
     """
-    text = str(goal or "").strip()
-    if not text:
-        return False
-    low = text.lower()
-    if any(h in low for h in SIMPLE_HINTS):
-        return False
-    if "只读" in text:
-        return False
-    # 粘贴的 Cookie/Header/JSON/配置片段不是任务，绝不能拆成步骤
-    if _looks_like_data_paste(text):
-        return False
-    # 用户已经写出显式步骤 → 值得建计划（按原文拆，贴合预期）
-    if _explicit_steps(text) or _heuristic_steps(text):
-        return True
-    # 短句 + 只读/问答意图 → 直接做，不规划
-    if len(text) <= 60 and any(h in text for h in _PLAN_SIMPLE_HINTS):
-        return False
-    # 长目标通常确实包含多个动作/约束
-    if len(text) >= 160:
-        return True
-    return any(h in low for h in _PLAN_MULTI_HINTS)
+    return bool(str(goal or "").strip())
 
-_STEP_MARKERS = (
-    "首先", "第一步", "第二步", "第三步", "第四步", "第五步",
-    "先", "再", "然后", "接着", "最后",
-)
-_NUMBERED_LINE = re.compile(
-    r"^\s*(?:\d+[.、)]|第[一二三四五六七八九十]+步[:：]?|步骤\s*\d+[:：]?)\s*(.+)$"
-)
-_TRAILING_FILLER = re.compile(r"(?:完成后告诉我|最后告诉我|即可|就好)[。！!]*$")
+
 _PATH_HINT = re.compile(
     r"(?:[A-Za-z]:\\[^\s，,；;]+|[\w.\-]+/[\w.\-/]+)"
     r"\.(?:py|md|txt|csv|json|yaml|yml|js|jsx|ts|tsx|css|html|docx|pptx|xlsx|png|jpe?g|gif)",
@@ -1611,60 +1566,6 @@ def _explicit_steps(goal: str) -> List[Dict[str, Any]]:
     return out if len(out) >= 2 else []
 
 
-def _heuristic_steps(goal: str) -> List[Dict[str, Any]]:
-    """模型不可用时的本地拆步：只认显式顺序词/编号列表。"""
-    text = str(goal or "").strip()
-    if not text or any(h in text for h in SIMPLE_HINTS):
-        return []
-
-    def _pack(titles: List[str]) -> List[Dict[str, Any]]:
-        out = []
-        for t in titles[:8]:
-            t = t.strip(" \t\r\n：:，,；;。！!、")
-            if _valid_step_title(t):
-                out.append({"id": len(out) + 1, "title": t[:120], "step_type": infer_step_type(t)})
-        return out if len(out) >= 2 else []
-
-    numbered = []
-    for line in text.splitlines():
-        m = _NUMBERED_LINE.match(line)
-        if m:
-            numbered.append(str(m.group(1)))
-    packed = _pack(numbered)
-    if packed:
-        return packed
-
-    hits = []
-    for marker in _STEP_MARKERS:
-        start = 0
-        while True:
-            pos = text.find(marker, start)
-            if pos < 0:
-                break
-            hits.append((pos, marker))
-            start = pos + len(marker)
-    hits.sort()
-    merged = []
-    for pos, marker in hits:
-        if merged and pos < merged[-1][0] + len(merged[-1][1]):
-            continue
-        merged.append((pos, marker))
-    if len(merged) >= 2:
-        segments = []
-        for i, (pos, marker) in enumerate(merged):
-            end = merged[i + 1][0] if i + 1 < len(merged) else len(text)
-            seg = text[pos + len(marker):end]
-            seg = _TRAILING_FILLER.sub("", seg).strip()
-            segments.append(seg)
-        packed = _pack(segments)
-        if packed:
-            return packed
-
-    # 不再按分号硬拆：Cookie/Header/配置粘贴（a=1; b=2; ...）会被误拆成多步计划。
-    # 没有显式编号/顺序词时宁可不建计划，让模型直接执行任务。
-    return []
-
-
 def _guess_strategy(goal: str) -> str:
     text = str(goal or "")
     if any(k in text for k in ("代码", "重构", "测试", "修复", "函数", "脚本", "接口")):
@@ -1733,7 +1634,11 @@ def _apply_target_route(steps: List[Dict[str, Any]], goal: str) -> List[Dict[str
 
 
 def create(client, goal: str, session_id: str, priority: Optional[int] = None, on_stage=None) -> TaskPlan:
-    """按当前目标拆步：用户显式步骤优先，其次模型规划，最后本地兜底。"""
+    """按当前目标拆步：用户显式步骤优先；否则由规划模型判断是否需要计划。
+
+    模型返回空 steps 或规划失败时直接返回无计划（不启用本地硬拆兜底），
+    让主模型按普通任务模式直接完成，避免误列计划打断执行。
+    """
     goal = str(goal or "").strip()
     # 规划只需要任务意图，不需要凭证：先脱敏，避免 Cookie/API Key 进入规划请求与计划文件。
     goal_safe = _shared.redact_secrets(goal)
@@ -1745,10 +1650,10 @@ def create(client, goal: str, session_id: str, priority: Optional[int] = None, o
         # 用户已给出显式步骤：按原文拆，跳过规划模型（贴合预期 + 省一次调用）
         steps = explicit
         strategy = _guess_strategy(goal_safe)
-    elif not any(h in goal_safe for h in SIMPLE_HINTS):
+    else:
         if on_stage is not None:
             try:
-                on_stage("planning", "正在搭建执行计划", "拆解目标 · 编排步骤 · 分配依赖")
+                on_stage("planning", "正在判断是否需要执行计划", "由模型根据需求决定是否拆步")
             except Exception:
                 logger.debug("planning stage callback failed", exc_info=True)
         draft_chars = 0
@@ -1762,7 +1667,7 @@ def create(client, goal: str, session_id: str, priority: Optional[int] = None, o
             if on_stage is not None and now - last_stage >= 0.35:
                 last_stage = now
                 try:
-                    on_stage("planning", "正在搭建执行计划",
+                    on_stage("planning", "正在判断是否需要执行计划",
                              f"已起草 {draft_chars} 字执行草案…", chars=draft_chars)
                 except Exception:
                     logger.debug("planning stage callback failed", exc_info=True)
@@ -1780,11 +1685,9 @@ def create(client, goal: str, session_id: str, priority: Optional[int] = None, o
                 on_content=_on_plan_delta,
             )
         except Exception as e:
-            logger.warning("任务规划模型不可用，改用本地步进：%s", e)
+            logger.warning("任务规划模型不可用，本轮不建计划，按普通任务执行：%s", e)
             parts = []
         steps, strategy = _parse_steps("".join(parts), goal_safe, min_steps=2)
-    if not steps:
-        steps = _heuristic_steps(goal_safe)
     steps = _apply_target_route(steps, goal_safe)
     plan_id = uuid.uuid4().hex[:12]
     if steps:
@@ -1831,9 +1734,9 @@ def prepare(client, session_id: str, goal: str, priority: Optional[int] = None, 
             prev.status = "cancelled"
             prev.updated_at = _now()
             save(prev)
-    # 简单任务不建计划：直接让模型调工具做完。
-    if not needs_plan(text):
+    if not text.strip():
         return None
+    # 是否需要计划交给规划模型判断（模型返回空 steps 即不建计划）。
     plan = create(client, text, session_id, priority=priority, on_stage=on_stage)
     if not plan.steps:
         return None

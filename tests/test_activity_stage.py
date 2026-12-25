@@ -38,13 +38,22 @@ def test_planning_emits_progress_stages(tmp_path, monkeypatch):
     assert planned and planned[-1].get("steps") == len(plan.steps)
 
 
-def test_simple_goal_emits_no_planning_stage(tmp_path, monkeypatch):
+def test_simple_goal_model_decides_no_plan(tmp_path, monkeypatch):
+    class _NoPlanClient:
+        def chat(self, messages, **kwargs):
+            cb = kwargs.get("on_content")
+            if cb:
+                cb('{"strategy":"general","steps":[]}')
+            return True
+
     task_plan.configure(str(tmp_path / "plans"), str(tmp_path))
     seen = []
     monkeypatch.setattr(task_plan, "find_incomplete", lambda sid: None)
     out = task_plan.prepare(
-        _FakePlanClient(), "sess-simple-stage", "只列出当前目录前 5 个文件",
+        _NoPlanClient(), "sess-simple-stage", "只列出当前目录前 5 个文件",
         on_stage=lambda *a, **k: seen.append(a),
     )
     assert out is None
-    assert seen == [], "简单目标不应伪造规划动画"
+    phases = [a[0] for a in seen]
+    assert "planning" in phases, "应由模型判断是否需要计划"
+    assert "planned" not in phases, "模型返回空 steps 时不应伪造计划完成"

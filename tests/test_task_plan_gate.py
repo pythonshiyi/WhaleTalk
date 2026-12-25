@@ -1,11 +1,12 @@
-"""任务计划入口门槛：简单任务不再被拆成工程。
+"""任务计划决策权回归：是否列计划由规划模型判断，代码只做结构校验。
 
-历史缺陷：任务模式对每条消息都调用规划器；规划器返回空时还会用本地启发式
-兜底，而兜底会把一句话目标按分号/顺序词拆成多步。结果「列出前 5 个文件」
-也会生成 5 步计划、读几十个文件。这里锁定：
-- 只读/问答/短查询不建计划；
-- 明确多步/长目标仍建计划；
-- 配方/技能命中不被门槛误伤（它们需要按已验证步骤重放）。
+历史缺陷：
+1. 代码用关键词/长度/分号硬判定是否需要计划，Cookie/Header 粘贴被拆成多步计划；
+2. 规划器返回空时又用本地启发式兜底，简单任务也会被套上计划。
+现在：
+- prepare 对非空目标一律交给规划模型判断；
+- 模型返回空 steps / 规划失败 → 不建计划，按普通任务执行；
+- 代码只过滤 key=value/Cookie 片段等伪步骤，并解析用户显式写出的步骤。
 """
 import sys
 from pathlib import Path
@@ -16,70 +17,68 @@ sys.path.insert(0, str(REPO))
 import task_plan  # noqa: E402
 
 
-def test_simple_readonly_goals_do_not_need_plan():
-    for goal in (
-        "只读任务：列出 E:\\work 下前 5 个 .py 文件，并告诉我总数",
-        "还记得任务吗？发了几条微博了？",
-        "现在的发布微博是什么样的存在？",
-        "你好",
-    ):
-        assert task_plan.needs_plan(goal) is False, goal
+class _Planner:
+    def __init__(self, payload=None, exc=None):
+        self.payload = payload
+        self.exc = exc
+        self.calls = 0
+
+    def chat(self, messages, **kwargs):
+        self.calls += 1
+        if self.exc is not None:
+            raise self.exc
+        cb = kwargs.get("on_content")
+        if cb and self.payload is not None:
+            cb(self.payload)
+        return True
 
 
-def test_multi_step_goals_still_need_plan():
-    for goal in (
-        "先读源码，然后重构模块并跑测试",
-        "修复登录 bug，验证通过后提交",
-        "研究一下微博自动发博的可行性并写报告",
-        "做一个定时任务，每半小时自动发布一条微博",
-        "Read the module, then refactor it and run tests",
-    ):
-        assert task_plan.needs_plan(goal) is True, goal
+def _setup(tmp_path, monkeypatch):
+    monkeypatch.setattr(task_plan, "_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setattr(task_plan, "_PLAN_DIR", str(tmp_path / "plans"))
+    monkeypatch.setattr(task_plan, "_ACTIVE", {})
+    monkeypatch.setattr(task_plan, "_QUEUE", [])
 
 
-def test_simple_english_goals_do_not_need_plan():
-    for goal in (
-        "List the first 5 files and tell me the total",
-        "What is the current date?",
-        "Explain this function in one sentence",
-    ):
-        assert task_plan.needs_plan(goal) is False, goal
+def test_prepare_asks_planner_for_simple_goal_and_respects_empty_steps(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    planner = _Planner('{"strategy":"general","steps":[]}')
+    assert task_plan.prepare(planner, "sess-simple", "只读：列出根目录前 5 个文件") is None
+    assert planner.calls == 1, "简单任务也应由规划模型判断，而不是代码硬拦截"
 
 
-def test_prepare_skips_plan_for_simple_goal(tmp_path, monkeypatch):
-    task_plan.configure(str(tmp_path / "plans"), str(tmp_path))
-    called = []
-    monkeypatch.setattr(task_plan, "create", lambda *a, **k: called.append(a) or None)
-    assert task_plan.prepare(None, "sess-simple", "只读：列出根目录前 5 个文件") is None
-    assert not called, "简单任务不应进入规划器"
+def test_prepare_uses_planner_steps_for_multi_step_goal(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    payload = (
+        '{"strategy":"code","steps":['
+        '{"title":"阅读源码并定位问题"},'
+        '{"title":"重构模块并运行测试"}]}'
+    )
+    planner = _Planner(payload)
+    plan = task_plan.prepare(planner, "sess-multi", "先读源码，然后重构并跑测试")
+    assert plan is not None and len(plan.steps) == 2
+    assert planner.calls == 1
 
 
-def test_prepare_still_plans_multi_step_goal(tmp_path, monkeypatch):
-    task_plan.configure(str(tmp_path / "plans"), str(tmp_path))
-    called = []
-    plan = task_plan.TaskPlan(plan_id="p123456789ab", session_id="sess-multi",
-                              goal="先读源码，然后重构并跑测试",
-                              steps=[{"id": 1, "title": "读源码"},
-                                     {"id": 2, "title": "重构并跑测试"}])
-    monkeypatch.setattr(task_plan, "create", lambda *a, **k: called.append(a) or plan)
-    got = task_plan.prepare(None, "sess-multi", "先读源码，然后重构并跑测试")
-    assert called and got is plan
+def test_explicit_user_steps_skip_planner(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    planner = _Planner(exc=AssertionError("显式步骤不应调用规划器"))
+    goal = "第一步：阅读源码定位问题；第二步：重构模块并运行测试"
+    plan = task_plan.create(planner, goal, "sess-explicit")
+    assert planner.calls == 0
+    assert len(plan.steps) == 2
 
 
-def test_cookie_paste_never_becomes_task_plan(tmp_path, monkeypatch):
-    """粘贴 Cookie/Header 片段不能被分号拆成多步计划（真实事故回归）。"""
+def test_cookie_paste_planner_returns_empty_no_plan(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
     cookie = (
         "cookie：\n_xsrf=abc123; _zap=4697c6de-4f34; d_c0=UuOXPmE4|1793494013; "
         "__snaker__id=S1HqJ0eDdTEnSZ22; q_c1=cb68799d|1795878085000; locale=zh-cn; "
         "ff_supports_webp=1; __zse_ck=005_fRyEfAFdDKin52SE/g4v8ascAhqhQ"
     )
-    assert task_plan.needs_plan(cookie) is False
-    assert task_plan._heuristic_steps(cookie) == []
-    task_plan.configure(str(tmp_path / "plans"), str(tmp_path))
-    called = []
-    monkeypatch.setattr(task_plan, "create", lambda *a, **k: called.append(a) or None)
-    assert task_plan.prepare(None, "sess-cookie", cookie) is None
-    assert not called, "Cookie 粘贴不应触发规划器"
+    planner = _Planner('{"strategy":"general","steps":[]}')
+    assert task_plan.prepare(planner, "sess-cookie", cookie) is None
+    assert planner.calls == 1
 
 
 def test_planner_cookie_fragments_are_filtered():
@@ -95,15 +94,22 @@ def test_planner_cookie_fragments_are_filtered():
     assert titles == ["修复登录态校验 bug", "运行相关测试并验证通过"]
 
 
-def test_planner_single_valid_step_falls_back_to_no_plan(tmp_path, monkeypatch):
-    class _Planner:
-        def chat(self, messages, **kwargs):
-            cb = kwargs.get("on_content")
-            if cb:
-                cb('{"strategy":"general","steps":[{"title":"修复登录 bug"}]}')
-            return True
+def test_planner_failure_falls_back_to_no_plan(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    planner = _Planner(exc=RuntimeError("gateway down"))
+    plan = task_plan.create(planner, "先读源码，然后重构并跑测试", "sess-fail")
+    assert plan.steps == [], "规划失败时不应启用本地硬拆兜底"
+    assert task_plan.prepare(planner, "sess-fail2", "先读源码，然后重构并跑测试") is None
 
-    monkeypatch.setattr(task_plan, "_WORKSPACE_DIR", str(tmp_path))
-    monkeypatch.setattr(task_plan, "_PLAN_DIR", str(tmp_path / "plans"))
-    plan = task_plan.create(_Planner(), "修复登录 bug", "sess-single")
+
+def test_planner_single_valid_step_falls_back_to_no_plan(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    planner = _Planner('{"strategy":"general","steps":[{"title":"修复登录 bug"}]}')
+    plan = task_plan.create(planner, "修复登录 bug", "sess-single")
     assert plan.steps == []
+
+
+def test_planner_prompt_mentions_data_paste_and_model_decision():
+    prompt = task_plan.PLANNER_PROMPT
+    assert "Cookie" in prompt and "steps\":[]" in prompt
+    assert "不要把这些片段拆成步骤" in prompt
