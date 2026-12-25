@@ -41,10 +41,11 @@ function contrast(a, b) {
 
 const THEMES = parseThemes(CSS);
 const AA = 4.5;
+const CHECKED = ["starfield", "deepsea", "arctic", "paperwhite"];
 
 describe("主题文字对比度（WCAG AA）", () => {
   it("三套主题都被解析到（令牌改名/块结构变动时立即报警）", () => {
-    for (const name of ["starfield", "deepsea", "arctic"]) {
+    for (const name of CHECKED) {
       assert.ok(THEMES[name], `缺少主题 ${name}`);
       for (const key of ["--bg-0", "--bg-1", "--bg-2", "--bg-3", "--text-1", "--text-2", "--text-3"]) {
         assert.ok(THEMES[name][key], `${name} 缺少令牌 ${key}`);
@@ -52,7 +53,7 @@ describe("主题文字对比度（WCAG AA）", () => {
     }
   });
 
-  for (const name of ["starfield", "deepsea", "arctic"]) {
+  for (const name of CHECKED) {
     for (const fg of ["--text-1", "--text-2", "--text-3"]) {
       it(`${name} / ${fg} 在所有表面层上 ≥ ${AA}:1`, () => {
         for (const bg of ["--bg-0", "--bg-1", "--bg-2", "--bg-3"]) {
@@ -65,7 +66,7 @@ describe("主题文字对比度（WCAG AA）", () => {
   }
 
   it("文字层级不因提亮而塌陷：text-1 > text-2 > text-3（按对比度）", () => {
-    for (const name of ["starfield", "deepsea", "arctic"]) {
+    for (const name of CHECKED) {
       const v = THEMES[name];
       const c = (fg) => contrast(v[fg], v["--bg-1"]);
       assert.ok(c("--text-1") > c("--text-2"), `${name}: text-1 应比 text-2 更亮/更暗`);

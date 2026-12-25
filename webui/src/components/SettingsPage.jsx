@@ -54,6 +54,7 @@ const PROVIDER_PRESETS = [
 
 const THEMES = [
   { id: "auto", name: "跟随系统", desc: "自动适配系统浅色 / 深色", preview: ["#05070e", "#edf2f9", "#38bdf8"] },
+  { id: "paperwhite", name: "纸白（办公）", desc: "白底黑字 · 蓝色点缀", preview: ["#f5f6f8", "#ffffff", "#1f6feb"] },
   { id: "starfield", name: "星空黑", desc: "极黑冷底 · 亮青点缀", preview: ["#05070e", "#111827", "#38bdf8"] },
   { id: "deepsea", name: "深海蓝", desc: "深蓝底 · 亮湖蓝", preview: ["#02101f", "#082542", "#22c8ff"] },
   { id: "arctic", name: "北极冰", desc: "冰白底 · 深海蓝文字", preview: ["#edf2f9", "#ffffff", "#0284c7"] },

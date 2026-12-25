@@ -295,7 +295,7 @@ def normalize_config(cfg):
     except Exception:
         cfg["custom_themes"] = {}
     if cfg.get("theme") not in THEMES and cfg.get("theme") not in cfg.get("custom_themes", {}):
-        cfg["theme"] = "light"
+        cfg["theme"] = "paperwhite"
     cfg["json_output"] = as_bool(cfg.get("json_output", False))
     cfg["beta_api"] = as_bool(cfg.get("beta_api", False))
     cfg["peak_warning"] = as_bool(cfg.get("peak_warning", True), True)

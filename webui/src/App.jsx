@@ -33,7 +33,7 @@ const PageFallback = () => (
   </div>
 );
 
-export const ThemeContext = React.createContext({ theme: "starfield", setTheme: () => {} });
+export const ThemeContext = React.createContext({ theme: "paperwhite", setTheme: () => {} });
 export const ModeContext = React.createContext({ mode: "task", setMode: () => {}, switchMode: () => {} });
 export const DisplayContext = React.createContext({ density: "comfort", setDensity: () => {}, fontSize: 14, setFontSize: () => {} });
 
@@ -78,9 +78,9 @@ export default function App() {
   const [page, setPage] = React.useState("chat");
   const [theme, setTheme] = React.useState(() => {
     try {
-      return localStorage.getItem(THEME_KEY) || "starfield";
+      return localStorage.getItem(THEME_KEY) || "paperwhite";
     } catch {
-      return "starfield";
+      return "paperwhite";
     }
   });
   const [density, setDensity] = React.useState(() => {
@@ -159,7 +159,7 @@ export default function App() {
         const light = typeof window.matchMedia === "function"
           && window.matchMedia("(prefers-color-scheme: light)").matches;
         return light ? "arctic" : "starfield";
-      } catch (e) { return "starfield"; }
+      } catch (e) { return "paperwhite"; }
     };
     document.documentElement.setAttribute("data-theme", resolve());
     try {
@@ -345,7 +345,7 @@ export default function App() {
       if (dest.prompt != null) setApplyPrompt(dest.prompt);
       if (dest.newChat) setOpenSessionId("__new__");
       if (dest.theme === "__toggle__") {
-        setTheme((t) => (t === "starfield" ? "arctic" : "starfield"));
+        setTheme((t) => (t === "starfield" ? "paperwhite" : "starfield"));
       } else if (dest.theme) {
         setTheme(String(dest.theme));
       }

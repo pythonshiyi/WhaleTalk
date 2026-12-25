@@ -792,6 +792,7 @@ function ProcessesTab({ active, onBadge }) {
 
 // ── 参数 ───────────────────────────────────────────
 const THEME_CHOICES = [
+  { id: "paperwhite", name: "纸白", desc: "白底黑字 · 蓝色点缀" },
   { id: "starfield", name: "星空", desc: "极黑冷底 · 亮青点缀" },
   { id: "deepsea", name: "深海", desc: "深蓝底 · 湖蓝光" },
   { id: "arctic", name: "北极冰", desc: "冰白底 · 深海蓝字" },

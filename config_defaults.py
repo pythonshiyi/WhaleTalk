@@ -426,7 +426,7 @@ DEFAULT_CONFIG = {
     "max_context_tokens": 400000,
     "min_kept_turns": 8,
     "timeout": 0,  # 请求超时（秒）：0 = 不限（默认不限）
-    "theme": "light",
+    "theme": "paperwhite",
     "custom_temperature": 1.0,
     "custom_top_p": 1.0,
     "privacy_mode": False,

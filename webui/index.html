@@ -20,6 +20,7 @@
           _t = (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) ? "arctic" : "starfield";
         }
         if (_t) document.documentElement.setAttribute("data-theme", _t);
+        else document.documentElement.setAttribute("data-theme", "paperwhite");
       } catch (e) { /* 存储不可用时用默认主题 */ }
     </script>
   </head>

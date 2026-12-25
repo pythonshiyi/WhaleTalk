@@ -177,6 +177,73 @@
   --grad-hero: radial-gradient(120% 140% at 85% -20%, rgba(var(--brand-rgb), .22), transparent 55%);
 }
 
+/* ── 纸白：办公室白底 + 蓝色点缀（类 txt 的纯文本阅读感，适合长时间办公）──
+   纯白画布 + 细灰线分层；无渐变光晕、无阴影、无装饰动效，
+   代码块使用浅色底，整体像打印纸与文本编辑器。 */
+[data-theme="paperwhite"] {
+  color-scheme: light;
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 8px;
+  --r-xl: 10px;
+  --bg-0: #ffffff;
+  --bg-1: #ffffff;
+  --bg-2: #ffffff;
+  --bg-3: #f0f1f3;
+  --bg-hover: rgba(31, 35, 40, 0.045);
+  --bg-active: rgba(31, 35, 40, 0.075);
+  --border: rgba(31, 35, 40, 0.10);
+  --border-strong: rgba(31, 35, 40, 0.20);
+  --chat-glow: transparent;
+
+  --text-1: #1f2328;
+  --text-2: #4b5563;
+  --text-3: #5f6b7a;
+  --text-link: #0b5cad;
+
+  --brand: #1f6feb;
+  --brand-strong: #1a61d4;
+  --brand-soft: rgba(31, 111, 235, 0.08);
+  --ai: #6b4a9e;
+  --brand-rgb: 31, 111, 235;
+  --ai-rgb: 107, 74, 158;
+
+  --text-on-brand: #ffffff;
+  --text-on-ok: #ffffff;
+  --ok-text: #0f6b3f;
+  --warn-text: #8a5a00;
+  --danger-text: #b3261e;
+
+  --scroll-thumb: rgba(31, 35, 40, 0.16);
+  --scroll-thumb-hover: rgba(31, 35, 40, 0.30);
+  --header-bg: #ffffff;
+  --bubble-bg: #f2f3f5;
+  --composer-fade: #ffffff;
+  --code-inline-bg: #f2f3f5;
+  --code-inline-border: transparent;
+  --code-bg: #f6f8fa;
+  --code-text: #1f2328;
+  --hl-kw: #cf222e;
+  --hl-str: #0a3069;
+  --hl-com: #57606a;
+  --hl-num: #0550ae;
+  --hl-fn: #8250df;
+  --hl-ty: #116329;
+  --hl-at: #953800;
+  --hl-tag: #116329;
+  --shadow-1: none;
+  --shadow-2: none;
+  --shadow-3: none;
+  --mask: rgba(31, 35, 40, 0.24);
+  --mask-strong: rgba(31, 35, 40, 0.36);
+  --glass: rgba(255, 255, 255, 0.96);
+  --selection: rgba(31, 111, 235, 0.16);
+  --grad-brand: var(--brand);
+  --grad-surface: none;
+  --grad-hero: none;
+  --inset-hi: none;
+}
+
 /* ── 深海蓝：深蓝底 + 亮湖蓝 ────────────────────── */
 [data-theme="deepsea"] {
   color-scheme: dark;
