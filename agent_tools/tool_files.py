@@ -320,7 +320,7 @@ def _clip_utf8_bytes(text, max_bytes):
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "读取本地文本文件（UTF-8，默认最多约 100KB/500 行，须在允许目录内）；可指定 start_line/max_lines 按行续读",
+                "description": "读取本地文本文件（UTF-8，默认最多约 100KB/500 行，须在允许目录内）；可指定 start_line/max_lines 按行续读。图片文件（png/jpg/jpeg/gif/webp）会自动调用多模态识别并返回图片内容描述",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -357,6 +357,21 @@ def read_file(path, start_line=None, max_lines=None):
     ok, reason = permissions.check_filesystem(p, write=False)
     if not ok:
         return reason
+    # 图片文件：read_file 不再按文本硬读二进制，直接走多模态识别返回可读描述
+    _ext = os.path.splitext(p)[1].lower()
+    _img_exts = tuple(getattr(_dc, "IMAGE_EXTENSIONS", (".jpg", ".jpeg", ".png", ".gif", ".webp")))
+    if _ext in _img_exts:
+        try:
+            desc = _dc.image_understand(
+                p,
+                question="请详细描述这张图片的内容；如包含界面、文字、报错或代码，请完整读出关键信息。",
+            )
+        except Exception as e:  # noqa: BLE001 - 图片识别失败如实返回，不把二进制当文本
+            return f"错误：读取图片失败: {e}"
+        desc = str(desc or "").strip()
+        if desc.startswith("错误"):
+            return f"图片文件：{display}\n{desc}"
+        return f"[图片文件 {display}]\n{desc}"
     # L7: 编码探测（BOM/UTF-8/GB18030/BIG5/latin-1），替代固定 utf-8 造成的中文乱码
     enc, is_fallback = _detect_text_encoding(p)
     enc_note = f"\n[编码：{enc}]" if is_fallback else ""

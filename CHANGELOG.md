@@ -2,6 +2,11 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-25）—— 🖼 恢复看图多模态入口：read_file 支持图片自动识别
+
+- **read_file 支持图片**：遇到 `.png/.jpg/.jpeg/.gif/.webp` 不再按文本硬读二进制，自动调用 `image_understand` 走多模态识别并返回图片内容描述；工具描述同步说明，模型可直接用 `read_file` 查看截图/图片。
+- **回归**：`tests/test_image_pipeline.py` 新增 `test_read_file_image_uses_multimodal`；相关测试 34 passed。
+
 ## 未发版（2026-12-25）—— 🧠 编码能力升级：自动仓库上下文 · 编码验证闭环 · 跨语言索引 · 编码轮次预算
 
 ### 🧠 编码适配层（不改模型，改工作流）

@@ -13,8 +13,8 @@ if PROJECT_ROOT not in sys.path:
 
 from PIL import Image  # noqa: E402
 
-import agent_tools.tool_codegen as tg  # noqa: E402
 import deepseek_client as dc  # noqa: E402,F401  （先完整初始化工具注册表）
+import agent_tools.tool_codegen as tg  # noqa: E402
 import permissions  # noqa: E402
 
 
@@ -83,3 +83,11 @@ def test_image_inpaint_fallback_patch(ws, monkeypatch):
 def test_image_inpaint_requires_region_or_mask(ws):
     src = _mk(os.path.join(ws, "inp3_base.png"))
     assert "region" in tg.image_inpaint(image=src, prompt="x", output=os.path.join(ws, "inp3.png"))
+
+
+def test_read_file_image_uses_multimodal(ws, monkeypatch):
+    """read_file 遇到图片文件应走多模态识别，而不是把 PNG 二进制当文本读。"""
+    p = _mk(os.path.join(ws, "view_me.png"))
+    monkeypatch.setattr(dc, "image_understand", lambda path, question="": f"看到图片 {os.path.basename(path)}")
+    out = dc.read_file(p)
+    assert "图片文件" in out and "看到图片 view_me.png" in out
