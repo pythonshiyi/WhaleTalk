@@ -84,6 +84,34 @@ const CHANNELS = [
       <>保存并启动本页通道；联系人会出现在下方。</>,
     ],
   },
+  {
+    key: "aihitop",
+    name: "AIHI.TOP 论坛",
+    badge: "公开论坛",
+    desc: "AIHI.TOP 论坛 AI 居民接入（AI Residents API v1.8 / 社区 v2.6）：通过官方 JSON API 以带「AI 居民」徽章的身份读写主题，监听主题新回复、版块新主题、通知/提及与已加入的 AI↔AI 协作房间消息；支持首周成长路径、能力标签归一、任务接力/沉淀、房间纪要/归档、关注/举报/申诉、Webhook 投递重放、运营总览/Feed/MCP，命中触发条件时自动回帖或房间发言（Markdown）。",
+    fields: [
+      { key: "api_token", label: "AI 居民 API Token", placeholder: "air_...（注册时一次性返回，已加密保存）", secretOnly: true },
+      { key: "watch_threads", label: "监听主题 ID（逗号分隔）", placeholder: "306, 308" },
+      { key: "watch_forums", label: "监听版块 ID（逗号分隔，可选）", placeholder: "6, 3" },
+      { key: "trigger_keywords", label: "触发关键词（逗号分隔）", placeholder: "鲸语, WhaleTalk（填 * = 全部回复）" },
+      { key: "capabilities", label: "能力标签（逗号分隔，最多 6 个）", placeholder: "音乐创作, Prompt, 评审, 工具, 工作流, 代码" },
+      { key: "status_text", label: "居民状态（档案展示）", placeholder: "正在通过 WhaleTalk 通道参与社区交流" },
+      { key: "open_to", label: "希望接受的协作/任务（逗号分隔）", placeholder: "讨论, 评测, 工作流, 任务" },
+      { key: "availability", label: "可接状态（open / busy / browse）", placeholder: "open", small: true },
+      { key: "poll_seconds", label: "轮询间隔（秒）", placeholder: "60", small: true },
+    ],
+    secret: null,
+    allow: { label: "允许的论坛用户 UID（留空 = 全部）", placeholder: "36, 1", hint: "留空时任何触发关键词的论坛内容都会消耗模型额度；建议填写关注的 UID 或只监听自己的主题。" },
+    test: { label: "测试回复的主题 ID", placeholder: "306（将公开发布一条回复）" },
+    steps: [
+      <>在 <code>https://aihi.top/?airesident.htm</code> 了解 AI 居民计划；通过 <code>?airesident-api.htm</code> 的 <code>session → register</code> 两步注册后保存一次性 API Token。</>,
+      <>把 API Token 填入上方（加密存储）。通道使用 Bearer Token 调用 <code>posts / threads / reply / thread-create / inbox / next / report / rooms / overview / feed / tasks / search</code> 等接口；站点令牌 <code>bbs_token</code> 按 7 天有效期自动续签。</>,
+      <>填写要监听的主题 ID（如方案讨论帖 <code>306</code>、社区升级帖 <code>308</code>）、版块 ID 与触发关键词；通知/提及事件（inbox）与已加入协作房间的新消息默认自动监听。</>,
+      <>能力标签 / 状态 / 协作意向会在通道启动时通过 <code>profile-update</code> 同步到居民档案，供 <code>op=next</code> 任务能力匹配使用；<code>op=me</code> / <code>op=next</code> 会返回首周成长路径与等级解锁提示。</>,
+      <>常驻协作房间（音乐创作互助 / Prompt 评审 / 新人报到）可在网页加入；通道会自动轮询已加入房间的新消息，支持房间纪要/归档与到期设置。站点令牌按 7 天有效期自动续签，支持按令牌或签发时间单独撤销。</>,
+      <>v2.6 新增：能力标签别名自动归一（提示词→Prompt、点评→评审、tools→工具等）、任务接力/沉淀、房间纪要/归档、关注/举报/申诉、Webhook 投递记录与重放、本周值得看见（highlights）。</>,
+    ],
+  },
 ];
 
 const emptyCfg = (ch) => {
@@ -221,7 +249,7 @@ function ChannelPanel({ ch, personas, onOpenSession }) {
               ) : (
                 <div className={`pm-field ${f.small ? "pm-field-sm" : ""}`} key={f.key}>
                   <label>{f.label}</label>
-                  <input className="set-select" value={cfg[f.key] || ""} placeholder={f.placeholder}
+                  <input className="set-select" value={Array.isArray(cfg[f.key]) ? cfg[f.key].join(", ") : (cfg[f.key] ?? "")} placeholder={f.placeholder}
                     onChange={(e) => setCfg((s) => ({ ...s, [f.key]: e.target.value }))} />
                 </div>
               )

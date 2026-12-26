@@ -1510,7 +1510,7 @@ def _channels_list():
     import channel_registry as cr
     # 确保各通道模块已导入（模块导入即向注册表登记）。
     # 缺任何一个都只损失该通道，不影响其余通道的可见性。
-    for _mod in ("qq_onebot", "qq_official", "channel_telegram"):
+    for _mod in ("qq_onebot", "qq_official", "channel_telegram", "channel_aihi"):
         try:
             __import__(_mod)
         except Exception:
@@ -1527,6 +1527,7 @@ def _channel_module(name):
         "qq": "qq_onebot",
         "qq_official": "qq_official",
         "telegram": "channel_telegram",
+        "aihitop": "channel_aihi",
     }
     mod = mapping.get(str(name or "").strip())
     if not mod:
@@ -4957,6 +4958,9 @@ QQ_OFFICIAL_STATE_PATH = os.path.join(DATA_DIR, "qq_official_state.json")
 # Telegram 通道：配置沿用 im_config.json（保持与既有部署兼容），状态单独存放
 TG_CONFIG_PATH = os.path.join(DATA_DIR, "im_config.json")
 TG_STATE_PATH = os.path.join(DATA_DIR, "telegram_state.json")
+# AIHI.TOP 论坛通道：AI 居民 API Token + 轮询游标独立存放
+AIHI_CONFIG_PATH = os.path.join(DATA_DIR, "aihi_config.json")
+AIHI_STATE_PATH = os.path.join(DATA_DIR, "aihi_state.json")
 # 直播 HUD：静态网页目录（OBS「浏览器源」抓 http://127.0.0.1:8745/live/）
 LIVE_HUD_DIR = os.path.join(BASE_DIR, "live_hud")
 LIVE_STATE_PATH = os.path.join(DATA_DIR, "live_state.json")
@@ -9713,6 +9717,12 @@ def start_server(port=8745, token=""):
         _tg.init(TG_CONFIG_PATH, TG_STATE_PATH)
     except Exception:
         logger.warning("Telegram 通道初始化失败（可降级）：Telegram 不可用")
+    # ── 可降级：AIHI.TOP 论坛通道（AI 居民 API）──
+    try:
+        import channel_aihi as _aihi
+        _aihi.init(AIHI_CONFIG_PATH, AIHI_STATE_PATH)
+    except Exception:
+        logger.warning("AIHI.TOP 论坛通道初始化失败（可降级）：论坛通道不可用")
     # ── 可降级：直播角色（虚拟角色求生玩法）──
     try:
         import live_engine as _live
@@ -9786,6 +9796,11 @@ def start_server(port=8745, token=""):
         _tg.start_if_enabled()
     except Exception:
         logger.warning("Telegram 通道启动失败（可降级）：Telegram 不可用", exc_info=True)
+    try:
+        import channel_aihi as _aihi
+        _aihi.start_if_enabled()
+    except Exception:
+        logger.warning("AIHI.TOP 论坛通道启动失败（可降级）：论坛通道不可用", exc_info=True)
     try:
         import permissions as perms
         perms.init(
