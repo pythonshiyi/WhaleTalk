@@ -1072,12 +1072,17 @@ def extract_json_blocks(payload, recipe, base_url="", max_blocks=None):
             "value": {"type": "text", "candidates": [{"kind": "json", "path": "value"}]}}
     items = []
     counts = {f: {} for f in fields}
+    samples = {f: {} for f in fields}
     for blk in blocks:
         row = {}
         for fname, fspec in fields.items():
             val, idx = _field_value(blk, fspec or {}, base_url)
             row[fname] = val
             counts[fname][idx] = counts[fname].get(idx, 0) + 1
+            if val:
+                bucket = samples[fname].setdefault(idx, [])
+                if len(bucket) < 3 and val[:100] not in bucket:
+                    bucket.append(val[:100])
         items.append(row)
     used_fields = {}
     for fname, cnt in counts.items():
@@ -1086,13 +1091,116 @@ def extract_json_blocks(payload, recipe, base_url="", max_blocks=None):
             if cnt[idx] > best_n:
                 best_idx, best_n = idx, cnt[idx]
         used_fields[fname] = best_idx
+    validation = apply_field_validation(items, fields)
     missing = {f: sum(1 for it in items if not it.get(f)) for f in fields}
     return {
         "ok": True, "count": len(items), "items": items, "used_list": "json",
         "used_fields": used_fields, "missing": missing, "events": events,
-        "row_count": len(items), "field_counts": counts,
+        "row_count": len(items), "field_counts": counts, "validation": validation,
+        "diagnostics": _build_diagnostics(counts, samples, len(items)),
         "quality": compute_quality(items, fields),
     }
+
+
+def _parse_date_value(s):
+    text = norm_text(s)
+    if not text:
+        return None
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def validate_field_value(value, fspec):
+    """按字段 validate 规则校验值；返回 (ok, reason)。"""
+    spec = fspec.get("validate") if isinstance(fspec, dict) else None
+    val = norm_text(value)
+    if not val:
+        if isinstance(spec, dict) and spec.get("required"):
+            return False, "required"
+        return True, ""
+    if not isinstance(spec, dict) or not spec:
+        return True, ""
+    t = str(spec.get("type") or "").strip().lower()
+    if t == "number":
+        try:
+            num = float(val.replace(",", ""))
+        except ValueError:
+            return False, "number"
+        if spec.get("min") is not None and num < float(spec["min"]):
+            return False, "min"
+        if spec.get("max") is not None and num > float(spec["max"]):
+            return False, "max"
+    elif t == "date":
+        if _parse_date_value(val) is None:
+            return False, "date"
+    elif t == "url":
+        if not val.startswith(("http://", "https://")):
+            return False, "url"
+    elif t == "regex":
+        pat = str(spec.get("pattern") or "")
+        if pat and not _regex_search(r"\A(?:" + pat + r")\Z", val[:10000]):
+            return False, "regex"
+    elif t == "enum":
+        opts = [str(x) for x in (spec.get("enum") or [])]
+        if opts and val not in opts:
+            return False, "enum"
+    if t != "regex" and spec.get("pattern"):
+        pat = str(spec.get("pattern"))
+        if not _regex_search(r"\A(?:" + pat + r")\Z", val[:10000]):
+            return False, "pattern"
+    return True, ""
+
+
+def apply_field_validation(items, fields):
+    """执行字段校验：返回 {字段:{invalid,samples}}；on_fail=clear 时清空无效值。"""
+    validation = {}
+    if not isinstance(fields, dict):
+        return validation
+    for fname, fspec in fields.items():
+        if not isinstance(fspec, dict) or not isinstance(fspec.get("validate"), dict):
+            continue
+        spec = fspec.get("validate") or {}
+        on_fail = str(spec.get("on_fail") or "keep").lower()
+        bucket = None
+        for row in items or []:
+            if not isinstance(row, dict):
+                continue
+            ok, _reason = validate_field_value(row.get(fname), fspec)
+            if ok:
+                continue
+            if bucket is None:
+                bucket = validation.setdefault(fname, {"invalid": 0, "samples": []})
+            bucket["invalid"] += 1
+            val = norm_text(row.get(fname))
+            if val and len(bucket["samples"]) < 3:
+                bucket["samples"].append(val[:100])
+            if on_fail == "clear":
+                row[fname] = ""
+    return validation
+
+
+def _build_diagnostics(counts, samples, row_count):
+    """按字段/候选输出命中诊断：命中数、命中率、示例值。"""
+    out = {}
+    total = max(1, int(row_count or 0))
+    for fname, cnt in (counts or {}).items():
+        fout = {}
+        for idx, hits in (cnt or {}).items():
+            vals = ((samples or {}).get(fname) or {}).get(idx) or []
+            fout[str(idx)] = {
+                "hits": int(hits or 0),
+                "hit_rate": round(int(hits or 0) / float(total), 3),
+                "samples": list(vals)[:3],
+            }
+        out[fname] = fout
+    return out
 
 
 def compute_quality(items, fields, types=None):
@@ -1126,6 +1234,11 @@ def compute_quality(items, fields, types=None):
             "fill_rate": round(fill, 3), "distinct": distinct,
             "distinct_ratio": round(distinct_ratio, 3), "valid_rate": round(valid_rate, 3),
         }
+        if isinstance(spec.get("validate"), dict):
+            invalid = sum(1 for v in values if not validate_field_value(v, spec)[0])
+            report["fields"][fname]["invalid"] = invalid
+            if invalid > 0:
+                report["suspicious"].append(f"字段 {fname} 有 {invalid} 行未通过校验")
         if n >= 3 and nonempty and distinct == 1:
             report["suspicious"].append(f"字段 {fname} 所有行值相同")
         if ftype == "url" and nonempty and valid_rate < 0.5:
@@ -1298,19 +1411,20 @@ def extract_blocks(soup, recipe, base_url="", max_blocks=None):
                 continue
             items = _map_structured_rows(rows, fields, base_url)
             if any(any(v for v in it.values()) for it in items):
+                validation = apply_field_validation(items, fields)
                 return {
                     "ok": True, "count": len(items), "items": items,
                     "used_list": source, "used_fields": {f: -1 for f in fields},
                     "missing": {f: sum(1 for it in items if not it.get(f)) for f in fields},
                     "events": events + [{"type": source, "count": len(items)}],
-                    "row_count": len(items), "field_counts": {},
+                    "row_count": len(items), "field_counts": {}, "validation": validation,
                     "quality": compute_quality(items, fields),
                 }
         return {
             "ok": True, "count": 0, "items": [], "used_list": used_list,
             "used_fields": {f: -1 for f in fields},
             "missing": {f: 0 for f in fields}, "events": events,
-            "row_count": 0, "field_counts": {f: {} for f in fields},
+            "row_count": 0, "field_counts": {f: {} for f in fields}, "validation": {},
             "quality": compute_quality([], fields),
         }
 
@@ -1326,12 +1440,17 @@ def extract_blocks(soup, recipe, base_url="", max_blocks=None):
 
     items = []
     counts = {f: {} for f in fields}
+    samples = {f: {} for f in fields}
     for blk in blocks:
         row = {}
         for fname, fspec in fields.items():
             val, idx = _field_value(blk, fspec or {}, base_url)
             row[fname] = val
             counts[fname][idx] = counts[fname].get(idx, 0) + 1
+            if val:
+                bucket = samples[fname].setdefault(idx, [])
+                if len(bucket) < 3 and val[:100] not in bucket:
+                    bucket.append(val[:100])
         items.append(row)
 
     used_fields = {}
@@ -1342,12 +1461,14 @@ def extract_blocks(soup, recipe, base_url="", max_blocks=None):
                 best_idx, best_n = idx, cnt[idx]
         used_fields[fname] = best_idx
 
+    validation = apply_field_validation(items, fields)
     missing = {f: sum(1 for it in items if not it.get(f)) for f in fields}
     return {
         "ok": True, "count": len(items), "items": items,
         "used_list": used_list, "used_fields": used_fields,
         "missing": missing, "events": events,
-        "row_count": len(items), "field_counts": counts,
+        "row_count": len(items), "field_counts": counts, "validation": validation,
+        "diagnostics": _build_diagnostics(counts, samples, len(items)),
         "quality": compute_quality(items, fields),
     }
 
@@ -1638,6 +1759,67 @@ def validate_recipe(recipe):
         elif method == "POST":
             nreq["body"] = {}
         r["request"] = nreq
+    acts = r.get("actions")
+    if acts is not None:
+        if not isinstance(acts, list):
+            errors.append("actions 必须是数组")
+            r.pop("actions", None)
+        else:
+            if len(acts) > 20:
+                errors.append("actions 过多（≤20）")
+            na = []
+            allowed_actions = ("click", "wait_selector", "wait_ms", "scroll", "fill", "select")
+            for ai, act in enumerate(acts[:20]):
+                if not isinstance(act, dict):
+                    errors.append(f"actions 第 {ai + 1} 项必须是对象")
+                    continue
+                at = str(act.get("type") or "").strip().lower()
+                if at not in allowed_actions:
+                    errors.append(f"actions 第 {ai + 1} 项 type 非法：{at or '（空）'}")
+                    continue
+                o = {"type": at}
+                if at in ("click", "wait_selector", "fill", "select"):
+                    sel = str(act.get("selector") or "").strip()
+                    if not sel:
+                        errors.append(f"actions 第 {ai + 1} 项缺少 selector")
+                        continue
+                    if len(sel) > 500:
+                        errors.append(f"actions 第 {ai + 1} 项 selector 过长（≤500）")
+                        continue
+                    o["selector"] = sel[:500]
+                if at in ("fill", "select"):
+                    o["value"] = str(act.get("value") if act.get("value") is not None else "")[:500]
+                if at in ("wait_selector", "click", "fill", "select") and act.get("timeout_ms") is not None:
+                    try:
+                        o["timeout_ms"] = max(100, min(int(act.get("timeout_ms")), 15000))
+                    except (TypeError, ValueError):
+                        pass
+                if at == "wait_ms":
+                    try:
+                        o["ms"] = max(0, min(int(act.get("ms") or 0), 15000))
+                    except (TypeError, ValueError):
+                        o["ms"] = 0
+                if at == "scroll":
+                    try:
+                        o["times"] = max(1, min(int(act.get("times") or 1), 10))
+                    except (TypeError, ValueError):
+                        o["times"] = 1
+                    try:
+                        o["ms"] = max(0, min(int(act.get("ms") or 400), 3000))
+                    except (TypeError, ValueError):
+                        o["ms"] = 400
+                na.append(o)
+            if na:
+                r["actions"] = na
+            else:
+                r.pop("actions", None)
+    alert_rules, alert_errs = normalize_alert_rules(r.get("alert"))
+    if alert_errs:
+        errors.extend(alert_errs)
+    if alert_rules:
+        r["alert"] = alert_rules
+    else:
+        r.pop("alert", None)
     if r.get("render_wait_selector") is not None:
         r["render_wait_selector"] = str(r.get("render_wait_selector") or "").strip()[:200]
     rend = r.get("render")
@@ -1646,6 +1828,12 @@ def validate_recipe(recipe):
         ws = str(nrend.get("wait_selector") or "").strip()
         nrend["wait_selector"] = ws[:200]
         r["render"] = nrend
+    if r.get("retention_runs") is not None:
+        try:
+            r["retention_runs"] = max(1, min(int(r.get("retention_runs")), 500))
+        except (TypeError, ValueError):
+            errors.append("retention_runs 必须是整数（1-500）")
+            r.pop("retention_runs", None)
     tags = r.get("tags")
     if tags is None:
         norms_tags = []
@@ -1779,6 +1967,50 @@ def validate_recipe(recipe):
                     norm_tr.append(o)
                 spec["transform"] = norm_tr
             spec.pop("transforms", None)
+        val_spec = spec.get("validate")
+        if isinstance(val_spec, str):
+            val_spec = {"type": val_spec}
+        if val_spec is not None:
+            if not isinstance(val_spec, dict):
+                errors.append(f"字段 {fname} 的 validate 必须是对象或类型字符串")
+            else:
+                nv = {}
+                if val_spec.get("required"):
+                    nv["required"] = True
+                vt = str(val_spec.get("type") or "").strip().lower()
+                if vt:
+                    if vt not in ("number", "date", "url", "regex", "enum"):
+                        errors.append(f"字段 {fname} validate.type 非法：{vt}")
+                    else:
+                        nv["type"] = vt
+                pat = str(val_spec.get("pattern") or "")
+                if pat:
+                    if len(pat) > 300:
+                        errors.append(f"字段 {fname} validate.pattern 过长（≤300）")
+                        pat = pat[:300]
+                    nv["pattern"] = pat
+                if nv.get("type") == "regex" and not pat:
+                    errors.append(f"字段 {fname} validate.type=regex 需要 pattern")
+                if nv.get("type") == "enum":
+                    en = val_spec.get("enum")
+                    if isinstance(en, str):
+                        en = [x.strip() for x in re.split(r"[,;，\s]+", en) if x.strip()]
+                    if not isinstance(en, list) or not [x for x in en if str(x).strip()]:
+                        errors.append(f"字段 {fname} validate.type=enum 需要非空 enum")
+                    else:
+                        nv["enum"] = [str(x).strip()[:100] for x in en if str(x).strip()][:50]
+                for k in ("min", "max"):
+                    if val_spec.get(k) is not None:
+                        try:
+                            nv[k] = float(val_spec[k])
+                        except (TypeError, ValueError):
+                            errors.append(f"字段 {fname} validate.{k} 必须是数字")
+                of = str(val_spec.get("on_fail") or "keep").strip().lower()
+                if of not in ("keep", "clear"):
+                    errors.append(f"字段 {fname} validate.on_fail 只支持 keep/clear")
+                    of = "keep"
+                nv["on_fail"] = of
+                spec["validate"] = nv
         cands = spec.get("candidates")
         if cands is None:
             spec["candidates"] = []
@@ -1896,6 +2128,152 @@ def describe_recipe_changes(old, new):
         if ta != tb:
             changes.append(f"字段 {fname} transform: {ta[:100]} → {tb[:100]}")
     return changes
+
+
+def normalize_alert_rules(raw):
+    """校验并规范化告警规则（配方 alert 或 monitor 参数 alert）。返回 (rules, errors)。"""
+    if raw is None:
+        return None, []
+    if not isinstance(raw, dict):
+        return None, ["alert 必须是对象"]
+    errors = []
+    rules = {}
+    for k in ("min_added", "min_removed", "min_changed"):
+        if raw.get(k) is not None:
+            try:
+                rules[k] = max(0, min(int(raw[k]), 100000))
+            except (TypeError, ValueError):
+                errors.append(f"alert.{k} 必须是非负整数")
+    fields = raw.get("fields")
+    if fields is not None:
+        if isinstance(fields, str):
+            fields = [x.strip() for x in re.split(r"[,;，\s]+", fields) if x.strip()]
+        if not isinstance(fields, list):
+            errors.append("alert.fields 必须是数组或字符串")
+        else:
+            rules["fields"] = [str(x).strip()[:64] for x in fields if str(x).strip()][:50]
+    contains = raw.get("contains")
+    if contains is not None:
+        if isinstance(contains, str):
+            contains = {"pattern": contains}
+        if not isinstance(contains, dict) or not str(contains.get("pattern") or "").strip():
+            errors.append("alert.contains 需要 pattern")
+        else:
+            pat = str(contains.get("pattern")).strip()
+            if len(pat) > 200:
+                errors.append("alert.contains.pattern 过长（≤200）")
+                pat = pat[:200]
+            rules["contains"] = {
+                "field": str(contains.get("field") or "").strip()[:64],
+                "pattern": pat,
+            }
+    nc = raw.get("numeric_change")
+    if nc is not None:
+        if not isinstance(nc, dict) or not str(nc.get("field") or "").strip():
+            errors.append("alert.numeric_change 需要 field")
+        else:
+            try:
+                pct = float(nc.get("min_pct") if nc.get("min_pct") is not None else 0)
+            except (TypeError, ValueError):
+                errors.append("alert.numeric_change.min_pct 必须是数字")
+                pct = 0.0
+            rules["numeric_change"] = {
+                "field": str(nc.get("field")).strip()[:64],
+                "min_pct": max(0.0, pct),
+            }
+    if not rules and not errors:
+        return None, []
+    return rules, errors
+
+
+def _to_number(v):
+    s = norm_text(v).replace(",", "")
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def evaluate_alert(diff, rules):
+    """按告警规则评估 diff，返回 {trigger, reasons, failed}。rules 为空时等价于 changed_any。"""
+    diff = diff if isinstance(diff, dict) else {}
+    if not rules:
+        trig = bool(diff.get("changed_any"))
+        return {"trigger": trig, "reasons": ["检测到变化"] if trig else [], "failed": []}
+    added = list(diff.get("added") or [])
+    removed = list(diff.get("removed") or [])
+    changed_all = list(diff.get("changed") or [])
+    fields = [str(f) for f in (rules.get("fields") or [])]
+    changed = changed_all
+    if fields:
+        changed = [c for c in changed_all
+                   if any(norm_text((c.get("old") or {}).get(f))
+                          != norm_text((c.get("new") or {}).get(f)) for f in fields)]
+    reasons = []
+    failed = []
+    if "min_added" in rules:
+        n, need = len(added), int(rules["min_added"])
+        if n >= need:
+            reasons.append(f"新增 {n} ≥ {need}")
+        else:
+            failed.append(f"新增 {n} < {need}")
+    if "min_removed" in rules:
+        n, need = len(removed), int(rules["min_removed"])
+        if n >= need:
+            reasons.append(f"删除 {n} ≥ {need}")
+        else:
+            failed.append(f"删除 {n} < {need}")
+    if "min_changed" in rules:
+        n, need = len(changed), int(rules["min_changed"])
+        if n >= need:
+            reasons.append(f"变更 {n} ≥ {need}")
+        else:
+            failed.append(f"变更 {n} < {need}")
+    if "contains" in rules:
+        cf = rules["contains"]
+        pat = str(cf.get("pattern") or "")
+        field = str(cf.get("field") or "")
+        rows = added + removed + [c.get("new") or {} for c in changed]
+        hit = False
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            text = str(row.get(field) if field else json.dumps(row, ensure_ascii=False, default=str))
+            if pat and _regex_search(pat, text[:20000]):
+                hit = True
+                break
+        if hit:
+            reasons.append(f"命中关键字：{pat}")
+        else:
+            failed.append(f"未命中关键字：{pat}")
+    if "numeric_change" in rules:
+        nc = rules["numeric_change"]
+        field = str(nc.get("field") or "")
+        min_pct = float(nc.get("min_pct") or 0)
+        max_pct = 0.0
+        hit = False
+        for c in changed:
+            old_v = _to_number((c.get("old") or {}).get(field))
+            new_v = _to_number((c.get("new") or {}).get(field))
+            if old_v is None or new_v is None or old_v == 0:
+                continue
+            pct = abs(new_v - old_v) / abs(old_v) * 100.0
+            max_pct = max(max_pct, pct)
+            if pct >= min_pct:
+                hit = True
+        if hit:
+            reasons.append(f"{field} 变化 {max_pct:.1f}% ≥ {min_pct}%")
+        else:
+            failed.append(f"{field} 变化未达 {min_pct}%")
+    relevant = bool(added or removed or changed)
+    has_condition = any(k in rules for k in (
+        "min_added", "min_removed", "min_changed", "contains", "numeric_change"))
+    trigger = (not failed) and relevant and (bool(reasons) or not has_condition)
+    if trigger and not reasons:
+        reasons.append("检测到变化")
+    return {"trigger": bool(trigger), "reasons": reasons, "failed": failed}
 
 
 def parse_pages(spec, default=(1,)):

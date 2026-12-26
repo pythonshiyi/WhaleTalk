@@ -1,7 +1,7 @@
 # 织网者（weaver）使用说明 & 能力调用文档
 
 > 给鲸语 AI 的主人。这是一个通用采集插件：**登录态管理 + 取数阶梯 + 抗改版抽取 + 配方自愈 + 快照对比**。
-> 插件 id：`weaver`　版本：`2.0.0`　自带源码：`bundled_plugins/weaver/`（第二个默认自带插件，随版本自动同步）
+> 插件 id：`weaver`　版本：`2.4.0`　自带源码：`bundled_plugins/weaver/`（第二个默认自带插件，随版本自动同步）
 
 ---
 
@@ -14,21 +14,24 @@
 
 | 能力 | 说明 |
 |---|---|
-| **登录态档案** | 按名字存 cookie + headers + **适用域名**（`auth.json`）；抓取时按档案名带上去，**只能发往档案绑定的域名**；列表只显示元信息，不回传 cookie 值；有宿主加密模块时整份 `auth.json` 用 DPAPI 加密落盘，并记录使用/拒绝/变更审计 |
-| **取数阶梯** | `curl_cffi`（Chrome TLS 指纹）→ `httpx` → `requests` → 可选 `playwright` 渲染兜底；支持 GET/POST、JSON/form 请求体与配方级自定义请求头（`request` 配置）；支持全局 HTTP 代理（`proxy_url`，HTTP 引擎与 Playwright 共用）；Playwright 可等待指定选择器（`render_wait_selector`，命中后缩短固定等待）；确定性抽取为 0 时可自动用 Playwright 渲染重试（`render_on_empty`）；前一个失败/被挡自动换下一个，自动识别 SPA 空壳；整次抓取共用总超时预算，429/503 支持 `Retry-After` 退避重试；响应体大小上限 + 只接受文本/JSON/XML 类 Content-Type（拦截图片/PDF 等二进制） |
+| **登录态档案** | 按名字存 cookie + headers + **适用域名**（`auth.json`）；支持 Cookie 头字符串 / 浏览器导出 JSON / **Netscape cookies.txt**；解析 `expirationDate`/Netscape 过期列并在列表显示最早过期与已过期数量；抓取时**只能发往档案绑定的域名**；列表只显示元信息；有宿主加密模块时整份 `auth.json` 用 DPAPI 加密落盘，并记录使用/拒绝/变更/过期（HTTP 401）审计 |
+| **取数阶梯** | `curl_cffi`（Chrome TLS 指纹）→ `httpx` → `requests` → 可选 `playwright` 渲染兜底；支持 GET/POST、JSON/form 请求体与配方级自定义请求头（`request` 配置）；支持全局 HTTP 代理（`proxy_url`，HTTP 引擎与 Playwright 共用）；Playwright 可等待指定选择器（`render_wait_selector`，命中后缩短固定等待）并执行白名单交互动作（`actions`：click/wait_selector/wait_ms/scroll/fill/select）；确定性抽取为 0 时可自动用 Playwright 渲染重试（`render_on_empty`）；前一个失败/被挡自动换下一个，自动识别 SPA 空壳；整次抓取共用总超时预算，429/503 支持 `Retry-After` 退避重试；响应体大小上限 + 只接受文本/JSON/XML 类 Content-Type（拦截图片/PDF 等二进制） |
 | **安全护栏** | 仅允许 `http/https`，默认拦截回环/内网/链路本地/保留地址（SSRF）；逐跳校验重定向并跨主机丢弃 cookie；可选 `robots.txt` 与同域名限速 |
 | **JSON API 数据源** | 新增 `source: json_api` 配方：可直接抓取接口 JSON，按 `json.path` 定位数组、按字段 JSON Path 映射；`discover_json` 用真实浏览器捕获 XHR/fetch JSON 响应并推荐接口、自动推断字段草稿 |
 | **抗改版抽取** | 每个字段可以挂多个候选（css / anchor 语义锚点 / semantic 属性关键词 / regex），按顺序回退；命中候选带命中率护栏**前移**并写回配方 |
 | **配方历史 / 回滚** | 每次自愈/回滚前自动存历史版本（保留最近 10 版），可查看历史并一键回滚 |
-| **质量评分 / 自愈护栏** | 每次抽取返回 `quality`（填充率、字段区分度、URL 合法率、可疑信号、0-1 分）；记录每配方质量基线；自愈后若质量明显下降会提示回滚，开启 `auto_rollback` 可自动跳过劣化自愈 |
+| **质量评分 / 诊断 / 回归** | 每次抽取返回 `quality`（填充率、字段区分度、URL 合法率、校验失效、可疑信号、0-1 分）与 `diagnostics`（每个字段每个候选的命中数/命中率/示例值）以及 `validation`；质量历史可查（`quality_history`）；支持保存页面 fixture 离线试跑配方（`fixture_save/list/test/delete`）；自愈后若质量明显下降会提示回滚，开启 `auto_rollback` 可自动跳过劣化自愈 |
 | **字段转换管道** | 字段级 `transform` 支持 trim/lower/upper/去前后缀/正则替换/正则提取/数字解析/日期格式化/切片/前后缀/默认值 |
+| **字段校验规则** | 字段级 `validate` 支持必填 / 数字（可选 min/max）/ 日期 / URL / 正则 / 枚举；结果返回 `validation`（无效数与样例）并计入质量可疑信号；`on_fail=clear` 可清空无效值 |
+| **数据集查询（模型可用）** | 新增对话工具 `p_weaver_query` 与动作 `query_results`：查询配方最新/指定运行的持久化结果，支持 `where`/`contains` 过滤、排序、字段投影、分页；`dataset_list` 返回运行次数/最近运行/结果保留情况；配方可设 `retention_runs` 覆盖结果保留条数 |
 | **LLM 兜底抽取** | 确定性候选全部抽空时，可选调用宿主当前模型按字段从正文兜底抽取（`llm_fallback`，需 AI 权限） |
 | **无配方也能用** | `discover` 启发式找重复兄弟块生成可验证的 css 选择器，自动识别 HTML 数据表格并按表头列名生成字段；页面无列表 DOM 时依次尝试 JSON-LD `ItemList` 与脚本嵌入 JSON（`__NEXT_DATA__` / `window.__INITIAL_STATE__` 等）；可选 `verify_pages` 抓第二页验证选择器、可选 `llm_suggest` 让 LLM 建议候选（必须通过 DOM 命中率验证才会采纳） |
 | **配方（recipe）** | 一份可复用的采集配方：url + 数据源（dom / json_api）+ 列表选择器或 JSON 路径 + 字段候选；保存/导入时校验规范化（仅 http/https、候选 kind/必填项校验）；存在 SQLite，跨运行复用、可导入导出，同一配方写操作带进程内互斥锁 |
 | **分页 + 并发 + 断点续采** | `run` 后台任务支持三种翻页：`page`（`{page}` 模板）、`next`（下一页链接）、`cursor`（接口游标）；page 模式可配 `run_concurrency`（1-4）并发抓页；中断/失败自动存断点（`resume:true` 续采）；按 link/title/text/整行哈希去重、跨页合并统计自愈、自愈事件落库可查 |
 | **快照对比（diff）** | `monitor` / `p_weaver_diff` 对比上次结果与本次抓取，返回新增/删除/变更条目；page/next/cursor 模式**逐页**保存快照与 `ETag/If-Modified-Since` 条件请求（按旧页 URL 匹配，304 时复用旧页条目/下一页地址）；支持 `ignore_fields`/`ignore_patterns` 降噪；空结果/骤降保护不会破坏旧基线 |
 | **运行结果持久化** | `run` 完成时把条目结果写入 SQLite（`run_results`，保留最近 N 次），可用 `run_history` 查看历史、`run_result` 读取某次完整结果、`run_delete` 删除记录、`run_diff` 对比两次运行；UI「运行记录」页可载入历史结果 |
-| **监控 Webhook 通知** | 配置 `notify_url` 后，`monitor` 在非首次运行且发现变化时 POST JSON 到该地址（新增/删除/变更计数与样例），受 SSRF 防护约束，结果返回 `notified` |
+| **监控 Webhook 通知** | 配置 `notify_url` 后，`monitor` 在非首次运行且发现变化时 POST JSON 到该地址（新增/删除/变更计数与样例），受 SSRF 防护约束，结果返回 `notified`；可选 `llm_diff_summary` 生成中文变化摘要并写入 `summary` 与 Webhook `payload.summary` |
+| **告警规则与冷却 / 自动暂停** | 配方或 `monitor` 参数 `alert` 支持 `min_added`/`min_removed`/`min_changed`/`fields`/`contains`/`numeric_change`（如价格涨跌%）；`notify_cooldown_s` 通知冷却防刷屏；连续失败达到 `monitor_fail_pause_after` 自动暂停监控，`resume_monitor:true` 恢复 |
 | **配方标签与搜索** | 配方支持 `tags`（最多 10 个）；`recipe_list` 支持 `tag`/`query` 过滤；UI 配方页支持关键字搜索与标签展示 |
 
 ---
@@ -58,8 +61,10 @@
 
 - 新建：填档案名 + Cookie（两种写法都行）+ **适用域名（必填）**
   - Cookie 头字符串：`sid=abc; lang=zh`
-  - 浏览器插件导出的 JSON：`[{"name":"sid","value":"abc"}]`
+  - 浏览器插件导出的 JSON：`[{"name":"sid","value":"abc","expirationDate":...}]`
+  - Netscape `cookies.txt`（Tab 分隔多行，支持 `#HttpOnly_` 前缀）
   - 也可以直接粘贴 JSON 对象 `{"sid":"abc"}`
+  - 若导出含过期时间，列表会显示「最早过期」与「已过期 N 个」
   - 适用域名：`example.com`（同时匹配子域名）或 `*.example.com`（仅子域名）；多个用逗号/空格分隔。**未绑定域名的档案不会被使用**
 - 额外请求头：JSON，例如 `{"Referer":"https://example.com/"}`
 - 验证：填一个需要登录的 URL → 用选中档案访问 → 域名在绑定范围内、返回 200 且未命中风控即"会话有效"
@@ -146,8 +151,19 @@
   "tags": ["电商", "价格"],               // 可选：标签（≤10 个，便于搜索）
   "pages": "1-3",                        // 可选，默认 "1"
   "pagination": { "mode": "page" },      // 可选：page / next / cursor / none（见下）
+  "actions": [                           // 可选：Playwright 交互动作（见下，仅渲染路径执行）
+    { "type": "click", "selector": "button.load-more" },
+    { "type": "wait_selector", "selector": ".item", "timeout_ms": 3000 }
+  ],
   "ignore_fields": ["views"],            // 可选：监控 diff 忽略的字段
   "ignore_patterns": ["\\d+次阅读"],      // 可选：比较前从字段值剔除的文本
+  "alert": {                             // 可选：监控告警规则（满足全部配置条件才触发通知）
+    "min_added": 1,
+    "min_changed": 1,
+    "fields": ["price"],                 // 仅当这些字段变化时计入变更
+    "contains": {"field": "title", "pattern": "降价"},
+    "numeric_change": {"field": "price", "min_pct": 5}
+  },
   "auth": "shop_a",                      // 可选，登录态档案名（需绑定该域名）
   "list": { "selector": "div.item" },    // 列表条目的容器选择器（也接受字符串）；空则启用启发式/JSON-LD
   "fields": {
@@ -200,6 +216,20 @@
 
 > 303 重定向或跨主机重定向会自动降级为不带请求体的 GET；`playwright` 引擎不支持 POST（会降级到 HTTP 引擎）。
 
+### 交互动作（`actions`，仅 Playwright）
+
+| type | 参数 | 说明 |
+|---|---|---|
+| `click` | `selector`、可选 `timeout_ms` | 点击元素（如“加载更多/下一页”按钮） |
+| `wait_selector` | `selector`、可选 `timeout_ms` | 等待元素出现 |
+| `wait_ms` | `ms` | 固定等待（≤15000） |
+| `scroll` | `times`（1-10）、可选 `ms`（默认 400） | 滚动到底部若干次，触发懒加载 |
+| `fill` | `selector`、`value` | 输入文本；`value` 支持 `{page}` / `{cursor}` / `{url}` 占位 |
+| `select` | `selector`、`value` | 选择下拉项 |
+
+> 白名单动作，最多 20 步，禁止任意 JS 注入；单个动作失败会跳过继续后续动作。
+> HTTP 引擎不执行 actions；配合 `engine=playwright`、`render_fallback` 或 `render_on_empty` 生效。
+
 ### 翻页配置（`pagination`）
 
 | mode | 配置 | 说明 |
@@ -210,6 +240,15 @@
 | `none` | — | 只抓第一页 |
 
 `discover` 检测到 `rel=next`/“下一页”链接时会在 `recipe_draft.pagination` 中建议 `{"mode":"next"}`。
+
+### 告警规则（`alert`）
+
+- `min_added` / `min_removed` / `min_changed`：对应变化数量下限（都配置时需同时满足）
+- `fields`：只把这些字段发生变化的条目计入 `changed`（用于 `min_changed`/关键字/数值判断）
+- `contains`：`{field, pattern}` 在新增/删除/变更新值里至少命中一条（不填 `field` 则匹配整行 JSON）
+- `numeric_change`：`{field, min_pct}` 变更条目的数值字段变化（绝对值百分比）达到阈值
+- 未配置任何规则时等价于 `changed_any`；`monitor` 返回 `alert: {trigger, reasons, failed}`，未满足规则时通知会标记 `notified.skipped`
+- 可用 `monitor` 参数 `alert` 临时覆盖配方规则
 
 ### 忽略字段（监控降噪）
 
@@ -255,6 +294,24 @@
 | `prefix` / `suffix` | `value` | 非空时拼前后缀 |
 | `default` | `value` | 候选全空时使用默认值 |
 
+### 字段校验（`validate`）
+
+```jsonc
+"price": {
+  "type": "text",
+  "candidates": [{"kind": "anchor", "text": "价格", "pick": "next"}],
+  "validate": {
+    "required": true,                 // 空值视为无效
+    "type": "number",                 // number / date / url / regex / enum
+    "min": 0, "max": 100000,          // number 范围（可选）
+    "on_fail": "keep"                 // keep（默认保留但标记）或 clear（清空无效值）
+  }
+}
+```
+
+- `regex` 类型需配 `pattern`；`enum` 类型需配 `enum: [...]`；非 regex 类型也可加 `pattern` 额外校验
+- 抽取结果新增 `validation: {字段: {invalid, samples}}`；无效行同时进入质量可疑信号
+
 ### 质量评分与自动回滚
 
 抽取结果里的 `quality` 结构：`{rows, score, fill_rate, fields:{字段:{fill_rate,distinct,distinct_ratio,valid_rate}}, suspicious:[...]}`。
@@ -289,6 +346,9 @@
 | `recipe_history` / `recipe_revision` / `recipe_diff` / `recipe_rollback` | 查看历史版本列表 / 读取某版本全文 / 对比当前配方与该版本差异 / 回滚到最近或指定版本 |
 | `recipe_export` / `recipe_import` | 导出全部或指定配方为 JSON / 导入配方（逐条校验，默认生成新 id，不覆盖已有；返回 `skipped`/`errors`） |
 | `run_history` / `run_result` / `run_delete` / `run_diff` | 查看运行历史（可按 `recipe_id` 过滤，带 `has_result`）/ 读取某次 run 的持久化条目结果 / 删除运行记录及结果 / 对比两次持久化运行（added/removed/changed） |
+| `query_results` / `dataset_list` | 查询配方最新/指定运行的持久化结果（where/contains/sort/fields/limit/offset）/ 列出数据集元信息（运行次数、最近运行、结果保留情况） |
+| `quality_history` | 查看某配方最近 N 次抽取的质量历史（score/rows/完整 quality） |
+| `fixture_save` / `fixture_list` / `fixture_test` / `fixture_delete` | 保存当前页面为 SQLite 数据目录下 `fixtures/` 的 HTML fixture / 列出 / 离线用 fixture 试跑配方（返回 preview+quality+diagnostics+validation）/ 删除 |
 | `auth_list` / `auth_save` / `auth_delete` / `auth_verify` / `auth_audit` | 登录态管理（`auth_save` 接受 `domains` 绑定域名；`auth_audit` 查看凭据使用审计） |
 | `capability_fetch` / `capability_run` / `capability_login` | 三个对话工具的后端动作；`p_weaver_diff` 直接用 `monitor` |
 
@@ -327,13 +387,16 @@ plugin_manage(action="invoke", plugin_id="weaver", call_action="recipe_rollback"
 | `default_auth` | `""` | 未显式指定登录态时用哪个档案 |
 | `polite_delay_ms` | `400` | 同域名请求最小间隔（毫秒；跨分页/重试/监控均生效） |
 | `max_items` | `500` | `run` 单任务最大返回条数（上限 5000） |
-| `result_retention_runs` | `50` | `run` 持久化结果保留最近 N 次（越旧自动清理） |
+| `result_retention_runs` | `50` | `run` 持久化结果保留最近 N 次（越旧自动清理；配方可用 `retention_runs` 覆盖） |
 | `encrypt_auth` | `true` | 有宿主 DPAPI 加密模块时加密 `auth.json`（默认开启；无模块自动回退明文） |
 | `proxy_url` | `""` | 可选 HTTP 代理：`http://127.0.0.1:7890` / `http://user:pass@host:port`（仅 http/https 代理；作用于 HTTP 引擎与 Playwright） |
 | `render_wait_selector` | `""` | 可选：Playwright 渲染兜底先等待的 CSS 选择器（配方级 `render_wait_selector` 或 `render.wait_selector` 优先；DOM 配方未指定时可用列表选择器；命中后缩短固定等待） |
 | `render_on_empty` | `true` | 确定性抽取 0 条且 `render_fallback` 开启时，用 Playwright 渲染当前页再抽取一次；失败保留原结果；会额外启动浏览器，可按需关闭 |
 | `notify_url` | `""` | 可选：monitor 发现变化（非首次运行）时 POST JSON 通知地址；受 SSRF 防护约束 |
 | `notify_timeout_s` | `10` | Webhook 通知超时（秒，1-60） |
+| `llm_diff_summary` | `false` | monitor 发现变化时用当前模型生成中文变化摘要（写入 `summary` 与 Webhook payload） |
+| `notify_cooldown_s` | `300` | 同一配方/地址通知冷却时间（秒，0 关闭）；冷却中返回 `notified.skipped` |
+| `monitor_fail_pause_after` | `5` | monitor 连续失败达到该次数自动暂停（0 关闭）；`resume_monitor:true` 恢复 |
 
 ---
 
@@ -377,10 +440,15 @@ plugin_manage(action="invoke", plugin_id="weaver", call_action="recipe_rollback"
 - **`llm_suggest` 仅在显式传参时调用模型**：LLM 建议的候选必须命中至少一半条目才会写入配方草稿，未命中的候选只在 `llm_suggest.report` 里统计为 rejected
 - **自动回滚默认关闭**：质量护栏默认只告警 + 建议回滚，需要显式打开 `auto_rollback` 才会跳过劣化自愈
 - **登录态加密按宿主能力启用**：Windows 下用宿主 DPAPI 整份加密 `auth.json`；无加密模块时明文保存；密文损坏/换用户无法解密时列表为空且拒绝覆盖写入（需重新导入 cookie）
-- **持久化结果只覆盖 `run` 动作**：`extract` / `monitor` / 对话工具不落条目结果；保留最近 `result_retention_runs` 次运行
+- **持久化结果只覆盖 `run` 动作**：`extract` / `monitor` / 对话工具不落条目结果；保留最近 `result_retention_runs` 次运行（或配方级 `retention_runs`）
+- **`p_weaver_query` 查询的是已持久化的 `run` 结果**：未运行 `run` 或无保留结果时返回明确错误；过滤为内存过滤（where 精确/contains 包含，不区分大小写）
 - **代理仅支持 HTTP/HTTPS**：不支持 SOCKS；代理可看到目标流量，请使用信得过的代理；目标 URL 的 SSRF 校验仍然生效
-- **Webhook 通知仅在 monitor 非首次运行且 `changed=true` 时发送**：通知失败只写进 `warnings` 与 `notified.error`，不影响监控结果；默认不重试
+- **Webhook 通知仅在 monitor 非首次运行、`changed=true` 且满足告警规则时发送**：通知失败只写进 `warnings` 与 `notified.error`，不影响监控结果；默认不重试；冷却中/未满足规则返回 `notified.skipped=true` 不计失败
+- **监控自动暂停按配方/URL 记录连续失败**：暂停后需传 `resume_monitor:true` 才会重新抓取并清零失败计数
 - **SQLite 结构有版本号**（`PRAGMA user_version` / `stats.schema_version`），旧库启动时自动执行建表/加列迁移
+- **交互动作仅 Playwright 路径执行**：`actions` 只在真实浏览器渲染时生效（HTTP 引擎忽略）；仅支持白名单动作，不做任意脚本执行/验证码破解
+- **Cookie 过期时间依赖导出文件提供**：纯 Cookie 头字符串没有过期信息；Netscape/JSON 导出才显示最早过期时间
+- **fixture 内容上限 2MB**：保存的是当前抓取响应文本；`fixture_test` 对 json_api 配方同样适用（fixture 内容为 JSON 文本）
 - **`p_weaver_run` 是同步单页**：完整分页/去重请用 `run` 动作（异步 job）
 - **`anchor` 的 `next` 依赖 DOM 顺序**：结构奇特的页面建议用 `css` + `semantic` 组合
 - **监控需要宿主调度**：`p_weaver_diff` / `monitor` 只做对比；定时请用宿主 `schedule_task` 定时调用 `p_weaver_diff`
@@ -400,7 +468,7 @@ plugin_manage(action="invoke", plugin_id="weaver", call_action="recipe_rollback"
 |---|---|
 | `py_compile`（main.py / weaver_core.py / 两个测试） | 通过 |
 | `ruff check bundled_plugins/weaver` | 无问题 |
-| `pytest bundled_plugins/weaver/tests` | **87 passed**（core 47 + main 40） |
+| `pytest bundled_plugins/weaver/tests` | **100 passed**（core 53 + main 47） |
 | `pytest tests/test_plugin_system.py` | **27 passed**（宿主插件系统未回归） |
 | `node --check ui/app.js` | 退出码 0 |
 | 安全回归单测 | 回环/元数据/非 http/非规范数值主机被拦；跨主机重定向丢 cookie；重定向到内网被拦；未绑定/跨域名登录态被拒；配方非法 url/候选 kind 被拒 |
@@ -414,3 +482,6 @@ plugin_manage(action="invoke", plugin_id="weaver", call_action="recipe_rollback"
 | POST/条件监控单测 | GET/POST 请求体下发、303 重定向降级 GET 丢 body、request 校验（含 headers 非法项）、POST 分页 body `{page}` 替换、配方级请求头合并替换、next/cursor 翻页监控逐页 304 |
 | 代理/渲染等待/记录删除单测 | 代理地址校验与引擎/Playwright 透传、配置级与配方级等待选择器传递、抽取为空自动渲染重试（含关闭开关与 monitor 路径）、运行记录删除后历史与结果清理 |
 | 2.0 单测 | 监控变化 Webhook 通知（首次不通知/变化通知/负载计数）、两次持久化运行结果对比、配方标签规范化与 tag/query 过滤、schema 版本号 |
+| 2.1 单测 | 字段 validate 校验（number/date/enum/regex/required/on_fail=clear）与质量可疑信号、最新结果/数据集元信息、`p_weaver_query`（where/contains/排序/字段投影/分页/按名称查找）、监控 LLM 变化摘要写入 Webhook |
+| 2.2 单测 | 告警规则规范化与评估（阈值/字段/关键字/数值变化）、通知未达规则跳过与冷却、连续失败自动暂停与 `resume_monitor` 恢复、登录态 HTTP 401 过期审计 |
+| 2.4 单测 | 交互动作 DSL 校验与透传（含 `{page}` 填充值替换）、Netscape cookies.txt 解析与过期时间提取/展示、逐候选诊断输出、质量历史存储、fixture 保存/列表/离线试跑/删除、质量历史动作 |

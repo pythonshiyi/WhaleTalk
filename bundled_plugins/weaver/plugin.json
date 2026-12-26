@@ -2,8 +2,8 @@
   "api": "whaletalk.plugin/1",
   "id": "weaver",
   "name": "织网者",
-  "version": "2.0.0",
-  "description": "通用采集插件：登录态档案（域名绑定、DPAPI 加密与使用审计）+ 取数阶梯（curl_cffi → httpx → requests，支持 GET/POST、JSON/form 请求体与配方级请求头，可选 HTTP 代理与 Playwright 渲染兜底/等待选择器/抽取为空自动渲染重试，响应体/类型上限、总超时预算、Retry-After 退避、SSRF/重定向校验、robots 开关、域名限速）+ 抗改版抽取（语义锚点 + 多候选回退，命中率护栏自愈 + 质量评分/可选自动回滚，JSON-LD/嵌入 JSON 兜底）+ 字段转换管道 + JSON API 数据源（浏览器捕获 XHR/fetch 接口并生成 json_api 配方）+ 可选 LLM 兜底抽取（发现阶段建议候选必须通过 DOM 验证）+ 快照对比（新增/删除/变更、page/next/cursor 页级条件请求、忽略字段、Webhook 变更通知）。支持无配方启发式/表格/跨页验证发现、page/next/cursor 多种翻页、受控并发、断点续采、运行结果持久化查询/对比/删除、配方标签搜索/校验/导入导出、每配方写锁、schema 版本管理、结果结构化入 SQLite。",
+  "version": "2.4.0",
+  "description": "通用采集插件：登录态档案（域名绑定、DPAPI 加密、Netscape/JSON cookie 导入与过期提示/使用审计）+ 取数阶梯（curl_cffi → httpx → requests，支持 GET/POST、JSON/form 请求体与配方级请求头，可选 HTTP 代理与 Playwright 渲染兜底/等待选择器/交互动作 DSL/抽取为空自动渲染重试，响应体/类型上限、总超时预算、Retry-After 退避、SSRF/重定向校验、robots 开关、域名限速）+ 抗改版抽取（语义锚点 + 多候选回退，命中率护栏自愈 + 质量评分/历史/可选自动回滚，字段校验规则与逐候选诊断，JSON-LD/嵌入 JSON 兜底）+ 字段转换管道 + JSON API 数据源（浏览器捕获 XHR/fetch 接口并生成 json_api 配方）+ 可选 LLM 兜底抽取/变化摘要 + 快照对比（新增/删除/变更、page/next/cursor 页级条件请求、忽略字段、告警规则、Webhook 通知冷却、连续失败自动暂停）+ 页面 fixture 离线回归。支持无配方启发式/表格/跨页验证发现、page/next/cursor 多种翻页、受控并发、断点续采、运行结果持久化查询/对比/删除/数据集查询、配方标签搜索/校验/导入导出、每配方写锁、schema 版本管理、结果结构化入 SQLite。",
   "runtime": {
     "mode": "worker",
     "entry": "main.py",
@@ -183,6 +183,24 @@
         "title": "Webhook 通知超时（秒）",
         "description": "发送监控变化通知的超时时间（1-60 秒）",
         "default": 10
+      },
+      "llm_diff_summary": {
+        "type": "boolean",
+        "title": "监控变化 LLM 摘要",
+        "description": "默认关闭；开启后 monitor 发现变化时用当前模型生成不超过 120 字的中文变化摘要（同时写入 Webhook payload.summary）",
+        "default": false
+      },
+      "notify_cooldown_s": {
+        "type": "integer",
+        "title": "Webhook 通知冷却（秒）",
+        "description": "同一配方/地址在冷却期内只通知一次；0 表示不限制",
+        "default": 300
+      },
+      "monitor_fail_pause_after": {
+        "type": "integer",
+        "title": "监控连续失败自动暂停阈值",
+        "description": "monitor 连续失败达到该次数后自动暂停（传 resume_monitor:true 可恢复）；0 表示不自动暂停",
+        "default": 5
       }
     },
     "required": []
@@ -275,6 +293,76 @@
         "phrases": "织网者 采集列表 按配方采集 结构化抓取",
         "budget": {
           "timeout": 180
+        }
+      },
+      {
+        "name": "p_weaver_query",
+        "description": "织网者：查询某采集配方最近一次（或指定 run_id）持久化结果，支持 where 精确/contains 包含过滤、sort/order 排序、fields 字段投影、limit/offset 分页；返回数据集元信息与条目。适合回答“最近采集到什么/有没有新增/某字段的值”而无需重新抓取网页。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "recipe_id": {
+              "type": "string",
+              "description": "配方 id（与 recipe_name 二选一）"
+            },
+            "recipe_name": {
+              "type": "string",
+              "description": "配方名称（可选，按名字查找配方）"
+            },
+            "run_id": {
+              "type": "integer",
+              "description": "可选：指定某次持久化运行 id（默认取最新一次有结果的运行）"
+            },
+            "where": {
+              "type": "object",
+              "description": "精确匹配过滤，如 {\"category\":\"手机\"}"
+            },
+            "contains": {
+              "type": "object",
+              "description": "包含匹配过滤（不区分大小写），如 {\"title\":\"降价\"}"
+            },
+            "fields": {
+              "type": "array",
+              "items": {"type": "string"},
+              "description": "只返回指定字段名列表（可选）"
+            },
+            "sort": {
+              "type": "string",
+              "description": "排序字段（可选）"
+            },
+            "order": {
+              "type": "string",
+              "description": "排序方向：asc / desc（默认 desc）"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "每页条数（默认 50，最大 500）"
+            },
+            "offset": {
+              "type": "integer",
+              "description": "偏移量（默认 0）"
+            }
+          },
+          "required": []
+        },
+        "exec": {
+          "type": "plugin",
+          "action": "capability_query"
+        },
+        "groups": [
+          "🌐 浏览器与网页"
+        ],
+        "phrases": "织网者 查询采集结果 数据集 最新结果 筛选",
+        "preactivate": [
+          [
+            "采集结果",
+            "查询结果",
+            "最新数据",
+            "新增了哪些"
+          ]
+        ],
+        "budget": {
+          "timeout": 30
         }
       },
       {

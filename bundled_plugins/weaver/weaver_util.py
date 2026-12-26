@@ -43,8 +43,86 @@ def parse_cookie_header(text):
     return out
 
 
+def parse_netscape_cookies(text):
+    """解析 Netscape cookies.txt（7 列 tab 分隔，支持 #HttpOnly_ 前缀）。"""
+    out = {}
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
+        elif line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 7:
+            name = parts[5].strip()
+            if name:
+                out[name] = parts[6].strip()
+    return out
+
+
+def cookie_expiries(raw):
+    """从浏览器导出的 cookie 数组（expirationDate）或 Netscape cookies.txt 提取 name->过期时间戳（秒）。"""
+    out = {}
+    if raw is None:
+        return out
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return out
+        if s[:1] == "[":
+            try:
+                raw = json.loads(s)
+            except ValueError:
+                raw = None
+        if isinstance(raw, str) and ("\n" in s or "\t" in s):
+            for line in s.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                if line.startswith("#HttpOnly_"):
+                    line = line[len("#HttpOnly_"):]
+                elif line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) >= 7:
+                    name = parts[5].strip()
+                    exp = parts[4].strip()
+                    if name and exp.lstrip("-").isdigit():
+                        try:
+                            val = float(exp)
+                        except ValueError:
+                            continue
+                        if val > 0:
+                            out[name] = val
+            return out
+    if isinstance(raw, dict):
+        return out
+    if isinstance(raw, list):
+        for c in raw:
+            if not isinstance(c, dict):
+                continue
+            name = str(c.get("name") or "").strip()
+            if not name:
+                continue
+            exp = None
+            for k in ("expirationDate", "expires", "expiry", "expiration"):
+                if c.get(k) is not None:
+                    try:
+                        exp = float(c[k])
+                    except (TypeError, ValueError):
+                        continue
+                    break
+            if exp is not None and exp > 0:
+                if exp > 1e12:  # 毫秒时间戳
+                    exp /= 1000.0
+                out[name] = exp
+    return out
+
+
 def normalize_cookies(raw):
-    """统一收口：支持 cookie 头字符串 / cookie 数组（浏览器导出）/ dict / 上面几种的 JSON 文本。"""
+    """统一收口：支持 cookie 头字符串 / cookie 数组（浏览器导出）/ dict / JSON 文本 / Netscape cookies.txt。"""
     if raw is None:
         return {}
     if isinstance(raw, str):
@@ -56,6 +134,11 @@ def normalize_cookies(raw):
                 raw = json.loads(s)
             except ValueError:
                 return parse_cookie_header(s)
+        elif "\n" in s or "\t" in s:
+            parsed = parse_netscape_cookies(s)
+            if parsed:
+                return parsed
+            return parse_cookie_header(s)
         else:
             return parse_cookie_header(s)
     if isinstance(raw, dict):

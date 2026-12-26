@@ -448,7 +448,8 @@ class PlaywrightSession:
                 raise
             self._pw = pw
 
-    def fetch(self, url, headers, cookies, timeout, wait_ms, guard, wait_selector=""):
+    def fetch(self, url, headers, cookies, timeout, wait_ms, guard, wait_selector="",
+              actions=None):
         self._ensure()
         guard(url)
         browser = self._browser
@@ -498,6 +499,49 @@ class PlaywrightSession:
                 raise UrlBlockedError(blocked["reason"])
             if resp is None:
                 raise RuntimeError("页面未返回响应（可能被安全策略拦截）")
+            for act in (actions or [])[:20]:
+                if not isinstance(act, dict):
+                    continue
+                atype = str(act.get("type") or "").strip().lower()
+                sel = str(act.get("selector") or "").strip()
+                val = act.get("value")
+                try:
+                    if atype == "wait_selector" and sel:
+                        page.wait_for_selector(
+                            sel, timeout=max(500, min(int(act.get("timeout_ms") or 4000), 15000)))
+                    elif atype == "wait_ms":
+                        try:
+                            ms = max(0, min(int(act.get("ms") or 0), 15000))
+                        except (TypeError, ValueError):
+                            ms = 0
+                        page.wait_for_timeout(ms)
+                    elif atype == "click" and sel:
+                        page.locator(sel).first.click(
+                            timeout=max(500, min(int(act.get("timeout_ms") or 4000), 15000)))
+                    elif atype == "fill" and sel:
+                        page.locator(sel).first.fill(
+                            str(val if val is not None else ""),
+                            timeout=max(500, min(int(act.get("timeout_ms") or 4000), 15000)))
+                    elif atype == "select" and sel:
+                        page.locator(sel).first.select_option(
+                            str(val if val is not None else ""),
+                            timeout=max(500, min(int(act.get("timeout_ms") or 4000), 15000)))
+                    elif atype == "scroll":
+                        try:
+                            times = max(1, min(int(act.get("times") or 1), 10))
+                        except (TypeError, ValueError):
+                            times = 1
+                        try:
+                            pause = max(0, min(int(act.get("ms") or 400), 3000))
+                        except (TypeError, ValueError):
+                            pause = 400
+                        for _ in range(times):
+                            page.evaluate(
+                                "window.scrollTo(0, document.body ? document.body.scrollHeight : 0)")
+                            page.wait_for_timeout(pause)
+                # silent-except: 单个交互动作失败不阻断后续采集
+                except Exception:  # noqa: BLE001
+                    continue
             wait_ms_eff = wait_ms
             if wait_selector:
                 try:
@@ -682,20 +726,21 @@ class PlaywrightSession:
 
 
 def _fetch_playwright(url, headers, cookies, timeout, wait_ms=1800, session=None, guard=None,
-                      wait_selector="", proxy=""):
+                      wait_selector="", proxy="", actions=None):
     """可选 L3 浏览器渲染：curl/httpx 拿不到 SPA 正文时再启用。
 
     Playwright 为可选依赖；未安装时抛 RuntimeError，由上层记录并保留 HTTP 结果。
+    actions 仅支持白名单交互步骤（click/wait_selector/wait_ms/scroll/fill/select）。
     """
     wait_ms = max(0, min(int(wait_ms or 1800), 15000))
     guard_fn = guard or (lambda u: _ensure_url_allowed(u))
     if session is not None:
         return session.fetch(url, headers, cookies, timeout, wait_ms, guard_fn,
-                             wait_selector=wait_selector)
+                             wait_selector=wait_selector, actions=actions)
     sess = PlaywrightSession(proxy=proxy)
     try:
         return sess.fetch(url, headers, cookies, timeout, wait_ms, guard_fn,
-                          wait_selector=wait_selector)
+                          wait_selector=wait_selector, actions=actions)
     finally:
         sess.close()
 
@@ -812,7 +857,7 @@ def fetch(url, *, headers=None, cookies=None, timeout=20.0, engine="auto", retry
           min_interval_ms=0, respect_robots=False, pw_session=None,
           max_response_bytes=DEFAULT_MAX_RESPONSE_BYTES,
           method="GET", body=None, content_type="json",
-          wait_selector="", proxy=""):
+          wait_selector="", proxy="", actions=None):
     """按阶梯取数：curl_cffi（TLS 指纹）→ httpx → requests；可选 Playwright 渲染。
 
     - engine="playwright"：直接走浏览器渲染（适合纯 JS/SPA）。
@@ -845,6 +890,7 @@ def fetch(url, *, headers=None, cookies=None, timeout=20.0, engine="auto", retry
     else:
         proxy = ""
     wait_selector = str(wait_selector or "").strip()[:200]
+    actions = [a for a in (actions or [])[:20] if isinstance(a, dict)] if isinstance(actions, list) else []
 
     def remaining():
         return deadline - time.time()
@@ -858,6 +904,8 @@ def fetch(url, *, headers=None, cookies=None, timeout=20.0, engine="auto", retry
             kw["wait_selector"] = wait_selector
         if proxy:
             kw["proxy"] = proxy
+        if actions:
+            kw["actions"] = actions
         return kw
 
     try:

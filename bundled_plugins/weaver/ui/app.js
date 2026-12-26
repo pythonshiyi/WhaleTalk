@@ -527,10 +527,16 @@
       var box = $("#authList");
       box.innerHTML = list.length ? list.map(function (p) {
         var ts = p.updated_at ? new Date(p.updated_at * 1000).toLocaleString() : "";
+        var expInfo = "";
+        if (p.expires_at) {
+          expInfo = " · 最早过期：" + new Date(p.expires_at * 1000).toLocaleString();
+          if (p.expired_cookies) expInfo += "（有 " + p.expired_cookies + " 个已过期）";
+        }
         return '<div class="item" data-name="' + esc(p.name) + '">' +
           '<div class="grow"><div class="name">' + esc(p.name) + '</div>' +
           '<div class="meta">' + p.cookie_count + " 个 cookie · " + p.header_count + " 个头 · " +
           (p.domains && p.domains.length ? "域名：" + esc(p.domains.join(", ")) : "未绑定域名") +
+          esc(expInfo) +
           (p.note ? " · " + esc(p.note) : "") + (ts ? " · " + esc(ts) : "") + "</div></div>" +
           '<button class="btn small" data-act="sel" type="button">选中</button>' +
           '<button class="btn small" data-act="del" type="button">删除</button></div>';

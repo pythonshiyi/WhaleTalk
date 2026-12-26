@@ -132,15 +132,25 @@ class AuthStore:
         if data.get("_decrypt_failed"):
             return []
         out = []
+        now = time.time()
         for name, prof in sorted(data.get("profiles", {}).items()):
             if not isinstance(prof, dict):
                 continue
+            exp_raw = prof.get("cookie_expiry") if isinstance(prof.get("cookie_expiry"), dict) else {}
+            exps = []
+            for v in exp_raw.values():
+                try:
+                    exps.append(float(v))
+                except (TypeError, ValueError):
+                    continue
             out.append({
                 "name": name,
                 "cookie_count": len(prof.get("cookies") or {}),
                 "header_count": len(prof.get("headers") or {}),
                 "domains": list(prof.get("domains") or []),
                 "note": str(prof.get("note") or ""),
+                "expires_at": min(exps) if exps else 0,
+                "expired_cookies": sum(1 for e in exps if e < now),
                 "updated_at": prof.get("updated_at") or 0,
             })
         return out
@@ -158,11 +168,13 @@ class AuthStore:
             "cookies": dict(prof.get("cookies") or {}),
             "headers": dict(prof.get("headers") or {}),
             "domains": list(prof.get("domains") or []),
+            "cookie_expiry": dict(prof.get("cookie_expiry") or {}),
             "note": str(prof.get("note") or ""),
             "updated_at": prof.get("updated_at") or 0,
         }
 
-    def save(self, name, *, cookies=None, headers=None, note="", domains=None):
+    def save(self, name, *, cookies=None, headers=None, note="", domains=None,
+             cookie_expiry=None):
         name = str(name or "").strip()
         if not name:
             raise ValueError("缺少档案名")
@@ -178,17 +190,31 @@ class AuthStore:
                 doms = list(existing.get("domains") or [])
             else:
                 doms = normalize_domains(domains)
+            cookies_map = {str(k): str(v) for k, v in (cookies or {}).items()}
+            if cookie_expiry is None:
+                exp_src = existing.get("cookie_expiry") if isinstance(existing.get("cookie_expiry"), dict) else {}
+            else:
+                exp_src = cookie_expiry if isinstance(cookie_expiry, dict) else {}
+            exp = {}
+            for k, v in exp_src.items():
+                if str(k) not in cookies_map:
+                    continue
+                try:
+                    exp[str(k)] = float(v)
+                except (TypeError, ValueError):
+                    continue
             prof = {
-                "cookies": {str(k): str(v) for k, v in (cookies or {}).items()},
+                "cookies": cookies_map,
                 "headers": {str(k): str(v) for k, v in (headers or {}).items()},
                 "domains": doms,
+                "cookie_expiry": exp,
                 "note": str(note or "")[:200],
                 "updated_at": time.time(),
             }
             data["profiles"][name] = prof
             self._save(data)
         return {"name": name, "cookies": len(prof["cookies"]), "headers": len(prof["headers"]),
-                "domains": doms, "updated_at": prof["updated_at"]}
+                "domains": doms, "cookie_expiry": exp, "updated_at": prof["updated_at"]}
 
     def delete(self, name):
         name = str(name or "").strip()

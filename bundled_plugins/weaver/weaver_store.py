@@ -48,8 +48,15 @@ class RecipeStore:
                 "CREATE TABLE IF NOT EXISTS run_checkpoints ("
                 "key TEXT PRIMARY KEY, recipe_id TEXT, data TEXT, updated_at REAL)")
             self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS state_store ("
+                "ns TEXT, key TEXT, data TEXT, updated_at REAL, PRIMARY KEY (ns, key))")
+            self._conn.execute(
                 "CREATE TABLE IF NOT EXISTS recipe_quality ("
                 "recipe_id TEXT PRIMARY KEY, data TEXT, updated_at REAL)")
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS quality_history ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, recipe_id TEXT, data TEXT, "
+                "score REAL, rows INTEGER, created_at REAL)")
             cols = {str(r[1]) for r in self._conn.execute("PRAGMA table_info(snapshots)").fetchall()}
             if "etag" not in cols:
                 self._conn.execute("ALTER TABLE snapshots ADD COLUMN etag TEXT")
@@ -134,6 +141,7 @@ class RecipeStore:
             self._conn.execute("DELETE FROM snapshots WHERE recipe_id=?", (rid,))
             self._conn.execute("DELETE FROM run_checkpoints WHERE recipe_id=?", (rid,))
             self._conn.execute("DELETE FROM recipe_quality WHERE recipe_id=?", (rid,))
+            self._conn.execute("DELETE FROM quality_history WHERE recipe_id=?", (rid,))
             self._conn.execute("DELETE FROM run_results WHERE recipe_id=?", (rid,))
         return cur.rowcount > 0
 
@@ -300,6 +308,61 @@ class RecipeStore:
             cur = self._conn.execute("DELETE FROM runs WHERE id=?", (run_id,))
         return cur.rowcount > 0
 
+    def latest_run_result(self, recipe_id):
+        """返回某配方最近一次仍有持久化结果的 run 结果与元信息。"""
+        rid = str(recipe_id or "").strip()
+        if not rid:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT rr.run_id, rr.recipe_id, rr.data, rr.created_at, "
+                "r.ok, r.count, r.engine, r.url, r.created_at AS run_created_at "
+                "FROM run_results rr JOIN runs r ON r.id = rr.run_id "
+                "WHERE rr.recipe_id=? ORDER BY rr.run_id DESC LIMIT 1", (rid,)).fetchone()
+        if row is None:
+            return None
+        try:
+            items = json.loads(row["data"])
+        except (TypeError, ValueError):
+            items = []
+        return {
+            "run_id": row["run_id"], "recipe_id": row["recipe_id"],
+            "items": items if isinstance(items, list) else [],
+            "created_at": row["created_at"], "run_created_at": row["run_created_at"],
+            "ok": bool(row["ok"]), "count": int(row["count"] or 0),
+            "engine": str(row["engine"] or ""), "url": str(row["url"] or ""),
+        }
+
+    def list_datasets(self):
+        """数据集元信息：每个配方的运行次数、最近运行与结果保留情况。"""
+        out = []
+        for rec in self.list_recipes():
+            rid = str(rec.get("id") or "")
+            with self._lock:
+                agg = self._conn.execute(
+                    "SELECT COUNT(*) AS n, SUM(CASE WHEN ok=1 THEN 1 ELSE 0 END) AS ok_n, "
+                    "MAX(id) AS last_id FROM runs WHERE recipe_id=?", (rid,)).fetchone()
+                last = self._conn.execute(
+                    "SELECT id, url, ok, count, engine, duration_ms, error, created_at, "
+                    "(SELECT 1 FROM run_results rr WHERE rr.run_id=runs.id) AS has_result "
+                    "FROM runs WHERE recipe_id=? ORDER BY id DESC LIMIT 1", (rid,)).fetchone()
+                res_cnt = self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM run_results WHERE recipe_id=?", (rid,)).fetchone()
+            last_row = None
+            if last is not None:
+                last_row = dict(last)
+                last_row["ok"] = bool(last_row.get("ok"))
+                last_row["has_result"] = bool(last_row.get("has_result"))
+            rec2 = dict(rec)
+            rec2.update({
+                "run_count": int(agg["n"] if agg else 0),
+                "ok_count": int(agg["ok_n"] if agg and agg["ok_n"] is not None else 0),
+                "result_count": int(res_cnt["n"] if res_cnt else 0),
+                "last_run": last_row,
+            })
+            out.append(rec2)
+        return out
+
     def add_healing(self, recipe_id, changes):
         items = [str(c) for c in (changes or []) if str(c).strip()]
         if not items:
@@ -450,6 +513,39 @@ class RecipeStore:
         data["updated_at"] = row["updated_at"]
         return data
 
+    def get_state(self, ns, key):
+        ns = str(ns or "").strip()
+        key = str(key or "").strip()
+        if not ns or not key:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT data, updated_at FROM state_store WHERE ns=? AND key=?",
+                (ns, key)).fetchone()
+        if row is None:
+            return None
+        try:
+            data = json.loads(row["data"])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        data["updated_at"] = row["updated_at"]
+        return data
+
+    def set_state(self, ns, key, data):
+        ns = str(ns or "").strip()
+        key = str(key or "").strip()
+        if not ns or not key or not isinstance(data, dict):
+            return False
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO state_store (ns, key, data, updated_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(ns, key) DO UPDATE SET data=excluded.data, "
+                "updated_at=excluded.updated_at",
+                (ns, key, json.dumps(data, ensure_ascii=False, default=str), time.time()))
+        return True
+
     def save_quality(self, recipe_id, quality):
         rid = str(recipe_id or "").strip()
         if not rid or not isinstance(quality, dict):
@@ -460,6 +556,48 @@ class RecipeStore:
                 "ON CONFLICT(recipe_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
                 (rid, json.dumps(quality, ensure_ascii=False, default=str), time.time()))
         return True
+
+    def add_quality_history(self, recipe_id, quality, keep=50):
+        rid = str(recipe_id or "").strip()
+        if not rid or not isinstance(quality, dict):
+            return False
+        try:
+            keep = max(1, min(int(keep or 50), 200))
+            score = float(quality.get("score") or 0.0)
+            rows = int(quality.get("rows") or 0)
+        except (TypeError, ValueError):
+            return False
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO quality_history (recipe_id, data, score, rows, created_at) "
+                "VALUES (?,?,?,?,?)",
+                (rid, json.dumps(quality, ensure_ascii=False, default=str), score, rows,
+                 time.time()))
+            self._conn.execute(
+                "DELETE FROM quality_history WHERE recipe_id=? AND id NOT IN ("
+                "SELECT id FROM quality_history WHERE recipe_id=? ORDER BY id DESC LIMIT ?)",
+                (rid, rid, keep))
+        return True
+
+    def list_quality_history(self, recipe_id, limit=20):
+        rid = str(recipe_id or "").strip()
+        try:
+            limit = max(1, min(int(limit or 20), 100))
+        except (TypeError, ValueError):
+            limit = 20
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, data, score, rows, created_at FROM quality_history "
+                "WHERE recipe_id=? ORDER BY id DESC LIMIT ?", (rid, limit)).fetchall()
+        out = []
+        for r in rows:
+            try:
+                q = json.loads(r["data"])
+            except (TypeError, ValueError):
+                q = {}
+            out.append({"id": r["id"], "score": r["score"], "rows": r["rows"],
+                        "created_at": r["created_at"], "quality": q if isinstance(q, dict) else {}})
+        return out
 
     def stats(self):
         healed = 0

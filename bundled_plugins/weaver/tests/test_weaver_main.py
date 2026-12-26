@@ -833,6 +833,165 @@ def test_recipe_tags_and_search(ctx):
     assert len(q["recipes"]) == 1 and q["recipes"][0]["name"] == "News"
 
 
+def test_query_results_capability(ctx, monkeypatch):
+    html = _list_html([("苹果 手机", "/1/1"), ("香蕉 水果", "/1/2"), ("苹果 平板", "/1/3")])
+    monkeypatch.setattr(core, "fetch", lambda url, **kw: _fetch_result(url, html))
+    saved = M.action_recipe_save(ctx, {"recipe": {
+        "name": "商品", "url": "http://x/", "tags": ["电商"],
+        "fields": core.default_fields()}})
+    M.action_run(ctx, {"recipe_id": saved["id"]})
+    run_id = ctx.last_job.result["run_id"]
+    q = M.capability_query(ctx, {"recipe_id": saved["id"], "contains": {"title": "苹果"}})
+    assert q["ok"] is True and q["total"] == 2 and q["count"] == 2
+    assert all("苹果" in it["title"] for it in q["items"])
+    assert q["recipe_name"] == "商品" and q["tags"] == ["电商"] and q["run_id"] == run_id
+    q2 = M.action_query_results(ctx, {
+        "recipe_name": "商品", "fields": ["title"], "sort": "title", "order": "asc",
+        "limit": 2, "offset": 1})
+    assert q2["ok"] is True and q2["total"] == 3 and q2["count"] == 2
+    assert q2["columns"] == ["title"]
+    assert all(set(it.keys()) == {"title"} for it in q2["items"])
+    q3 = M.action_query_results(ctx, {"recipe_id": saved["id"],
+                                      "where": {"title": "香蕉 水果"}})
+    assert q3["ok"] is True and q3["count"] == 1 and q3["items"][0]["link"] == "http://x/1/2"
+    assert M.action_query_results(ctx, {"recipe_id": "nope"})["ok"] is False
+    ds = M.action_dataset_list(ctx, {})
+    assert ds["ok"] is True and ds["datasets"][0]["run_count"] == 1
+    assert ds["datasets"][0]["last_run"]["id"] == run_id
+
+
+def test_monitor_llm_summary(ctx, monkeypatch):
+    ctx.config["llm_diff_summary"] = True
+    ctx.config["notify_url"] = "http://hook.example/notify"
+    state = {"html": _list_html([("甲", "/1"), ("乙", "/2"), ("丙", "/3")])}
+    hooks = []
+
+    def fetch(url, **kw):
+        if url.startswith("http://hook.example"):
+            hooks.append(dict(kw))
+            return _fetch_result(url, '{"ok":true}')
+        return _fetch_result(url, state["html"])
+
+    monkeypatch.setattr(core, "fetch", fetch)
+    saved = M.action_recipe_save(ctx, {"recipe": {
+        "name": "sum", "url": "http://x/", "fields": core.default_fields()}})
+    M.action_monitor(ctx, {"recipe_id": saved["id"]})
+    state["html"] = _list_html([("甲", "/1"), ("乙", "/2"), ("丁", "/4")])
+    ctx.ai_reply = "新增丁，删除丙。"
+    second = M.action_monitor(ctx, {"recipe_id": saved["id"]})
+    assert second["changed"] is True and second["summary"] == "新增丁，删除丙。"
+    assert hooks and hooks[0].get("body", {}).get("summary") == "新增丁，删除丙。"
+
+
+def test_monitor_alert_rules_and_cooldown(ctx, monkeypatch):
+    ctx.config["notify_url"] = "http://hook.example/notify"
+    ctx.config["notify_cooldown_s"] = 300
+    state = {"html": _list_html([("甲", "/1"), ("乙", "/2"), ("丙", "/3")])}
+    hooks = []
+
+    def fetch(url, **kw):
+        if url.startswith("http://hook.example"):
+            hooks.append(dict(kw))
+            return _fetch_result(url, '{"ok":true}')
+        return _fetch_result(url, state["html"])
+
+    monkeypatch.setattr(core, "fetch", fetch)
+    saved = M.action_recipe_save(ctx, {"recipe": {
+        "name": "alert", "url": "http://x/", "fields": core.default_fields(),
+        "alert": {"min_added": 2}}})
+    M.action_monitor(ctx, {"recipe_id": saved["id"]})
+    state["html"] = _list_html([("甲", "/1"), ("乙", "/2"), ("丙", "/3"), ("丁", "/4")])
+    second = M.action_monitor(ctx, {"recipe_id": saved["id"]})
+    assert second["changed"] is True and second["alert"]["trigger"] is False
+    assert second["notified"].get("skipped") is True and hooks == []
+    state["html"] = _list_html([("甲", "/1"), ("乙", "/2"), ("丙", "/3"), ("丁", "/4"),
+                                ("戊", "/5")])
+    third = M.action_monitor(ctx, {"recipe_id": saved["id"], "alert": {"min_added": 1}})
+    assert third["alert"]["trigger"] is True and third["notified"]["ok"] is True
+    assert len(hooks) == 1
+    state["html"] = _list_html([("甲", "/1"), ("乙", "/2"), ("丙", "/3"), ("丁", "/4"),
+                                ("戊", "/5"), ("己", "/6")])
+    fourth = M.action_monitor(ctx, {"recipe_id": saved["id"], "alert": {"min_added": 1}})
+    assert fourth["notified"].get("skipped") is True and "冷却" in fourth["notified"]["reason"]
+    assert len(hooks) == 1
+
+
+def test_monitor_auto_pause_and_resume(ctx, monkeypatch):
+    ctx.config["monitor_fail_pause_after"] = 1
+    state = {"fail": True}
+    calls = []
+
+    def fetch(url, **kw):
+        calls.append(url)
+        return _fetch_result(url, EMPTY if state["fail"] else SAMPLE)
+
+    monkeypatch.setattr(core, "fetch", fetch)
+    saved = M.action_recipe_save(ctx, {"recipe": {
+        "name": "pause", "url": "http://x/", "fields": core.default_fields()}})
+    first = M.action_monitor(ctx, {"recipe_id": saved["id"]})
+    assert first["ok"] is False and first["paused"] is True and first["fail_streak"] == 1
+    assert len(calls) == 1
+    second = M.action_monitor(ctx, {"recipe_id": saved["id"]})
+    assert second["paused"] is True and second["ok"] is False and len(calls) == 1
+    state["fail"] = False
+    third = M.action_monitor(ctx, {"recipe_id": saved["id"], "resume_monitor": True})
+    assert third["ok"] is True and third["paused"] is False and third["count"] == 3
+    assert len(calls) == 2
+
+
+def test_auth_expired_audit(ctx, monkeypatch):
+    M.action_auth_save(ctx, {"name": "shop", "cookies": "sid=1", "domains": "x"})
+    monkeypatch.setattr(core, "fetch",
+                        lambda url, **kw: _fetch_result(url, "", status=401, blocked=True))
+    r = M.capability_fetch(ctx, {"url": "http://x/", "auth": "shop"})
+    assert r["ok"] is False
+    audit = M.action_auth_audit(ctx, {"limit": 10})["audit"]
+    assert any(a["action"] == "expired" and a["host"] == "x" for a in audit)
+
+
+def test_actions_passed_and_cookie_netscape(ctx, monkeypatch):
+    seen = []
+
+    def fetch(url, **kw):
+        seen.append(dict(kw))
+        return _fetch_result(url, SAMPLE)
+
+    monkeypatch.setattr(core, "fetch", fetch)
+    saved = M.action_recipe_save(ctx, {"recipe": {
+        "name": "act", "url": "http://x/", "fields": core.default_fields(),
+        "actions": [{"type": "click", "selector": "button.more"},
+                    {"type": "fill", "selector": "input", "value": "{page}"}]}})
+    assert saved["ok"] is True
+    M.action_extract(ctx, {"recipe_id": saved["id"]})
+    acts = seen[-1].get("actions")
+    assert acts and acts[0]["type"] == "click" and acts[1]["value"] == "1"
+    ns = ".example.com\tTRUE\t/\tFALSE\t1000000000\tsid\tabc\n"
+    r = M.action_auth_save(ctx, {"name": "ns", "cookies": ns, "domains": "example.com"})
+    assert r["ok"] is True and r["profile"]["cookies"] == 1
+    profiles = M.action_auth_list(ctx, {})["profiles"]
+    p = [x for x in profiles if x["name"] == "ns"][0]
+    assert p["expires_at"] == 1000000000.0 and p["expired_cookies"] == 1
+
+
+def test_fixtures_and_quality_history(ctx, monkeypatch):
+    html = _list_html([("甲", "/1"), ("乙", "/2"), ("丙", "/3")])
+    monkeypatch.setattr(core, "fetch", lambda url, **kw: _fetch_result(url, html))
+    saved = M.action_recipe_save(ctx, {"recipe": {
+        "name": "fx", "url": "http://x/", "fields": core.default_fields()}})
+    M.action_extract(ctx, {"recipe_id": saved["id"]})
+    qh = M.action_quality_history(ctx, {"recipe_id": saved["id"]})
+    assert qh["ok"] is True and qh["history"] and qh["history"][0]["rows"] == 3
+    fs = M.action_fixture_save(ctx, {"recipe_id": saved["id"], "name": "demo"})
+    assert fs["ok"] is True and fs["fixture_id"] == "demo.html"
+    fl = M.action_fixture_list(ctx, {})
+    assert fl["ok"] is True and any(f["fixture_id"] == "demo.html" for f in fl["fixtures"])
+    ft = M.action_fixture_test(ctx, {"fixture_id": "demo.html", "recipe_id": saved["id"]})
+    assert ft["ok"] is True and ft["count"] == 3 and ft["items"][0]["title"] == "甲"
+    assert ft["diagnostics"] and ft["quality"]["rows"] == 3
+    fd = M.action_fixture_delete(ctx, {"fixture_id": "demo.html"})
+    assert fd["ok"] is True and fd["deleted"] is True
+
+
 def test_llm_fallback_when_deterministic_empty(ctx, monkeypatch):
     html = "<html><head><title>单页</title></head><body><p>只有一段普通文字</p></body></html>"
     monkeypatch.setattr(core, "fetch", lambda url, **kw: _fetch_result(url, html))

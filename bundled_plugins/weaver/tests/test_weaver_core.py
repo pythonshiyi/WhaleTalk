@@ -343,6 +343,27 @@ def test_validate_pagination_and_ignore():
     assert errs and any("pagination.mode" in e for e in errs)
 
 
+def test_latest_result_and_datasets(tmp_path):
+    st = core.RecipeStore(str(tmp_path))
+    try:
+        saved = st.save_recipe({"name": "ds", "url": "http://x/", "tags": ["t1"],
+                                "fields": core.default_fields()})
+        rid = saved["id"]
+        r1 = st.add_run({"recipe_id": rid, "url": "http://x/", "ok": True, "count": 1})
+        st.save_run_result(r1, rid, [{"a": 1}], keep=5)
+        r2 = st.add_run({"recipe_id": rid, "url": "http://x/", "ok": True, "count": 2,
+                         "engine": "curl_cffi"})
+        st.save_run_result(r2, rid, [{"a": 2}, {"a": 3}], keep=5)
+        latest = st.latest_run_result(rid)
+        assert latest and latest["run_id"] == r2 and len(latest["items"]) == 2
+        assert latest["engine"] == "curl_cffi"
+        ds = st.list_datasets()
+        assert ds and ds[0]["run_count"] == 2 and ds[0]["result_count"] == 2
+        assert ds[0]["last_run"]["id"] == r2 and ds[0]["tags"] == ["t1"]
+    finally:
+        st.close()
+
+
 def test_checkpoint_and_snapshot_pages(tmp_path):
     st = core.RecipeStore(str(tmp_path))
     try:
@@ -548,6 +569,143 @@ def test_fetch_proxy_and_wait_selector(monkeypatch):
                      proxy="socks5://127.0.0.1:1080")
     assert bad["ok"] is False and "代理" in bad["error"]
     assert core.normalize_proxy_url("http://user:pass@127.0.0.1:7890")[0]
+
+
+def test_field_validation_and_quality():
+    html = """<div class="list">
+      <div class="item"><h3>A</h3><span class="price">99.5</span><span class="date">2026-01-02</span></div>
+      <div class="item"><h3>B</h3><span class="price">bad</span><span class="date">not-date</span></div>
+      <div class="item"><h3>C</h3><span class="price">120</span><span class="date">2026/03/04</span></div>
+    </div>"""
+    soup = core.make_soup(html)
+    recipe = {"list": {"selector": ".list > div.item"}, "fields": {
+        "title": {"candidates": [{"kind": "css", "selector": "h3"}],
+                  "validate": {"required": True}},
+        "price": {"candidates": [{"kind": "css", "selector": ".price"}],
+                  "validate": {"type": "number", "min": 1, "max": 1000}},
+        "date": {"candidates": [{"kind": "css", "selector": ".date"}],
+                 "validate": {"type": "date", "on_fail": "clear"}},
+        "code": {"candidates": [{"kind": "css", "selector": ".missing"}],
+                 "validate": {"required": True, "type": "enum", "enum": ["x"],
+                              "on_fail": "clear"}},
+    }}
+    r = core.extract_blocks(soup, recipe)
+    assert r["validation"]["price"]["invalid"] == 1
+    assert r["validation"]["price"]["samples"] == ["bad"]
+    assert r["validation"]["date"]["invalid"] == 1
+    assert r["items"][1]["date"] == ""  # on_fail=clear
+    assert r["validation"]["code"]["invalid"] == 3
+    assert any("price" in s and "校验" in s for s in r["quality"]["suspicious"])
+    assert core.validate_field_value("abc", {"validate": {"type": "regex", "pattern": r"\d+"}})[0] is False
+    assert core.validate_field_value("123", {"validate": {"type": "regex", "pattern": r"\d+"}})[0] is True
+    _, errs = core.validate_recipe({"url": "http://x/", "fields": {
+        "p": {"candidates": [{"kind": "css", "selector": "b"}],
+              "validate": {"type": "enum", "enum": []}}}})
+    assert errs and any("enum" in e for e in errs)
+    rv, errs2 = core.validate_recipe({"url": "http://x/", "fields": {
+        "p": {"candidates": [{"kind": "css", "selector": "b"}],
+              "validate": {"type": "number", "min": 0, "max": 10, "on_fail": "clear"}}}})
+    assert errs2 == [] and rv["fields"]["p"]["validate"]["type"] == "number"
+
+
+def test_alert_rules():
+    diff = {
+        "added": [{"title": "降价手机", "price": "100"}],
+        "removed": [],
+        "changed": [{"key": "k", "old": {"price": "100", "views": "1"},
+                     "new": {"price": "80", "views": "2"}}],
+        "counts": {"added": 1, "removed": 0, "changed": 1, "unchanged": 0},
+        "changed_any": True,
+    }
+    rules, errs = core.normalize_alert_rules({
+        "min_added": 1, "min_changed": 1,
+        "contains": {"field": "title", "pattern": "降价"},
+        "numeric_change": {"field": "price", "min_pct": 10},
+    })
+    assert errs == [] and rules["min_added"] == 1
+    a = core.evaluate_alert(diff, rules)
+    assert a["trigger"] is True and len(a["reasons"]) >= 3
+    a2 = core.evaluate_alert(diff, {"min_added": 2})
+    assert a2["trigger"] is False and a2["failed"]
+    assert core.evaluate_alert(diff, {"fields": ["price"]})["trigger"] is True
+    a4 = core.evaluate_alert({
+        "added": [], "removed": [],
+        "changed": [{"key": "x", "old": {"views": "1"}, "new": {"views": "2"}}],
+        "changed_any": True}, {"fields": ["price"]})
+    assert a4["trigger"] is False
+    _, e2 = core.normalize_alert_rules({"min_added": "x", "contains": {"pattern": ""}})
+    assert len(e2) >= 2
+    rv, errs2 = core.validate_recipe({"url": "http://x/", "alert": {
+        "min_added": 1, "fields": ["price"]}})
+    assert errs2 == [] and rv["alert"]["min_added"] == 1
+
+
+def test_actions_dsl_validate_and_pass(monkeypatch):
+    r, errs = core.validate_recipe({"url": "http://x/", "actions": [
+        {"type": "click", "selector": "button.more"},
+        {"type": "wait_selector", "selector": ".item", "timeout_ms": 2000},
+        {"type": "wait_ms", "ms": 300},
+        {"type": "scroll", "times": 2},
+        {"type": "fill", "selector": "input", "value": "手机"},
+        {"type": "select", "selector": "select", "value": "1"},
+    ]})
+    assert errs == [] and len(r["actions"]) == 6
+    assert r["actions"][1]["timeout_ms"] == 2000 and r["actions"][3]["times"] == 2
+    _, errs2 = core.validate_recipe({"url": "http://x/", "actions": [
+        {"type": "eval", "code": "alert(1)"}, {"type": "click"}]})
+    assert len(errs2) >= 2
+    monkeypatch.setattr(wf, "check_url", lambda url, allow_private=False: "")
+    captured = {}
+
+    def fake_pw(url, headers, cookies, timeout, **kw):
+        captured.update(kw)
+        return 200, "<html>ok</html>", url, "text/html"
+
+    monkeypatch.setattr(wf, "_fetch_playwright", fake_pw)
+    res = core.fetch("http://example.com/", engine="playwright", actions=r["actions"])
+    assert res["ok"] is True and captured.get("actions") == r["actions"]
+
+
+def test_cookie_netscape_and_expiries(tmp_path):
+    ns = ("# Netscape HTTP Cookie File\n"
+          ".example.com\tTRUE\t/\tFALSE\t1800000000\tsid\tabc\n"
+          "#HttpOnly_.example.com\tTRUE\t/\tTRUE\t1900000000\ttok\txyz\n")
+    assert core.normalize_cookies(ns) == {"sid": "abc", "tok": "xyz"}
+    exp = core.cookie_expiries(ns)
+    assert exp["sid"] == 1800000000.0 and exp["tok"] == 1900000000.0
+    arr = [{"name": "sid", "value": "abc", "expirationDate": 1800000000},
+           {"name": "tok", "value": "x", "expirationDate": 1900000000000}]
+    assert core.normalize_cookies(arr) == {"sid": "abc", "tok": "x"}
+    ex2 = core.cookie_expiries(arr)
+    assert ex2["sid"] == 1800000000.0 and ex2["tok"] == 1900000000.0
+    st = core.AuthStore(str(tmp_path))
+    st.save("demo", cookies={"sid": "abc"}, domains="example.com",
+            cookie_expiry={"sid": 1000000000})
+    p = st.list_profiles()[0]
+    assert p["expires_at"] == 1000000000.0 and p["expired_cookies"] == 1
+
+
+def test_diagnostics_and_quality_history(tmp_path):
+    soup = core.make_soup(SAMPLE_HTML)
+    recipe = {"list": {"selector": ".list > div.item"}, "fields": {
+        "title": {"candidates": [{"kind": "css", "selector": ".gone", "attr": "text"},
+                                 {"kind": "css", "selector": "h3", "attr": "text"}]},
+        "price": {"candidates": [{"kind": "anchor", "text": "价格", "pick": "next"}]}}}
+    r = core.extract_blocks(soup, recipe)
+    diag = r["diagnostics"]
+    assert diag["title"]["1"]["hits"] == 3 and diag["title"]["1"]["hit_rate"] == 1.0
+    assert "商品甲" in diag["title"]["1"]["samples"]
+    st = core.RecipeStore(str(tmp_path))
+    try:
+        st.add_quality_history("r1", {"rows": 3, "score": 0.9}, keep=2)
+        st.add_quality_history("r1", {"rows": 3, "score": 0.8}, keep=2)
+        st.add_quality_history("r1", {"rows": 3, "score": 0.7}, keep=2)
+        hist = st.list_quality_history("r1", 10)
+        assert len(hist) == 2 and hist[0]["score"] == 0.7 and hist[1]["score"] == 0.8
+        st.save_quality("r1", {"rows": 3, "score": 0.9})
+        assert st.get_quality("r1")["score"] == 0.9
+    finally:
+        st.close()
 
 
 def test_url_guard_blocks_ssrf(monkeypatch):
