@@ -816,7 +816,7 @@ def test_bundled_weaver_is_second_default_plugin_and_valid():
     assert "wish_master" in dirs and "weaver" in dirs
     ok, errs, manifest = ps.validate_plugin_dir(os.path.join(root, "weaver"))
     assert ok, errs
-    assert manifest["id"] == "weaver" and manifest["version"] == "1.1.0"
+    assert manifest["id"] == "weaver" and manifest["version"] == "1.3.0"
     caps = manifest["contributes"]["capabilities"]
     names = {c["name"] for c in caps}
     assert {"p_weaver_fetch", "p_weaver_run", "p_weaver_login", "p_weaver_diff"} <= names

@@ -41,6 +41,7 @@
       <button id="btnExtract" class="btn primary" type="button">抽取一次</button>
       <button id="btnRun" class="btn" type="button">分页采集</button>
       <button id="btnMonitor" class="btn" type="button" title="与上次快照对比新增/删除/变更">对比变更</button>
+      <button id="btnCancel" class="btn small hidden" type="button" title="取消正在运行的分页采集">取消任务</button>
     </div>
     <div id="status" class="status">填 URL → 探测看状态 → 识别结构看预览 → 抽取 / 分页采集</div>
 
@@ -58,6 +59,7 @@
         <b id="resultTitle">结果</b>
         <span id="resultInfo" class="hint"></span>
         <button id="btnExport" class="btn small" type="button">导出 CSV</button>
+        <button id="btnExportJson" class="btn small" type="button">导出 JSON</button>
       </div>
       <div class="tablewrap"><table id="resultTable"></table></div>
     </div>
@@ -66,7 +68,12 @@
 
   <!-- 配方 -->
   <section id="tab-recipes" class="panel">
-    <div class="row"><button id="btnRefreshRecipes" class="btn" type="button">刷新</button></div>
+    <div class="row">
+      <button id="btnRefreshRecipes" class="btn" type="button">刷新</button>
+      <button id="btnExportRecipes" class="btn" type="button" title="把全部配方导出为 JSON">导出配方</button>
+      <button id="btnImportRecipes" class="btn" type="button" title="从导出文件导入配方（默认生成新 id）">导入配方</button>
+      <input id="recipeImportFile" type="file" accept=".json,application/json" class="hidden">
+    </div>
     <div id="recipeList" class="list"></div>
   </section>
 
@@ -77,6 +84,7 @@
       <input id="authCookie" type="text" placeholder="Cookie 头：a=1; b=2   或粘贴 [{&quot;name&quot;:&quot;sid&quot;,&quot;value&quot;:&quot;...&quot;}]">
     </div>
     <div class="row">
+      <input id="authDomains" type="text" placeholder="适用域名（必填）：example.com, *.example.com" style="max-width:260px">
       <input id="authHeaders" type="text" placeholder="额外请求头 JSON（可选）：{&quot;Referer&quot;:&quot;https://...&quot;}">
       <button id="btnAuthSave" class="btn primary" type="button">保存登录态</button>
     </div>
