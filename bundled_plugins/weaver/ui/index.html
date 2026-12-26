@@ -19,6 +19,7 @@
     <nav class="tabs">
       <button class="tab on" data-tab="collect" type="button">采集台</button>
       <button class="tab" data-tab="recipes" type="button">配方</button>
+      <button class="tab" data-tab="history" type="button">运行记录</button>
       <button class="tab" data-tab="auth" type="button">登录态</button>
     </nav>
   </header>
@@ -36,8 +37,10 @@
         <option value="">— 从配方载入（可选） —</option>
       </select>
       <input id="pages" type="text" placeholder="页码 1-3" value="1" style="max-width:110px">
+      <label title="从上次中断的断点继续采集" style="display:flex;align-items:center;gap:4px;font-size:12px;cursor:pointer"><input id="resumeRun" type="checkbox">续采</label>
       <button id="btnProbe" class="btn" type="button">探测</button>
       <button id="btnDiscover" class="btn" type="button">识别结构</button>
+      <button id="btnDiscoverJson" class="btn" type="button" title="用浏览器捕获页面 XHR/fetch JSON 接口并生成配方草稿">捕获接口</button>
       <button id="btnExtract" class="btn primary" type="button">抽取一次</button>
       <button id="btnRun" class="btn" type="button">分页采集</button>
       <button id="btnMonitor" class="btn" type="button" title="与上次快照对比新增/删除/变更">对比变更</button>
@@ -48,6 +51,7 @@
     <div id="draftBox" class="card hidden">
       <div class="cardhead">
         <b>结构草稿</b>
+        <input id="recipeTags" type="text" placeholder="标签（逗号分隔）" style="max-width:170px;flex:0 1 170px">
         <span id="draftInfo" class="hint"></span>
         <button id="btnSaveRecipe" class="btn primary small" type="button">保存为配方</button>
       </div>
@@ -57,7 +61,10 @@
     <div id="resultBox" class="card hidden">
       <div class="cardhead">
         <b id="resultTitle">结果</b>
+        <input id="resultFilter" type="text" placeholder="筛选结果…" style="max-width:180px;flex:0 1 180px">
         <span id="resultInfo" class="hint"></span>
+        <button id="btnPrevPage" class="btn small" type="button" title="上一页">上一页</button>
+        <button id="btnNextPage" class="btn small" type="button" title="下一页">下一页</button>
         <button id="btnExport" class="btn small" type="button">导出 CSV</button>
         <button id="btnExportJson" class="btn small" type="button">导出 JSON</button>
       </div>
@@ -69,12 +76,31 @@
   <!-- 配方 -->
   <section id="tab-recipes" class="panel">
     <div class="row">
+      <input id="recipeSearch" type="text" placeholder="搜索配方名 / URL / 标签…" style="max-width:240px">
       <button id="btnRefreshRecipes" class="btn" type="button">刷新</button>
       <button id="btnExportRecipes" class="btn" type="button" title="把全部配方导出为 JSON">导出配方</button>
       <button id="btnImportRecipes" class="btn" type="button" title="从导出文件导入配方（默认生成新 id）">导入配方</button>
       <input id="recipeImportFile" type="file" accept=".json,application/json" class="hidden">
     </div>
     <div id="recipeList" class="list"></div>
+    <div id="recipeHistoryBox" class="card hidden">
+      <div class="cardhead">
+        <b>配方历史</b>
+        <span id="recipeHistoryInfo" class="hint"></span>
+        <button id="btnCloseHistory" class="btn small" type="button">关闭</button>
+      </div>
+      <div id="recipeHistoryList" class="list"></div>
+      <pre id="recipeDiffLog" class="log hidden"></pre>
+    </div>
+  </section>
+
+  <!-- 运行记录 -->
+  <section id="tab-history" class="panel">
+    <div class="row">
+      <button id="btnRefreshHistory" class="btn" type="button">刷新</button>
+      <span id="historyInfo" class="hint"></span>
+    </div>
+    <div id="historyList" class="list"></div>
   </section>
 
   <!-- 登录态 -->
@@ -92,6 +118,14 @@
     <div class="row">
       <input id="verifyUrl" type="text" placeholder="验证会话：输入一个需要登录的 URL">
       <button id="btnAuthVerify" class="btn" type="button">用选中档案验证</button>
+    </div>
+    <div class="card">
+      <div class="cardhead">
+        <b>最近凭据审计</b>
+        <span id="authAuditInfo" class="hint"></span>
+        <button id="btnRefreshAudit" class="btn small" type="button">刷新</button>
+      </div>
+      <div id="authAuditList" class="list"></div>
     </div>
   </section>
 

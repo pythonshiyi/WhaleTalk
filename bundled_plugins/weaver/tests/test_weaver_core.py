@@ -5,12 +5,15 @@ from __future__ import annotations
 import os
 import sys
 
+import pytest
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PLUGIN_DIR = os.path.dirname(_HERE)
 if _PLUGIN_DIR not in sys.path:
     sys.path.insert(0, _PLUGIN_DIR)
 
 import weaver_core as core  # noqa: E402
+import weaver_fetch as wf  # noqa: E402
 
 SAMPLE_HTML = """<html><head><title>测试页</title></head><body>
 <div class="list">
@@ -198,10 +201,10 @@ def test_validate_recipe():
 
 
 def test_retry_after_and_retry(monkeypatch):
-    monkeypatch.setattr(core, "check_url", lambda url, allow_private=False: "")
+    monkeypatch.setattr(wf, "check_url", lambda url, allow_private=False: "")
     calls = []
 
-    def engine(url, headers, cookies, timeout):
+    def engine(url, headers, cookies, timeout, max_bytes=5000000):
         calls.append(url)
         if len(calls) == 1:
             return 429, "<html>too many requests</html>", url, "text/html", {"retry-after": "0"}
@@ -214,10 +217,343 @@ def test_retry_after_and_retry(monkeypatch):
     assert core._retry_delay_s(1, {}) == 3.0
 
 
+def test_json_api_extract_and_heal():
+    payload = {"data": {"items": [
+        {"name": "甲", "url": "/p/1", "offers": {"price": 9}},
+        {"name": "乙", "url": "/p/2", "offers": {"price": 10}},
+        {"name": "丙", "url": "/p/3", "offers": {"price": 11}},
+    ]}}
+    assert core.json_get_path(payload, "data.items[0].offers.price") == 9
+    recipe = {
+        "source": "json_api", "url": "http://example.com/api", "json": {"path": "data.items"},
+        "fields": {
+            "title": {"candidates": [{"kind": "json", "path": "name"}]},
+            "link": {"type": "url", "candidates": [{"kind": "json", "path": "url"}]},
+            "price": {"candidates": [{"kind": "json", "path": "nope"},
+                                     {"kind": "json", "path": "offers.price"}]},
+        },
+    }
+    r = core.extract_json_blocks(payload, recipe, base_url="http://example.com/page")
+    assert r["count"] == 3 and r["items"][0]["link"] == "http://example.com/p/1"
+    assert r["items"][1]["price"] == "10" and r["used_fields"]["price"] == 1
+    changes = core.learn_from_result(recipe, r)
+    assert changes and recipe["fields"]["price"]["candidates"][0]["path"] == "offers.price"
+
+
+def test_json_extract_miss_and_bad_json():
+    r = core.extract_json_blocks("not json", {"source": "json_api", "fields": {}})
+    assert r["count"] == 0 and r["events"][0]["type"] == "json_parse_error"
+    r2 = core.extract_json_blocks({"data": {}}, {
+        "source": "json_api", "json": {"path": "data.items"}, "fields": {}})
+    assert r2["count"] == 0 and r2["events"][0]["type"] == "json_miss"
+
+
+def test_capture_json_candidates_and_infer_fields():
+    payload = {"props": {"products": [
+        {"name": "A", "url": "/a", "price": 1, "desc": "x", "extra": 5},
+        {"name": "B", "url": "/b", "price": 2, "desc": "y", "extra": 6},
+        {"name": "C", "url": "/c", "price": 3, "desc": "z", "extra": 7},
+    ]}}
+    cands = core._find_json_candidates(payload)
+    assert cands and cands[0]["path"] == "props.products" and cands[0]["count"] == 3
+    fields = core.infer_json_fields(cands[0]["rows"])
+    assert fields["title"]["candidates"][0]["path"] == "name"
+    assert fields["link"]["type"] == "url"
+    assert fields["price"]["candidates"][0]["path"] == "price"
+    draft = core.build_json_recipe_draft(
+        "http://x/", "http://x/api", "props.products", cands[0]["rows"])
+    assert draft["source"] == "json_api" and draft["json"]["path"] == "props.products"
+    normalized, errs = core.validate_recipe({**draft, "name": "n"})
+    assert errs == [] and normalized["source"] == "json_api"
+
+
+def test_validate_json_api_recipe():
+    _, errs = core.validate_recipe({"url": "http://x/", "source": "json_api",
+                                    "fields": {"t": {"candidates": [{"kind": "css", "selector": "a"}]}}})
+    assert errs
+    r, errs = core.validate_recipe({"url": "http://x/", "source": "json_api",
+                                    "json": "data.items", "fields": {"t": "name"}})
+    assert errs == [] and r["fields"]["t"]["candidates"][0] == {"kind": "json", "path": "name"}
+    _, errs = core.validate_recipe({"url": "http://x/", "source": "json_api",
+                                    "fields": {"t": {"candidates": [{"kind": "json"}]}}})
+    assert errs and any("path" in e for e in errs)
+
+
+def test_response_limits_and_content_type():
+    assert core.is_textual_content_type("text/html; charset=utf-8") is True
+    assert core.is_textual_content_type("application/json") is True
+    assert core.is_textual_content_type("image/png") is False
+    assert core.is_textual_content_type("application/pdf") is False
+    assert core._decode_bytes("中文".encode("gb18030"), "text/html; charset=gb18030") == "中文"
+    data, trunc = core._read_limited_bytes([b"abc", b"def"], 1024)
+    assert data == b"abcdef" and trunc is False
+    data, trunc = core._read_limited_bytes([b"a" * 600, b"b" * 600], 1024)
+    assert len(data) == 1024 and trunc is True
+    text, cut = core._cap_text_bytes("x" * 2000, 1024)
+    assert cut is True and len(text) == 1024
+    assert core.is_blocked(200, '{"captcha": false}') == (False, "")
+
+
+def test_fetch_marks_truncated_and_rejects_binary(monkeypatch):
+    monkeypatch.setattr(wf, "check_url", lambda url, allow_private=False: "")
+
+    def trunc_engine(url, headers, cookies, timeout, max_bytes=5000000):
+        return 200, "<html>cut</html>", url, "text/html", {
+            "content-type": "text/html", "x-weaver-truncated": "1"}
+
+    monkeypatch.setitem(core._ENGINES, "curl_cffi", trunc_engine)
+    res = core.fetch("http://example.com/", engine="curl_cffi")
+    assert res["ok"] is True and res["truncated_response"] is True
+
+    def bin_engine(url, headers, cookies, timeout, max_bytes=5000000):
+        return 200, "", url, "image/png", {"content-type": "image/png"}
+
+    monkeypatch.setitem(core._ENGINES, "curl_cffi", bin_engine)
+    res2 = core.fetch("http://example.com/a.png", engine="curl_cffi")
+    assert res2["ok"] is False and "非文本内容类型" in res2["error"]
+
+
+def test_pagination_helpers_and_ignore_diff():
+    soup = core.make_soup('<html><body><a rel="next" href="/page/2">下一页</a></body></html>')
+    assert core.suggest_pagination(soup) == {"mode": "next"}
+    assert core.find_next_link(soup, {}, "http://x/list") == "http://x/page/2"
+    soup2 = core.make_soup('<a class="n" href="/p2">下一页</a>')
+    assert core.find_next_link(
+        soup2, {"pagination": {"mode": "next", "selector": "a.n"}}, "http://x/") == "http://x/p2"
+    assert core.pagination_mode({"pagination": "next"}) == "next"
+    assert core.pagination_mode({}) == "page"
+    old = [{"title": "A", "link": "http://x/1", "views": "10"}]
+    new = [{"title": "A", "link": "http://x/1", "views": "99"}]
+    assert core.diff_items(old, new)["changed_any"] is True
+    assert core.diff_items(old, new, ignore_fields=["views"])["changed_any"] is False
+    old2 = [{"title": "A", "link": "http://x/1", "text": "阅读 10 次"}]
+    new2 = [{"title": "A", "link": "http://x/1", "text": "阅读 25 次"}]
+    assert core.diff_items(old2, new2, ignore_patterns=[r"\d+\s*次"])["changed_any"] is False
+
+
+def test_validate_pagination_and_ignore():
+    r, errs = core.validate_recipe({"url": "http://x/", "pagination": "next",
+                                    "ignore_fields": "views, likes",
+                                    "tags": "电商, 价格",
+                                    "ignore_patterns": r"\d+次"})
+    assert errs == [] and r["pagination"]["mode"] == "next"
+    assert r["ignore_fields"] == ["views", "likes"] and r["ignore_patterns"] == [r"\d+次"]
+    assert r["tags"] == ["电商", "价格"]
+    _, errs = core.validate_recipe({"url": "http://x/", "pagination": {"mode": "bogus"}})
+    assert errs and any("pagination.mode" in e for e in errs)
+
+
+def test_checkpoint_and_snapshot_pages(tmp_path):
+    st = core.RecipeStore(str(tmp_path))
+    try:
+        st.save_checkpoint("k1", {"items": [{"a": 1}], "pages_done": [1], "cursor": "c2"},
+                           recipe_id="r1")
+        ck = st.get_checkpoint("k1")
+        assert ck["items"] == [{"a": 1}] and ck["cursor"] == "c2"
+        assert st.delete_checkpoint("k1") is True and st.get_checkpoint("k1") is None
+        pages = {
+            "1": {"items": [{"t": "a"}], "etag": "e1", "last_modified": "l1", "next_url": ""},
+            "2": {"items": [{"t": "b"}], "etag": "e2", "last_modified": "",
+                  "next_url": "http://x/3"},
+        }
+        st.save_snapshot("r1", [{"t": "a"}, {"t": "b"}], etag="e1", pages=pages)
+        snap = st.get_snapshot("r1")
+        assert len(snap["items"]) == 2 and snap["pages"]["2"]["etag"] == "e2"
+        assert snap["pages"]["2"]["next_url"] == "http://x/3"
+    finally:
+        st.close()
+
+
+def test_field_transforms_and_quality():
+    soup = core.make_soup(SAMPLE_HTML)
+    recipe = {"list": {"selector": ".list > div.item"}, "fields": {
+        "price": {"candidates": [{"kind": "css", "selector": "b"}],
+                  "transform": [{"op": "number", "decimals": 2}, {"op": "prefix", "value": "¥"}]},
+        "label": {"candidates": [{"kind": "css", "selector": ".lab"}],
+                  "transform": [{"op": "lower"},
+                                {"op": "replace", "pattern": "价格", "repl": "PRICE"}]},
+        "missing": {"candidates": [{"kind": "css", "selector": ".none"}],
+                    "transform": [{"op": "default", "value": "N/A"}]},
+    }}
+    r = core.extract_blocks(soup, recipe)
+    assert r["items"][0]["price"] == "¥99.50"
+    assert r["items"][0]["label"] == "PRICE"
+    assert all(it["missing"] == "N/A" for it in r["items"])
+    items = [{"title": "A", "link": "http://x/1"}, {"title": "A", "link": "nope"},
+             {"title": "A", "link": "bad"}]
+    q = core.compute_quality(items, {"title": {"type": "text"}, "link": {"type": "url"}})
+    assert q["rows"] == 3 and 0.0 <= q["score"] <= 1.0
+    assert any("title" in s and "相同" in s for s in q["suspicious"])
+    assert any("link" in s and "URL" in s for s in q["suspicious"])
+
+
+def test_table_draft_and_validate_transforms():
+    html = """<table id="t"><thead><tr><th>名称</th><th>价格</th><th>链接</th></tr></thead>
+    <tbody>
+      <tr><td>A</td><td>1</td><td><a href="/a">看</a></td></tr>
+      <tr><td>B</td><td>2</td><td><a href="/b">看</a></td></tr>
+    </tbody></table>"""
+    soup = core.make_soup(html)
+    d = core.extract_table_draft(soup)
+    assert d and d["selector"] == "#t > tbody > tr" and d["count"] == 2
+    assert "名称" in d["fields"] and d["fields"]["链接"]["type"] == "url"
+    r = core.extract_blocks(soup, {"list": {"selector": d["selector"]}, "fields": d["fields"]},
+                            base_url="http://x/")
+    assert r["items"][0]["名称"] == "A"
+    assert r["items"][1]["链接"] == "http://x/b"
+    _, errs = core.validate_recipe({"url": "http://x/", "fields": {
+        "p": {"candidates": [{"kind": "css", "selector": "b"}],
+              "transforms": [{"op": "number", "decimals": 2}, {"op": "bad"}]}}})
+    assert errs and any("op" in e for e in errs)
+    r2, errs2 = core.validate_recipe({"url": "http://x/", "fields": {
+        "p": {"candidates": [{"kind": "css", "selector": "b"}],
+              "transform": [{"op": "number"}]}}})
+    assert errs2 == [] and r2["fields"]["p"]["transform"][0]["op"] == "number"
+
+
+def test_quality_baseline_store(tmp_path):
+    st = core.RecipeStore(str(tmp_path))
+    try:
+        assert st.get_quality("r1") is None
+        assert st.save_quality("r1", {"rows": 3, "score": 0.9}) is True
+        q = st.get_quality("r1")
+        assert q and q["score"] == 0.9 and q["updated_at"]
+    finally:
+        st.close()
+
+
+def test_auth_store_encrypted_and_audit(tmp_path):
+    st = core.AuthStore(str(tmp_path), encrypt=True)
+    st.save("shop", cookies={"sid": "secretcookie"}, domains="example.com")
+    st.add_audit("shop", "use", "example.com", "test")
+    raw = open(os.path.join(str(tmp_path), "auth.json"), encoding="utf-8").read()
+    if core.auth_crypto_available():
+        assert "secretcookie" not in raw and '"encrypted": true' in raw
+    st2 = core.AuthStore(str(tmp_path), encrypt=True)
+    assert st2.get("shop")["cookies"]["sid"] == "secretcookie"
+    audit = st2.list_audit(5)
+    assert audit and audit[0]["action"] == "use" and audit[0]["host"] == "example.com"
+    # 损坏密文时解密失败：读取为空且拒绝覆盖写入
+    with open(os.path.join(str(tmp_path), "auth.json"), "w", encoding="utf-8") as f:
+        f.write('{"v":2,"encrypted":true,"blob":"dpapi:bad"}')
+    st3 = core.AuthStore(str(tmp_path), encrypt=True)
+    assert st3.get("shop") is None
+    with pytest.raises(ValueError):
+        st3.save("x", cookies={"a": "b"})
+
+
+def test_run_result_persistence(tmp_path):
+    st = core.RecipeStore(str(tmp_path))
+    try:
+        r1 = st.add_run({"recipe_id": "r1", "url": "http://x/", "ok": True, "count": 2})
+        r2 = st.add_run({"recipe_id": "r1", "url": "http://x/", "ok": True, "count": 1})
+        assert r1 and r2 > r1
+        st.save_run_result(r1, "r1", [{"a": 1}, {"a": 2}], keep=5)
+        st.save_run_result(r2, "r1", [{"b": 1}], keep=5)
+        assert len(st.get_run_result(r1)["items"]) == 2
+        runs = st.list_runs(10, recipe_id="r1")
+        assert runs[0]["id"] == r2 and runs[0]["has_result"] == 1
+        # 保留条数收紧后旧结果被清理
+        st.save_run_result(r2, "r1", [{"b": 2}], keep=1)
+        assert st.get_run_result(r1) is None
+        assert st.get_run_result(r2)["items"] == [{"b": 2}]
+        assert st.get_run_result(999999) is None
+    finally:
+        st.close()
+
+
+def test_describe_recipe_changes():
+    old = {"list": {"selector": ".old"}, "fields": {
+        "title": {"candidates": [{"kind": "css", "selector": "h3"}]}, "x": {}}}
+    new = {"list": {"selector": ".new"}, "fields": {
+        "title": {"candidates": [{"kind": "css", "selector": "h2"}]}, "y": {}}}
+    changes = core.describe_recipe_changes(old, new)
+    assert any(c.startswith("list:") for c in changes)
+    assert any("候选" in c for c in changes)
+    assert any("移除字段 x" in c for c in changes)
+    assert any("新增字段 y" in c for c in changes)
+
+
+def test_fetch_post_body_and_redirect(monkeypatch):
+    monkeypatch.setattr(wf, "check_url", lambda url, allow_private=False: "")
+    calls = []
+
+    def engine(url, headers, cookies, timeout, max_bytes=5000000,
+               method="GET", body=None, content_type="json"):
+        calls.append((method, body, content_type))
+        return 200, '{"ok":true}', url, "application/json", {"content-type": "application/json"}
+
+    monkeypatch.setitem(core._ENGINES, "curl_cffi", engine)
+    res = core.fetch("http://example.com/api", engine="curl_cffi",
+                     method="POST", body={"page": 2}, content_type="json")
+    assert res["ok"] is True and calls == [("POST", {"page": 2}, "json")]
+
+    calls.clear()
+
+    def redir(url, headers, cookies, timeout, max_bytes=5000000,
+              method="GET", body=None, content_type="json"):
+        calls.append((method, body))
+        if len(calls) == 1:
+            return 303, "", url, "text/html", {"location": "/next"}
+        return 200, "ok", url, "text/html", {}
+
+    monkeypatch.setitem(core._ENGINES, "curl_cffi", redir)
+    res2 = core.fetch("http://example.com/api", engine="curl_cffi",
+                      method="POST", body={"a": 1})
+    assert res2["ok"] is True
+    assert calls[0] == ("POST", {"a": 1}) and calls[1] == ("GET", None)
+    _, errs = core.validate_recipe({"url": "http://x/", "request": {"method": "PUT"}})
+    assert errs and any("request.method" in e for e in errs)
+    r, errs2 = core.validate_recipe({"url": "http://x/", "request": {
+        "method": "POST", "body": {"page": "{page}"}}})
+    assert errs2 == [] and r["request"]["method"] == "POST"
+    assert r["request"]["body"] == {"page": "{page}"}
+    _, errs3 = core.validate_recipe({"url": "http://x/", "request": {
+        "headers": {"Cookie": "a=1"}}})
+    assert errs3 and any("Cookie" in e or "cookie" in e for e in errs3)
+    _, errs4 = core.validate_recipe({"url": "http://x/", "request": {
+        "headers": {"X-Test": "a\nb"}}})
+    assert errs4
+    r2, errs5 = core.validate_recipe({"url": "http://x/", "request": {
+        "headers": {"X-Api": "1"}}})
+    assert errs5 == [] and r2["request"]["headers"] == {"X-Api": "1"}
+
+
+def test_fetch_proxy_and_wait_selector(monkeypatch):
+    monkeypatch.setattr(wf, "check_url", lambda url, allow_private=False: "")
+    captured = {}
+
+    def fake_pw(url, headers, cookies, timeout, **kw):
+        captured.update(kw)
+        return 200, "<html>ok</html>", url, "text/html"
+
+    monkeypatch.setattr(wf, "_fetch_playwright", fake_pw)
+    res = core.fetch("http://example.com/", engine="playwright",
+                     wait_selector="#app", proxy="http://127.0.0.1:7890")
+    assert res["ok"] is True
+    assert captured.get("wait_selector") == "#app"
+    assert captured.get("proxy") == "http://127.0.0.1:7890"
+
+    seen = {}
+
+    def engine(url, headers, cookies, timeout, max_bytes=5000000,
+               method="GET", body=None, content_type="json", proxy=""):
+        seen["proxy"] = proxy
+        return 200, "ok", url, "text/html", {}
+
+    monkeypatch.setitem(core._ENGINES, "curl_cffi", engine)
+    r = core.fetch("http://example.com/", engine="curl_cffi", proxy="http://127.0.0.1:7890")
+    assert r["ok"] is True and seen["proxy"] == "http://127.0.0.1:7890"
+    bad = core.fetch("http://example.com/", engine="curl_cffi",
+                     proxy="socks5://127.0.0.1:1080")
+    assert bad["ok"] is False and "代理" in bad["error"]
+    assert core.normalize_proxy_url("http://user:pass@127.0.0.1:7890")[0]
+
+
 def test_url_guard_blocks_ssrf(monkeypatch):
     called = []
 
-    def fake_engine(url, headers, cookies, timeout):
+    def fake_engine(url, headers, cookies, timeout, max_bytes=5000000):
         called.append(url)
         return 200, "<html>ok</html>", url, "text/html", {}
 
@@ -235,10 +571,10 @@ def test_url_guard_blocks_ssrf(monkeypatch):
 
 
 def test_redirect_targets_are_validated_and_cookies_dropped(monkeypatch):
-    monkeypatch.setattr(core, "check_url", lambda url, allow_private=False: "")
+    monkeypatch.setattr(wf, "check_url", lambda url, allow_private=False: "")
     calls = []
 
-    def engine(url, headers, cookies, timeout):
+    def engine(url, headers, cookies, timeout, max_bytes=5000000):
         calls.append((url, dict(cookies or {})))
         if len(calls) == 1:
             return 302, "", url, "text/html", {"location": "https://other.example/next"}
@@ -255,7 +591,7 @@ def test_redirect_targets_are_validated_and_cookies_dropped(monkeypatch):
 def test_redirect_to_private_blocked(monkeypatch):
     calls = []
 
-    def engine(url, headers, cookies, timeout):
+    def engine(url, headers, cookies, timeout, max_bytes=5000000):
         calls.append(url)
         return 302, "", url, "text/html", {"location": "http://127.0.0.1:8745/x"}
 
@@ -298,6 +634,7 @@ def test_recipe_store(tmp_path):
         assert st.list_runs(5)[0]["count"] == 3
         assert "title" in st.list_healing(5)[0]["detail"]
         assert st.stats()["healing_events"] == 1
+        assert st.stats()["schema_version"] >= 4
         assert st.delete_recipe(rid) is True
         assert st.count_recipes() == 0
     finally:
@@ -325,14 +662,14 @@ def test_recipe_revisions_and_rollback(tmp_path):
 
 
 def test_fetch_engine_ladder_fallback(monkeypatch):
-    monkeypatch.setattr(core, "check_url", lambda url, allow_private=False: "")
+    monkeypatch.setattr(wf, "check_url", lambda url, allow_private=False: "")
     calls = []
 
-    def bad(url, headers, cookies, timeout):
+    def bad(url, headers, cookies, timeout, max_bytes=5000000):
         calls.append("curl_cffi")
         raise RuntimeError("boom")
 
-    def good(url, headers, cookies, timeout):
+    def good(url, headers, cookies, timeout, max_bytes=5000000):
         calls.append("httpx")
         return 200, "<html><title>ok</title></html>", url, "text/html", {}
 
@@ -345,14 +682,14 @@ def test_fetch_engine_ladder_fallback(monkeypatch):
 
 
 def test_blocked_engine_falls_through(monkeypatch):
-    monkeypatch.setattr(core, "check_url", lambda url, allow_private=False: "")
+    monkeypatch.setattr(wf, "check_url", lambda url, allow_private=False: "")
     calls = []
 
-    def blocked(url, headers, cookies, timeout):
+    def blocked(url, headers, cookies, timeout, max_bytes=5000000):
         calls.append("curl_cffi")
         return 403, "<html>forbidden</html>", url, "text/html", {}
 
-    def good(url, headers, cookies, timeout):
+    def good(url, headers, cookies, timeout, max_bytes=5000000):
         calls.append("httpx")
         return 200, "<html>ok</html>", url, "text/html", {}
 
@@ -373,11 +710,11 @@ def test_looks_like_spa_detection():
 
 
 def test_fetch_auto_falls_back_to_playwright_for_spa(monkeypatch):
-    monkeypatch.setattr(core, "check_url", lambda url, allow_private=False: "")
+    monkeypatch.setattr(wf, "check_url", lambda url, allow_private=False: "")
     shell = '<html><body><div id="app"></div><script src="app.js"></script></body></html>'
     calls = []
 
-    def http_engine(url, headers, cookies, timeout):
+    def http_engine(url, headers, cookies, timeout, max_bytes=5000000):
         calls.append("http")
         return 200, shell, url, "text/html", {}
 
@@ -386,7 +723,7 @@ def test_fetch_auto_falls_back_to_playwright_for_spa(monkeypatch):
         return 200, "<html><title>渲染后</title><body>完整正文 " + "内容" * 80 + "</body></html>", url, "text/html"
 
     monkeypatch.setitem(core._ENGINES, "curl_cffi", http_engine)
-    monkeypatch.setattr(core, "_fetch_playwright", fake_pw)
+    monkeypatch.setattr(wf, "_fetch_playwright", fake_pw)
     res = core.fetch("http://example.com/", timeout=1, render_fallback=True)
     assert res["engine"] == "playwright" and res["rendered_from"] == "curl_cffi"
     assert core.page_title(res["html"]) == "渲染后"
@@ -394,21 +731,21 @@ def test_fetch_auto_falls_back_to_playwright_for_spa(monkeypatch):
 
 
 def test_playwright_engine_explicit(monkeypatch):
-    monkeypatch.setattr(core, "check_url", lambda url, allow_private=False: "")
+    monkeypatch.setattr(wf, "check_url", lambda url, allow_private=False: "")
 
     def fake_pw(url, headers, cookies, timeout, wait_ms=1800, session=None, guard=None):
         return 200, "<html><title>PW</title></html>", url, "text/html"
 
-    monkeypatch.setattr(core, "_fetch_playwright", fake_pw)
+    monkeypatch.setattr(wf, "_fetch_playwright", fake_pw)
     res = core.fetch("http://example.com/", engine="playwright", timeout=1)
     assert res["ok"] is True and res["engine"] == "playwright"
     assert core.page_title(res["html"]) == "PW"
 
 
 def test_fetch_304_keeps_etag_headers(monkeypatch):
-    monkeypatch.setattr(core, "check_url", lambda url, allow_private=False: "")
+    monkeypatch.setattr(wf, "check_url", lambda url, allow_private=False: "")
 
-    def engine(url, headers, cookies, timeout):
+    def engine(url, headers, cookies, timeout, max_bytes=5000000):
         assert headers.get("If-None-Match") == "abc"
         return 304, "", url, "", {"etag": "abc"}
 

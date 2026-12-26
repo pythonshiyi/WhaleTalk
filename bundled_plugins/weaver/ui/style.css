@@ -40,6 +40,7 @@ textarea { width: 100%; font-family: ui-monospace, Consolas, monospace; font-siz
 table { border-collapse: collapse; width: 100%; font-size: 12px; }
 th, td { border-bottom: 1px solid var(--line); padding: 5px 8px; text-align: left; vertical-align: top; }
 th { position: sticky; top: 0; background: var(--brand-soft); color: var(--text); }
+th.sortable { cursor: pointer; user-select: none; }
 td { max-width: 420px; word-break: break-all; }
 .log { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font-size: 12px; white-space: pre-wrap; max-height: 180px; overflow: auto; color: var(--muted); }
 .list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }

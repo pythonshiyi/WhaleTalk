@@ -2,8 +2,8 @@
   "api": "whaletalk.plugin/1",
   "id": "weaver",
   "name": "织网者",
-  "version": "1.3.0",
-  "description": "通用采集插件：登录态档案（域名绑定）+ 取数阶梯（curl_cffi → httpx → requests，可选 Playwright 渲染兜底，总超时预算、Retry-After 退避、SSRF/重定向校验、robots 开关、域名限速）+ 抗改版抽取（语义锚点 + 多候选回退，命中率护栏自愈 + 版本回滚，JSON-LD/嵌入 JSON 兜底）+ 可选 LLM 兜底抽取 + 快照对比（新增/删除/变更 + 条件请求）。支持无配方启发式发现、按配方分页采集、配方校验/导入导出、结果结构化入 SQLite。",
+  "version": "2.0.0",
+  "description": "通用采集插件：登录态档案（域名绑定、DPAPI 加密与使用审计）+ 取数阶梯（curl_cffi → httpx → requests，支持 GET/POST、JSON/form 请求体与配方级请求头，可选 HTTP 代理与 Playwright 渲染兜底/等待选择器/抽取为空自动渲染重试，响应体/类型上限、总超时预算、Retry-After 退避、SSRF/重定向校验、robots 开关、域名限速）+ 抗改版抽取（语义锚点 + 多候选回退，命中率护栏自愈 + 质量评分/可选自动回滚，JSON-LD/嵌入 JSON 兜底）+ 字段转换管道 + JSON API 数据源（浏览器捕获 XHR/fetch 接口并生成 json_api 配方）+ 可选 LLM 兜底抽取（发现阶段建议候选必须通过 DOM 验证）+ 快照对比（新增/删除/变更、page/next/cursor 页级条件请求、忽略字段、Webhook 变更通知）。支持无配方启发式/表格/跨页验证发现、page/next/cursor 多种翻页、受控并发、断点续采、运行结果持久化查询/对比/删除、配方标签搜索/校验/导入导出、每配方写锁、schema 版本管理、结果结构化入 SQLite。",
   "runtime": {
     "mode": "worker",
     "entry": "main.py",
@@ -59,6 +59,12 @@
         "description": "确定性选择器抽取为 0 条时，允许调用鲸语当前模型按字段从页面文本抽取（需宿主 AI 权限）",
         "default": true
       },
+      "auto_rollback": {
+        "type": "boolean",
+        "title": "自愈质量下降时自动回滚",
+        "description": "默认关闭（仅告警并给出回滚建议）；开启后若自愈导致抽取质量相比上次基线明显下降，将跳过保存自愈并保持原配方",
+        "default": false
+      },
       "monitor_max_pages": {
         "type": "integer",
         "title": "监控对比最多页数",
@@ -74,8 +80,14 @@
       "max_pages": {
         "type": "integer",
         "title": "单任务最多页数",
-        "description": "run 后台分页采集单任务最多抓取页数上限",
+        "description": "run 后台分页采集单任务最多抓取页数上限（page/next/cursor 均生效）",
         "default": 50
+      },
+      "run_concurrency": {
+        "type": "integer",
+        "title": "分页采集并发数",
+        "description": "page 模式按页码并发抓取的线程数（1-4，默认 1）；next/cursor 模式始终顺序执行；同域名仍受 polite_delay_ms 限速",
+        "default": 1
       },
       "timeout_s": {
         "type": "integer",
@@ -94,6 +106,12 @@
         "title": "单页最多处理条目块数",
         "description": "防止超大页面拖垮抽取；超过时截断到前 N 条并在结果里提示",
         "default": 3000
+      },
+      "max_response_bytes": {
+        "type": "integer",
+        "title": "响应体最大字节数",
+        "description": "单次响应的最大读取字节数（默认 5MB，最小 1KB）；超过时截断并标记 truncated_response，避免超大响应/二进制拖垮内存",
+        "default": 5000000
       },
       "allow_private_hosts": {
         "type": "boolean",
@@ -123,6 +141,48 @@
         "type": "integer",
         "title": "单任务最大返回条数",
         "default": 500
+      },
+      "result_retention_runs": {
+        "type": "integer",
+        "title": "运行结果保留条数",
+        "description": "run 持久化的结果保留最近 N 次（越旧的结果自动清理）",
+        "default": 50
+      },
+      "encrypt_auth": {
+        "type": "boolean",
+        "title": "登录态加密存储",
+        "description": "有宿主 DPAPI 加密模块时加密 auth.json（默认开启）；无加密模块时自动回退明文",
+        "default": true
+      },
+      "proxy_url": {
+        "type": "string",
+        "title": "HTTP 代理地址",
+        "description": "可选：如 http://127.0.0.1:7890 或 http://user:pass@host:port；对所有 HTTP 引擎与 Playwright 生效（仅支持 http/https 代理）",
+        "default": ""
+      },
+      "render_wait_selector": {
+        "type": "string",
+        "title": "渲染等待选择器",
+        "description": "可选：Playwright 渲染兜底时先等待该 CSS 选择器出现（默认也可用配方 render_wait_selector 或 DOM 列表选择器），出现后缩短固定等待",
+        "default": ""
+      },
+      "render_on_empty": {
+        "type": "boolean",
+        "title": "抽取为空时自动用 Playwright 重试",
+        "description": "确定性抽取 0 条且 render_fallback 开启时，用 Playwright 渲染当前页再抽取一次（失败保留原结果）",
+        "default": true
+      },
+      "notify_url": {
+        "type": "string",
+        "title": "监控变化 Webhook 地址",
+        "description": "可选：monitor 发现变化（非首次运行）时 POST JSON 到该地址；受 SSRF 防护约束",
+        "default": ""
+      },
+      "notify_timeout_s": {
+        "type": "integer",
+        "title": "Webhook 通知超时（秒）",
+        "description": "发送监控变化通知的超时时间（1-60 秒）",
+        "default": 10
       }
     },
     "required": []
@@ -174,7 +234,7 @@
       },
       {
         "name": "p_weaver_run",
-        "description": "织网者：按采集配方（recipe）抓取并结构化抽取列表条目。可传 recipe_id 使用已保存的配方，或直接传 url + fields（候选解析规则）现场抽取；同步单页，url 含 {page} 且传 pages 时取第一页；抗改版：多候选回退 + 命中率护栏自愈（可回滚），成功的修复会持久化回配方并保留历史版本。",
+        "description": "织网者：按采集配方（recipe）抓取并结构化抽取列表条目。可传 recipe_id 使用已保存的配方，或直接传 url + fields（候选解析规则）现场抽取；同步单页，url 含 {page} 且传 pages 时取第一页；抗改版：多候选回退 + 命中率/质量护栏自愈（可回滚），字段支持 transform 转换管道，成功修复持久化回配方并保留历史版本。",
         "parameters": {
           "type": "object",
           "properties": {

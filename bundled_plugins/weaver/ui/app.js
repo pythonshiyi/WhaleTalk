@@ -8,7 +8,15 @@
     cols: [],
     authProfiles: [],
     selectedAuth: "",
-    jobId: ""
+    jobId: "",
+    sortCol: "",
+    sortDir: 1,
+    filter: "",
+    page: 0,
+    pageSize: 100,
+    historyRecipeId: "",
+    recipes: [],
+    recipeQuery: ""
   };
 
   function setJob(jobId) {
@@ -84,7 +92,7 @@
   }
 
   function busy(on) {
-    ["#btnProbe", "#btnDiscover", "#btnExtract", "#btnRun", "#btnMonitor"].forEach(function (s) { $(s).disabled = !!on; });
+    ["#btnProbe", "#btnDiscover", "#btnDiscoverJson", "#btnExtract", "#btnRun", "#btnMonitor"].forEach(function (s) { $(s).disabled = !!on; });
   }
 
   function payload(extra) {
@@ -99,26 +107,69 @@
   }
 
   // ── 结果表格 ──────────────────────────────────────────────
-  function renderTable(items) {
-    state.items = items || [];
-    var cols = [];
-    (state.items || []).forEach(function (row) {
-      Object.keys(row || {}).forEach(function (k) { if (cols.indexOf(k) < 0) cols.push(k); });
-    });
-    state.cols = cols;
+  function renderView() {
     var box = $("#resultBox");
     if (!state.items.length) { box.classList.add("hidden"); return; }
     box.classList.remove("hidden");
-    var html = "<thead><tr><th>#</th>" + cols.map(function (c) { return "<th>" + esc(c) + "</th>"; }).join("") + "</tr></thead><tbody>";
-    state.items.slice(0, 200).forEach(function (row, i) {
-      html += "<tr><td>" + (i + 1) + "</td>" + cols.map(function (c) {
-        var v = row[c] == null ? "" : String(row[c]);
+    var cols = state.cols || [];
+    var rows = state.items.map(function (row, i) { return { row: row, idx: i }; });
+    if (state.filter) {
+      var kw = state.filter.toLowerCase();
+      rows = rows.filter(function (x) {
+        return cols.some(function (c) {
+          return String(x.row[c] == null ? "" : x.row[c]).toLowerCase().indexOf(kw) >= 0;
+        });
+      });
+    }
+    if (state.sortCol) {
+      var col = state.sortCol;
+      var dir = state.sortDir;
+      rows.sort(function (a, b) {
+        var va = a.row[col] == null ? "" : String(a.row[col]);
+        var vb = b.row[col] == null ? "" : String(b.row[col]);
+        var na = parseFloat(va), nb = parseFloat(vb);
+        var cmp;
+        if (!isNaN(na) && !isNaN(nb) && va.trim() !== "" && vb.trim() !== "") cmp = na - nb;
+        else cmp = va.localeCompare(vb, "zh-CN");
+        return cmp * dir;
+      });
+    }
+    var total = rows.length;
+    var pages = Math.max(1, Math.ceil(total / state.pageSize));
+    if (state.page >= pages) state.page = pages - 1;
+    if (state.page < 0) state.page = 0;
+    var start = state.page * state.pageSize;
+    var pageRows = rows.slice(start, start + state.pageSize);
+    var html = "<thead><tr><th>#</th>" + cols.map(function (c) {
+      var arrow = state.sortCol === c ? (state.sortDir > 0 ? " ▲" : " ▼") : "";
+      return '<th class="sortable" data-col="' + esc(c) + '">' + esc(c) + arrow + "</th>";
+    }).join("") + "</tr></thead><tbody>";
+    pageRows.forEach(function (x, i) {
+      html += "<tr><td>" + (start + i + 1) + "</td>" + cols.map(function (c) {
+        var v = x.row[c] == null ? "" : String(x.row[c]);
         return "<td>" + esc(v.slice(0, 300)) + "</td>";
       }).join("") + "</tr>";
     });
     html += "</tbody>";
     $("#resultTable").innerHTML = html;
     $("#resultTitle").textContent = "结果 · " + state.items.length + " 条";
+    $("#resultInfo").textContent = total
+      ? ("筛选/显示 " + (start + 1) + "-" + Math.min(total, start + pageRows.length) + " / 共 " + total +
+         " 条 · 第 " + (state.page + 1) + "/" + pages + " 页" + (state.sortCol ? " · 按 " + state.sortCol : ""))
+      : "无匹配条目";
+    $("#btnPrevPage").disabled = state.page <= 0;
+    $("#btnNextPage").disabled = state.page >= pages - 1;
+  }
+
+  function renderTable(items) {
+    state.items = items || [];
+    state.page = 0;
+    var cols = [];
+    (state.items || []).forEach(function (row) {
+      Object.keys(row || {}).forEach(function (k) { if (cols.indexOf(k) < 0) cols.push(k); });
+    });
+    state.cols = cols;
+    renderView();
   }
 
   function exportCsv() {
@@ -197,6 +248,7 @@
       }
       state.recipe = r.recipe_draft || null;
       $("#fieldsJson").value = JSON.stringify(r.fields || {}, null, 1);
+      $("#recipeTags").value = "";
       $("#draftBox").classList.remove("hidden");
       var src = r.used_list === "jsonld" ? " · 来源：JSON-LD" :
         (r.used_list === "embedded_json" ? " · 来源：嵌入 JSON" : "");
@@ -208,6 +260,32 @@
     }).catch(function (e) { busy(false); setStatus("识别失败：" + (e && e.message ? e.message : e), "err"); });
   }
 
+  function doDiscoverJson() {
+    if (!$("#url").value.trim()) { toast("先填 URL"); return; }
+    busy(true);
+    setStatus("启动浏览器捕获接口…");
+    invoke("discover_json", payload()).then(function (r) {
+      busy(false);
+      if (!r || !r.ok) {
+        setStatus("捕获接口失败：" + ((r && r.error) || "未知") + (r && r.hint ? "（" + r.hint + "）" : ""), "err");
+        log(JSON.stringify(r, null, 1));
+        return;
+      }
+      var draft = r.recipe_draft || null;
+      state.recipe = draft;
+      if (draft && draft.url) $("#url").value = draft.url;
+      $("#fieldsJson").value = JSON.stringify(r.fields || {}, null, 1);
+      $("#recipeTags").value = "";
+      $("#draftBox").classList.remove("hidden");
+      $("#draftInfo").textContent = "JSON 接口：" + ((draft && draft.url) || "") +
+        " · path=" + ((draft && draft.json && draft.json.path) || "（根）") +
+        " · 抓到 " + (r.count_items || 0) + " 条";
+      renderTable(r.preview || []);
+      setStatus("✓ 捕获到 " + r.count + " 个 JSON 接口候选，已用最佳候选生成配方草稿（可改 fields 后保存/抽取）", "ok");
+      log(JSON.stringify({ candidates: r.candidates, fields: r.fields }, null, 1));
+    }).catch(function (e) { busy(false); setStatus("捕获接口失败：" + (e && e.message ? e.message : e), "err"); });
+  }
+
   function currentRecipe() {
     var fields;
     try { fields = JSON.parse($("#fieldsJson").value || "{}"); } catch (e) { toast("fields 不是合法 JSON"); return null; }
@@ -217,6 +295,8 @@
     base.auth = $("#authSel").value || "";
     base.name = base.name || "";
     base.fields = fields;
+    var tagInput = $("#recipeTags") ? $("#recipeTags").value.trim() : "";
+    base.tags = tagInput ? tagInput.split(/[,;，\s]+/).filter(function (t) { return t.trim(); }) : [];
     return base;
   }
 
@@ -232,8 +312,11 @@
       if (!r || !r.ok) { setStatus("抽取失败：" + ((r && r.error) || "未知"), "err"); log(JSON.stringify(r, null, 1)); return; }
       renderTable(r.items || []);
       var healed = (r.healed || []);
-      setStatus("✓ 抽取 " + r.count + " 条" + (healed.length ? "；自愈：" + healed.join("；") : ""), "ok");
-      log(JSON.stringify({ count: r.count, used_fields: r.used_fields, missing: r.missing, healed: healed }, null, 1));
+      var q = (r.quality && typeof r.quality.score === "number") ? " · 质量 " + r.quality.score : "";
+      setStatus("✓ 抽取 " + r.count + " 条" + q + (healed.length ? "；自愈：" + healed.join("；") : "") +
+        (r.rolled_back ? "；已自动回滚自愈" : (r.rollback_suggested ? "；建议回滚自愈" : "")) +
+        (r.warning ? "；" + r.warning : ""), "ok");
+      log(JSON.stringify({ count: r.count, used_fields: r.used_fields, missing: r.missing, healed: healed, quality: r.quality }, null, 1));
     }).catch(function (e) { busy(false); setStatus("抽取失败：" + (e && e.message ? e.message : e), "err"); });
   }
 
@@ -258,7 +341,8 @@
       if (!s || !s.ok) throw new Error((s && s.error) || "保存配方失败");
       state.recipe = s.recipe;
       setStatus("配方已保存，开始分页采集…");
-      return invoke("run", { recipe_id: s.id, pages: $("#pages").value.trim() || "1" });
+      return invoke("run", { recipe_id: s.id, pages: $("#pages").value.trim() || "1",
+                             resume: $("#resumeRun").checked });
     }).then(function (r) {
       if (!r || !r.ok) throw new Error((r && r.error) || "启动失败");
       setJob(r.job_id);
@@ -269,12 +353,17 @@
       if (job.error && !job.result) { setStatus("采集失败：" + job.error, "err"); return; }
       var res = job.result || {};
       renderTable(res.items || []);
-      setStatus("✓ 采集 " + (res.count || 0) + " 条（去重后）" + (res.errors && res.errors.length ? "；错误：" + res.errors.join(" | ") : "") +
+      var rq = (res.quality && typeof res.quality.score === "number") ? " · 质量 " + res.quality.score : "";
+      setStatus("✓ 采集 " + (res.count || 0) + " 条（去重后）" + (res.resumed ? "（已续采）" : "") + rq +
+        (res.errors && res.errors.length ? "；错误：" + res.errors.join(" | ") : "") +
         (res.warning ? "；" + res.warning : "") +
         (res.notes && res.notes.length ? "；" + res.notes.join("；") : "") +
-        (res.healed && res.healed.length ? "；自愈：" + res.healed.join("；") : ""), (res.count || 0) > 0 ? "ok" : "warn");
+        (res.healed && res.healed.length ? "；自愈：" + res.healed.join("；") : "") +
+        (res.rolled_back ? "；已自动回滚自愈" : (res.rollback_suggested ? "；建议回滚自愈" : "")),
+        (res.count || 0) > 0 ? "ok" : "warn");
       log(JSON.stringify({ count: res.count, errors: res.errors, warning: res.warning, notes: res.notes, healed: res.healed, duration_ms: res.duration_ms }, null, 1));
       refreshRecipes();
+      refreshHistory();
     }).catch(function (e) { busy(false); setJob(""); setStatus("采集失败：" + (e && e.message ? e.message : e), "err"); });
   }
 
@@ -302,7 +391,20 @@
       setStatus("? " + head + "：新增 " + (counts.added || 0) + " / 删除 " + (counts.removed || 0) +
         " / 变更 " + (counts.changed || 0) + " / 未变 " + (counts.unchanged || 0) + tail,
         r.changed || r.degraded ? "warn" : "ok");
-      renderTable((r.added || []).concat((r.changed_items || []).map(function (x) { return x.new; })));
+      var diffRows = [];
+      (r.added || []).forEach(function (x) {
+        var row = Object.assign({ "_变化": "新增" }, x);
+        diffRows.push(row);
+      });
+      (r.removed || []).forEach(function (x) {
+        var row = Object.assign({ "_变化": "删除" }, x);
+        diffRows.push(row);
+      });
+      (r.changed_items || []).forEach(function (x) {
+        var row = Object.assign({ "_变化": "变更", "_旧值": JSON.stringify(x.old || {}) }, x.new || {});
+        diffRows.push(row);
+      });
+      renderTable(diffRows.length ? diffRows : (r.items || []));
       log(JSON.stringify({ counts: counts, added: r.added, removed: r.removed, changed_items: r.changed_items, warnings: r.warnings, degraded: r.degraded }, null, 1));
     }).catch(function (e) { busy(false); setStatus("监控失败：" + (e && e.message ? e.message : e), "err"); });
   }
@@ -321,24 +423,82 @@
   }
 
   // ── 配方列表 ──────────────────────────────────────────────
+  function renderRecipes() {
+    var all = state.recipes || [];
+    var q = (state.recipeQuery || "").toLowerCase();
+    var list = q ? all.filter(function (it) {
+      return ((it.name || "") + " " + (it.url || "") + " " + (it.tags || []).join(" ")).toLowerCase()
+        .indexOf(q) >= 0;
+    }) : all;
+    var box = $("#recipeList");
+    box.innerHTML = list.length ? list.map(function (it) {
+      return '<div class="item" data-id="' + esc(it.id) + '">' +
+        '<div class="grow"><div class="name">' + esc(it.name || "(未命名)") + '</div>' +
+        '<div class="meta">' + esc(it.id) + " · " + esc(it.url) + (it.auth ? " · 登录态:" + esc(it.auth) : "") +
+        (it.tags && it.tags.length ? " · 标签:" + esc(it.tags.join(", ")) : "") + "</div></div>" +
+        '<button class="btn small" data-act="load" type="button">载入</button>' +
+        '<button class="btn small" data-act="run" type="button">采集</button>' +
+        '<button class="btn small" data-act="history" type="button" title="查看历史版本与差异">历史</button>' +
+        '<button class="btn small" data-act="rollback" type="button" title="回滚到上一次自愈前的版本">回滚</button>' +
+        '<button class="btn small" data-act="del" type="button">删除</button></div>';
+    }).join("") : '<div class="meta">' + (all.length ? "没有匹配的配方。" :
+      "还没有配方。在「采集台」识别结构并保存。") + "</div>";
+    var sel = $("#recipeSel");
+    sel.innerHTML = '<option value="">— 从配方载入（可选） —</option>' + all.map(function (it) {
+      return '<option value="' + esc(it.id) + '">' + esc(it.name || it.id) + "</option>";
+    }).join("");
+  }
+
   function refreshRecipes() {
     invoke("recipe_list", {}).then(function (r) {
-      var list = (r && r.recipes) || [];
-      var box = $("#recipeList");
-      box.innerHTML = list.length ? list.map(function (it) {
-        return '<div class="item" data-id="' + esc(it.id) + '">' +
-          '<div class="grow"><div class="name">' + esc(it.name || "(未命名)") + '</div>' +
-          '<div class="meta">' + esc(it.id) + " · " + esc(it.url) + (it.auth ? " · 登录态:" + esc(it.auth) : "") + "</div></div>" +
-          '<button class="btn small" data-act="load" type="button">载入</button>' +
-          '<button class="btn small" data-act="run" type="button">采集</button>' +
-          '<button class="btn small" data-act="rollback" type="button" title="回滚到上一次自愈前的版本">回滚</button>' +
-          '<button class="btn small" data-act="del" type="button">删除</button></div>';
-      }).join("") : '<div class="meta">还没有配方。在「采集台」识别结构并保存。</div>';
-      var sel = $("#recipeSel");
-      sel.innerHTML = '<option value="">— 从配方载入（可选） —</option>' + list.map(function (it) {
-        return '<option value="' + esc(it.id) + '">' + esc(it.name || it.id) + "</option>";
-      }).join("");
+      state.recipes = (r && r.recipes) || [];
+      renderRecipes();
     }).catch(function (e) { toast("读取配方失败：" + (e && e.message ? e.message : e)); });
+  }
+
+  function loadRecipeHistory(id) {
+    invoke("recipe_history", { id: id, limit: 10 }).then(function (r) {
+      if (!r || !r.ok) { toast("读取历史失败：" + ((r && r.error) || "")); return; }
+      var list = r.revisions || [];
+      $("#recipeHistoryBox").classList.remove("hidden");
+      $("#recipeDiffLog").classList.add("hidden");
+      $("#recipeDiffLog").textContent = "";
+      $("#recipeHistoryInfo").textContent = "配方 " + id + " · 共 " + list.length + " 个历史版本";
+      $("#recipeHistoryList").innerHTML = list.length ? list.map(function (rev) {
+        var ts = rev.created_at ? new Date(rev.created_at * 1000).toLocaleString() : "";
+        return '<div class="item" data-rev="' + esc(rev.id) + '">' +
+          '<div class="grow"><div class="name">版本 #' + rev.id + "</div>" +
+          '<div class="meta">' + esc(rev.reason || "（无说明）") + (ts ? " · " + esc(ts) : "") + "</div></div>" +
+          '<button class="btn small" data-act="rdiff" type="button">差异</button>' +
+          '<button class="btn small" data-act="rrestore" type="button">恢复此版本</button></div>';
+      }).join("") : '<div class="meta">还没有历史版本（自愈/回滚前会自动存档）。</div>';
+      state.historyRecipeId = id;
+    }).catch(function (e) { toast("读取历史失败：" + (e && e.message ? e.message : e)); });
+  }
+
+  function showRecipeDiff(revId) {
+    var id = state.historyRecipeId;
+    if (!id || !revId) return;
+    invoke("recipe_diff", { id: id, revision_id: revId }).then(function (r) {
+      if (!r || !r.ok) { toast("对比失败：" + ((r && r.error) || "")); return; }
+      var el = $("#recipeDiffLog");
+      el.classList.remove("hidden");
+      el.textContent = (r.changes && r.changes.length)
+        ? (r.changes.join("\n"))
+        : "该版本与当前配方一致。";
+    }).catch(function (e) { toast("对比失败：" + (e && e.message ? e.message : e)); });
+  }
+
+  function restoreRecipeRevision(revId) {
+    var id = state.historyRecipeId;
+    if (!id || !revId) return;
+    invoke("recipe_rollback", { id: id, revision_id: revId }).then(function (r) {
+      if (!r || !r.ok) { toast("恢复失败：" + ((r && r.error) || "")); return; }
+      toast("已恢复到版本 #" + revId);
+      refreshRecipes();
+      loadRecipeHistory(id);
+      if (state.recipe && state.recipe.id === id) loadRecipe(id);
+    }).catch(function (e) { toast("恢复失败：" + (e && e.message ? e.message : e)); });
   }
 
   function loadRecipe(id) {
@@ -347,8 +507,12 @@
       state.recipe = r.recipe;
       $("#url").value = r.recipe.url || "";
       $("#fieldsJson").value = JSON.stringify(r.recipe.fields || {}, null, 1);
+      $("#recipeTags").value = (r.recipe.tags || []).join(", ");
       $("#draftBox").classList.remove("hidden");
-      $("#draftInfo").textContent = "已载入配方 " + (r.recipe.name || r.recipe.id) + " · 列表选择器：" + ((r.recipe.list && r.recipe.list.selector) || "");
+      var selInfo = r.recipe.source === "json_api"
+        ? "JSON 接口 path=" + ((r.recipe.json && r.recipe.json.path) || "（根）")
+        : ("列表选择器：" + ((r.recipe.list && r.recipe.list.selector) || ""));
+      $("#draftInfo").textContent = "已载入配方 " + (r.recipe.name || r.recipe.id) + " · " + selInfo;
       if (r.recipe.auth) $("#authSel").value = r.recipe.auth;
       switchTab("collect");
       setStatus("已载入配方 " + (r.recipe.name || r.recipe.id) + "，可直接抽取", "ok");
@@ -406,6 +570,7 @@
       $("#authCookie").value = "";
       if (!state.recipe && !$("#url").value.trim()) $("#authDomains").value = "";
       refreshAuth();
+      refreshAudit();
     }).catch(function (e) { toast("保存失败：" + (e && e.message ? e.message : e)); });
   }
 
@@ -418,7 +583,60 @@
       if (r && r.ok) { toast("✓ 会话有效：" + (r.title || url)); }
       else { toast("✗ 会话无效：" + ((r && r.error) || "") + ((r && r.status) ? " (HTTP " + r.status + ")" : "")); }
       log(JSON.stringify(r, null, 1));
+      refreshAudit();
     }).catch(function (e) { toast("验证失败：" + (e && e.message ? e.message : e)); });
+  }
+
+  function refreshAudit() {
+    invoke("auth_audit", { limit: 20 }).then(function (r) {
+      if (!r || !r.ok) return;
+      var box = $("#authAuditList");
+      if (!box) return;
+      var list = r.audit || [];
+      $("#authAuditInfo").textContent = (r.encrypted ? "DPAPI 加密存储" : "明文存储（本机无加密模块）") +
+        " · 最近 " + list.length + " 条";
+      box.innerHTML = list.length ? list.map(function (a) {
+        var ts = a.at ? new Date(a.at * 1000).toLocaleString() : "";
+        return '<div class="item"><div class="grow"><div class="name">' + esc(a.action) +
+          " · " + esc(a.name || "（未知）") + "</div>" +
+          '<div class="meta">' + (a.host ? "host=" + esc(a.host) + " · " : "") +
+          esc(a.note || "") + (ts ? " · " + esc(ts) : "") + "</div></div></div>";
+      }).join("") : '<div class="meta">还没有凭据审计记录。</div>';
+    }).catch(function () {});
+  }
+
+  function refreshHistory() {
+    invoke("run_history", { limit: 50 }).then(function (r) {
+      if (!r || !r.ok) return;
+      var list = r.runs || [];
+      var box = $("#historyList");
+      if (!box) return;
+      $("#historyInfo").textContent = "共 " + list.length + " 条运行记录";
+      box.innerHTML = list.length ? list.map(function (run) {
+        var ts = run.created_at ? new Date(run.created_at * 1000).toLocaleString() : "";
+        var status = run.ok ? "成功" : "失败";
+        return '<div class="item" data-id="' + esc(run.id) + '">' +
+          '<div class="grow"><div class="name">#' + run.id + " · " + esc(status) +
+          " · " + (run.count || 0) + " 条 · " + esc(run.engine || "") + "</div>" +
+          '<div class="meta">' + esc(run.recipe_id || "（临时）") + " · " + esc(run.url || "") +
+          (run.duration_ms ? " · " + run.duration_ms + "ms" : "") +
+          (run.healed ? " · 已自愈" : "") + (ts ? " · " + esc(ts) : "") +
+          (run.error ? " · " + esc(run.error) : "") + "</div></div>" +
+          (run.has_result ? '<button class="btn small" data-act="result" type="button">查看结果</button>' : "") +
+          (run.recipe_id ? '<button class="btn small" data-act="recipe" type="button">载入配方</button>' : "") +
+          '<button class="btn small" data-act="del" type="button">删除</button>' +
+          "</div>";
+      }).join("") : '<div class="meta">还没有运行记录。</div>';
+    }).catch(function () {});
+  }
+
+  function loadRunResult(runId) {
+    invoke("run_result", { run_id: runId }).then(function (r) {
+      if (!r || !r.ok) { toast("读取结果失败：" + ((r && r.error) || "")); return; }
+      renderTable(r.items || []);
+      switchTab("collect");
+      setStatus("已载入运行 #" + runId + " 的持久化结果：" + (r.count || 0) + " 条", "ok");
+    }).catch(function (e) { toast("读取结果失败：" + (e && e.message ? e.message : e)); });
   }
 
   function switchTab(name) {
@@ -428,6 +646,8 @@
     document.querySelectorAll(".panel").forEach(function (p) {
       p.classList.toggle("on", p.id === "tab-" + name);
     });
+    if (name === "history") refreshHistory();
+    if (name === "auth") refreshAudit();
   }
 
   function bind() {
@@ -436,12 +656,52 @@
     });
     $("#btnProbe").addEventListener("click", doProbe);
     $("#btnDiscover").addEventListener("click", doDiscover);
+    $("#btnDiscoverJson").addEventListener("click", doDiscoverJson);
     $("#btnExtract").addEventListener("click", doExtract);
     $("#btnRun").addEventListener("click", doRun);
     $("#btnMonitor").addEventListener("click", doMonitor);
     $("#btnSaveRecipe").addEventListener("click", doSaveRecipe);
     $("#btnExport").addEventListener("click", exportCsv);
     $("#btnExportJson").addEventListener("click", exportJson);
+    $("#resultFilter").addEventListener("input", function () {
+      state.filter = this.value.trim();
+      state.page = 0;
+      renderView();
+    });
+    $("#btnPrevPage").addEventListener("click", function () {
+      state.page = Math.max(0, state.page - 1);
+      renderView();
+    });
+    $("#btnNextPage").addEventListener("click", function () {
+      state.page = state.page + 1;
+      renderView();
+    });
+    $("#resultTable").addEventListener("click", function (e) {
+      var th = e.target.closest("th[data-col]");
+      if (!th) return;
+      var col = th.getAttribute("data-col");
+      if (state.sortCol === col) state.sortDir = -state.sortDir;
+      else { state.sortCol = col; state.sortDir = 1; }
+      renderView();
+    });
+    $("#btnRefreshHistory").addEventListener("click", refreshHistory);
+    $("#historyList").addEventListener("click", function (e) {
+      var btn = e.target.closest("button[data-act]");
+      var item = e.target.closest(".item");
+      if (!btn || !item) return;
+      var id = item.getAttribute("data-id");
+      var act = btn.getAttribute("data-act");
+      if (act === "result") loadRunResult(id);
+      else if (act === "recipe") loadRecipe(id);
+      else if (act === "del") {
+        invoke("run_delete", { run_id: id }).then(function (r) {
+          if (!r || !r.ok) { toast("删除失败：" + ((r && r.error) || "")); return; }
+          toast("已删除运行 #" + id);
+          refreshHistory();
+        }).catch(function (e) { toast("删除失败：" + (e && e.message ? e.message : e)); });
+      }
+    });
+    $("#btnRefreshAudit").addEventListener("click", refreshAudit);
     $("#btnCancel").addEventListener("click", function () {
       if (!state.jobId) return;
       invoke("__job_cancel", { job_id: state.jobId }).then(function () {
@@ -449,6 +709,10 @@
       }).catch(function (e) { toast("取消失败：" + (e && e.message ? e.message : e)); });
     });
     $("#btnRefreshRecipes").addEventListener("click", refreshRecipes);
+    $("#recipeSearch").addEventListener("input", function () {
+      state.recipeQuery = this.value.trim();
+      renderRecipes();
+    });
     $("#btnExportRecipes").addEventListener("click", exportRecipes);
     $("#btnImportRecipes").addEventListener("click", function () { $("#recipeImportFile").click(); });
     $("#recipeImportFile").addEventListener("change", function () {
@@ -469,6 +733,7 @@
       var act = btn.getAttribute("data-act");
       if (act === "load") loadRecipe(id);
       else if (act === "run") { loadRecipe(id); setTimeout(doRun, 300); }
+      else if (act === "history") loadRecipeHistory(id);
       else if (act === "rollback") {
         invoke("recipe_rollback", { id: id }).then(function (r) {
           if (!r || !r.ok) { toast("回滚失败：" + ((r && r.error) || "没有历史版本")); return; }
@@ -480,6 +745,17 @@
       else if (act === "del") {
         invoke("recipe_delete", { id: id }).then(function () { toast("已删除"); refreshRecipes(); });
       }
+    });
+    $("#recipeHistoryList").addEventListener("click", function (e) {
+      var btn = e.target.closest("button[data-act]");
+      var item = e.target.closest(".item");
+      if (!btn || !item) return;
+      var rev = item.getAttribute("data-rev");
+      if (btn.getAttribute("data-act") === "rdiff") showRecipeDiff(rev);
+      else if (btn.getAttribute("data-act") === "rrestore") restoreRecipeRevision(rev);
+    });
+    $("#btnCloseHistory").addEventListener("click", function () {
+      $("#recipeHistoryBox").classList.add("hidden");
     });
     $("#authList").addEventListener("click", function (e) {
       var btn = e.target.closest("button[data-act]");
@@ -493,7 +769,9 @@
         $("#authSel").value = name;
         if (!$("#authName").value) $("#authName").value = name;
       } else if (act === "del") {
-        invoke("auth_delete", { name: name }).then(function () { toast("已删除 " + name); refreshAuth(); });
+        invoke("auth_delete", { name: name }).then(function () {
+          toast("已删除 " + name); refreshAuth(); refreshAudit();
+        });
       }
     });
   }
@@ -502,6 +780,8 @@
     bind();
     refreshRecipes();
     refreshAuth().catch(function () {});
+    refreshHistory();
+    refreshAudit();
     invoke("overview", {}).then(function (r) {
       if (r && r.ok) {
         var n = (r.profiles || []).length;
