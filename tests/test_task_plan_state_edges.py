@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import task_plan
+import deepseek_client  # noqa: F401,E402  # 先初始化工具注册表，独立运行本文件也能导入 tool_task
 from agent_tools import tool_task
 
 
@@ -25,6 +26,17 @@ def _setup(tmp_path, monkeypatch, steps=None):
     )
     task_plan.save(plan)
     return ws, plan
+
+
+def test_code_step_rejects_zero_only_verification(tmp_path, monkeypatch):
+    """只有 0/空默认值的 verification 不算可核验规则，code 步骤仍应拒收。"""
+    _setup(tmp_path, monkeypatch)
+    plan, msg = task_plan.complete_step(
+        "edge1234abcd", 1, "done", "改完了",
+        {"min_len": 0, "json_keys": [], "expect_tables": 0},
+    )
+    assert plan.steps[0]["status"] == "pending"
+    assert "拒收" in msg and "可核验产物" in msg
 
 
 def test_code_step_without_verification_is_rejected(tmp_path, monkeypatch):

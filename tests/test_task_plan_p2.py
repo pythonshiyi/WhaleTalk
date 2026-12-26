@@ -41,6 +41,21 @@ def test_structured_verification_pass_and_fail(tmp_path, monkeypatch):
     assert "验收失败" in msg
 
 
+def test_zero_optional_verification_does_not_fail_non_json(tmp_path, monkeypatch):
+    """可选验收字段填 0/[] 时 min_len=0 应视为未设置，不能把非 JSON 产物解析失败。"""
+    _setup(tmp_path, monkeypatch)
+    out = tmp_path / "page.md"
+    out.write_text("# 标题\n正文\n", encoding="utf-8")
+    plan, msg = task_plan.complete_step(
+        "p2abc123", 1, "done", "已写出 page.md",
+        {"expect_contains": ["正文"], "min_len": 0, "json_keys": [], "expect_tables": 0},
+        str(out),
+    )
+    assert plan.steps[0]["status"] == "done"
+    assert plan.steps[0]["verification"]["ok"] is True
+    assert "JSON 条目检查失败" not in msg
+
+
 def test_repeated_failure_blocks_step(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     for _ in range(task_plan.MAX_STEP_ATTEMPTS):

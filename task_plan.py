@@ -1081,15 +1081,23 @@ def verify_evidence(evidence: str, verify_path: str = "",
     min_len = spec.get("min_len")
     if min_len is not None and full and os.path.isfile(full):
         try:
-            with open(full, encoding="utf-8") as f:
-                data = json.load(f)
-            length = len(data) if isinstance(data, (list, dict, str)) else 0
-            passed = length >= int(min_len)
-            checks.append(f"JSON 条目 {length} ≥ {int(min_len)}：{'✓' if passed else '✗'}")
-            ok = ok and passed
-        except Exception as e:
+            want_len = int(min_len)
+        except (TypeError, ValueError) as e:
             ok = False
             checks.append(f"JSON 条目检查失败：{e}")
+        else:
+            # 模型常把可选字段填 0/[] 作默认值；0 表示未设置，不能把非 JSON 产物当 JSON 解析
+            if want_len > 0:
+                try:
+                    with open(full, encoding="utf-8") as f:
+                        data = json.load(f)
+                    length = len(data) if isinstance(data, (list, dict, str)) else 0
+                    passed = length >= want_len
+                    checks.append(f"JSON 条目 {length} ≥ {want_len}：{'✓' if passed else '✗'}")
+                    ok = ok and passed
+                except Exception as e:
+                    ok = False
+                    checks.append(f"JSON 条目检查失败：{e}")
 
     result["ok"] = ok
     result["checks"] = checks
@@ -1116,8 +1124,15 @@ def _has_verifiable_spec(verify_path, verification):
         return False
     for key in _VERIFY_SPEC_KEYS:
         val = spec.get(key)
-        if val not in (None, "", [], {}):
-            return True
+        if val in (None, "", [], {}):
+            continue
+        if key in ("expect_tables", "min_size", "min_len"):
+            try:
+                if int(val) <= 0:
+                    continue
+            except (TypeError, ValueError):
+                return True  # 非法数值交给 verify_evidence 报具体错
+        return True
     return False
 
 
