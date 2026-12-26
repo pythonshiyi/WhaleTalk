@@ -73,6 +73,41 @@ def test_client_attaches_opencode_default_headers():
     assert c2.gateway_headers is None
 
 
+def test_gateway_request_kwargs_for_direct_client_calls():
+    c = dc.DeepSeekClient(api_key="sk-test", base_url=CUSTOM, model="deepseek-flash", gateway_session="sess-1")
+    assert dc.gateway_request_kwargs(c)["extra_headers"]["x-opencode-session"] == "sess-1"
+    c2 = dc.DeepSeekClient(api_key="sk-test", base_url=dc.DEFAULT_BASE_URL)
+    assert dc.gateway_request_kwargs(c2) == {}
+
+
+def test_image_understand_attaches_gateway_session_header(monkeypatch):
+    """工具直调 client.client 时也必须带 x-opencode-session（缺了网关 400）。"""
+    import os
+    import permissions
+    from PIL import Image
+    import agent_tools.tool_media as tm
+
+    img = os.path.join(str(permissions.WORKSPACE_DIR), "gw_vis.png")
+    Image.new("RGB", (8, 8), (10, 20, 30)).save(img)
+    client = dc.DeepSeekClient(api_key="sk-test", base_url=CUSTOM, model="deepseek-flash",
+                               gateway_session="sess-vis")
+    seen = {}
+
+    class _Comp:
+        def create(self, **kw):
+            seen.update(kw)
+            msg = types.SimpleNamespace(content="一只鲸鱼")
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])
+
+    client.client = types.SimpleNamespace(
+        chat=types.SimpleNamespace(completions=_Comp())
+    )
+    monkeypatch.setattr(tm, "get_active_client", lambda: client)
+    out = tm.image_understand(img, question="描述")
+    assert "一只鲸鱼" in out
+    assert (seen.get("extra_headers") or {}).get("x-opencode-session") == "sess-vis"
+
+
 # ── 1. 端点判定 ───────────────────────────────────────────────────
 def test_is_official_endpoint_true_cases():
     for u in (

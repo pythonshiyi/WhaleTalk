@@ -129,11 +129,9 @@ def knowledge_index(directory="", force=False):
             "docs": entries,
         }
         if _dc.KNOWLEDGE_INDEX_FILE:
-            os.makedirs(os.path.dirname(_dc.KNOWLEDGE_INDEX_FILE) or ".", exist_ok=True)
-            tmp = _dc.KNOWLEDGE_INDEX_FILE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(index, f, ensure_ascii=False)
-            os.replace(tmp, _dc.KNOWLEDGE_INDEX_FILE)
+            from persistence import atomic_json_write
+            if not atomic_json_write(_dc.KNOWLEDGE_INDEX_FILE, index, indent=None):
+                raise OSError("知识库索引写入失败")
         extra = f"（新增 {len(entries) - reused}，复用 {reused}）"
         return f"已索引 {len(entries)} 个文档（{root}）{extra}，可用 knowledge_search 检索"
     except Exception as e:
@@ -428,11 +426,9 @@ def task_checkpoint_save(name="", status="进行中", pending=None, notes="", st
     if not _dc.CHECKPOINT_FILE:
         return "错误：检查点模块未初始化"
     try:
-        os.makedirs(os.path.dirname(_dc.CHECKPOINT_FILE) or ".", exist_ok=True)
-        tmp = _dc.CHECKPOINT_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, _dc.CHECKPOINT_FILE)
+        from persistence import atomic_json_write
+        if not atomic_json_write(_dc.CHECKPOINT_FILE, data, indent=2):
+            raise OSError("检查点写入失败")
         return f"已保存任务检查点：{data['name']}（{data['status']}）"
     except Exception as e:
         return f"错误：保存检查点失败: {e}"

@@ -443,15 +443,9 @@ def save_config(cfg, config_path=None):
                     # 直接中止本次保存，交由上层提示用户处理。
                     logger.error("%s 加密失败且无磁盘密文，已中止本次配置保存（不写明文、不删密钥）", secret_key)
                     return False
-        tmp = config_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, config_path)
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except Exception:
-            pass
+        from persistence import atomic_json_write
+        if not atomic_json_write(config_path, data, indent=2):
+            return False
     except Exception as e:
         logger.error("保存配置失败: %s", e)
         return False

@@ -127,7 +127,7 @@ def build_user_prompt(requirement, *, context="", detail_level="auto", kind="gen
         if "coverage" in profile:
             try:
                 local.append(f"- 信息完整度初估：{int(round(float(profile['coverage']) * 100))}%")
-            except (TypeError, ValueError):
+            except (TypeError, ValueError):  # silent-except: coverage 非法时跳过该行画像
                 pass
         parts.append("## 本地画像（仅供参考，与原文冲突时以原文为准）\n" + "\n".join(local))
 

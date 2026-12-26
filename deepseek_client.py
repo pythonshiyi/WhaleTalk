@@ -326,6 +326,19 @@ def gateway_default_headers(base_url, session_id=None):
     }
 
 
+def gateway_request_kwargs(client):
+    """绕过 `_create_with_retry` 直调 `client.client` 时补带的网关请求头。
+
+    `_openai_for` 按 (key, base_url, timeout) 复用底层客户端，会话头不写进
+    default_headers；普通对话经 `_create_with_retry` 自动附加。工具/连通测试
+    若直接调用 `client.client.chat.completions.create(...)`，须合并本返回值
+    （`**gateway_request_kwargs(client)`），否则 OpenCode Go/Zen 网关会返回
+    400 MissingSessionID。
+    """
+    headers = getattr(client, "gateway_headers", None)
+    return {"extra_headers": dict(headers)} if headers else {}
+
+
 def is_official_endpoint(base_url):
     """是否为 DeepSeek 官方端点。
 
@@ -1381,12 +1394,8 @@ def _mem_score(query_tokens, idf, text):
 
 def _save_self_profile_impl(data):
     try:
-        os.makedirs(os.path.dirname(SELF_PROFILE_FILE) or ".", exist_ok=True)
-        tmp = SELF_PROFILE_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, SELF_PROFILE_FILE)
-        return True
+        from persistence import atomic_json_write
+        return bool(atomic_json_write(SELF_PROFILE_FILE, data, indent=2))
     except Exception:
         return False
 
@@ -2106,7 +2115,13 @@ def _atomic_write_impl(path, content):
         # 也使"按 UTF-8 字节校验"的大小与实际落盘字节不一致
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(content)
-        os.replace(tmp, path)
+        # Windows 上目标可能被杀软/索引器瞬时占用（WinError 5），复用持久化层重试
+        try:
+            from persistence import _replace_with_retry
+        except Exception:
+            os.replace(tmp, path)
+        else:
+            _replace_with_retry(tmp, path)
         tmp = None
     finally:
         if tmp is not None:
@@ -2145,12 +2160,9 @@ def _save_watch_state(state):
     if not WATCH_STATE_PATH:
         return
     try:
-        os.makedirs(os.path.dirname(WATCH_STATE_PATH) or ".", exist_ok=True)
-        tmp = WATCH_STATE_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False)
-        os.replace(tmp, WATCH_STATE_PATH)
-    except Exception:
+        from persistence import atomic_json_write
+        atomic_json_write(WATCH_STATE_PATH, state, indent=None)
+    except Exception:  # silent-except: watch 状态属于可重建缓存，落盘失败不影响监听主流程
         pass
 
 
@@ -3075,11 +3087,10 @@ def _save_schedules_plain(schedules):
 
 def _save_schedules_plain_impl(schedules):
     try:
-        os.makedirs(os.path.dirname(SCHEDULES_FILE) or ".", exist_ok=True)
-        tmp = SCHEDULES_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(schedules, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, SCHEDULES_FILE)
+        from persistence import atomic_json_write
+        if not atomic_json_write(SCHEDULES_FILE, schedules, indent=2):
+            logging.exception("保存定时任务失败")
+            return False
         return True
     except Exception:
         logging.exception("保存定时任务失败")
@@ -3592,11 +3603,10 @@ def _save_rss_sources(sources):
     if not RSS_SOURCES_FILE:
         return False
     try:
-        os.makedirs(os.path.dirname(RSS_SOURCES_FILE) or ".", exist_ok=True)
-        tmp = RSS_SOURCES_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(sources, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, RSS_SOURCES_FILE)
+        from persistence import atomic_json_write
+        if not atomic_json_write(RSS_SOURCES_FILE, sources, indent=2):
+            logging.exception("保存 RSS 订阅失败")
+            return False
         return True
     except Exception:
         logging.exception("保存 RSS 订阅失败")
@@ -6140,7 +6150,8 @@ class DeepSeekClient:
             cache = getattr(self, "_fallback_cache", None)
             if cache and cache[0] == sig:
                 return cache[1]
-            client = DeepSeekClient(key, base_url=base, model=model, timeout=self.timeout)
+            client = DeepSeekClient(key, base_url=base, model=model, timeout=self.timeout,
+                                    gateway_session=getattr(self, "_gateway_session", ""))
             client._is_fallback = True
             self._fallback_cache = (sig, client)
             return client

@@ -2604,11 +2604,10 @@ def _auto_checkpoint(name):
                     return 0
         except Exception:
             pass
-        os.makedirs(os.path.dirname(CHECKPOINT_PATH) or ".", exist_ok=True)
-        tmp = CHECKPOINT_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, CHECKPOINT_PATH)
+        from persistence import atomic_json_write
+        if not atomic_json_write(CHECKPOINT_PATH, data, indent=2):
+            logger.error("自动断点写入失败（不影响本次任务）")
+            return 0
         if st is not None:
             st.checkpoint = n
         else:
@@ -2963,11 +2962,9 @@ def _read_json(path, default):
 
 
 def _atomic_write_json(path, data):
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    from persistence import atomic_json_write
+    if not atomic_json_write(path, data, indent=2):
+        raise OSError(f"原子写入失败: {path}")
 
 
 def _services_get():
@@ -4253,11 +4250,8 @@ def _record_approval(entry):
                     items = []
             items.append(entry)
             items = items[-200:]
-            os.makedirs(os.path.dirname(APPROVALS_PATH) or ".", exist_ok=True)
-            tmp = APPROVALS_PATH + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(items, f, ensure_ascii=False)
-            os.replace(tmp, APPROVALS_PATH)
+            from persistence import atomic_json_write
+            atomic_json_write(APPROVALS_PATH, items, indent=None)
     except Exception:
         pass
 
@@ -5096,10 +5090,9 @@ def _save_session_index():
         os.makedirs(DATA_DIR, exist_ok=True)
         with _SESSIONS_INDEX_LOCK:
             snapshot = dict(_SESSIONS_INDEX)  # 锁内取快照：避免迭代中并发改字典
-        tmp = SESSION_INDEX_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"entries": snapshot}, f, ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp, SESSION_INDEX_PATH)
+        from persistence import atomic_json_write
+        if not atomic_json_write(SESSION_INDEX_PATH, {"entries": snapshot}, compact=True):
+            raise OSError("会话索引原子写入失败")
     except Exception as e:
         import degrade
         degrade.degrade("api.session_index.save", e,
@@ -8267,8 +8260,11 @@ class _Handler(BaseHTTPRequestHandler):
             timeout = max(5.0, min(20.0, timeout))   # 连通测试不跟随长超时，避免界面干等
             from openai import OpenAI
             try:
-                client = OpenAI(api_key=effective_key, base_url=base_url,
-                                timeout=timeout, max_retries=0)
+                client = OpenAI(
+                    api_key=effective_key, base_url=base_url,
+                    timeout=timeout, max_retries=0,
+                    default_headers=dc.gateway_default_headers(base_url),
+                )
                 t0 = time.perf_counter()
                 client.chat.completions.create(
                     model=model,

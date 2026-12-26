@@ -1003,6 +1003,7 @@ def voice_chat_loop(rounds=3, model="base", max_seconds=15, speak=True, rate=0):
                     stream=False,
                     timeout=120.0,
                     extra_body=_dc.get_thinking_extra(),
+                    **_dc.gateway_request_kwargs(client),
                 )
                 reply = (resp.choices[0].message.content or "").strip() or "（我在想……没想出说什么）"
             except Exception as e:
@@ -1975,6 +1976,7 @@ def team_run(goal, roles=("研究员", "工程师", "评审"), steps=0):
                     stream=False,
                     timeout=180.0,
                     extra_body=_dc.get_thinking_extra(),
+                    **_dc.gateway_request_kwargs(client),
                 )
                 return (resp.choices[0].message.content or "").strip()
             except Exception:

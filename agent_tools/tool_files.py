@@ -118,7 +118,12 @@ def _write_with_encoding(path, content, enc):
     try:
         with os.fdopen(fd, "w", encoding=enc, errors="replace", newline="") as f:
             f.write(content)
-        os.replace(tmp, path)
+        try:
+            from persistence import _replace_with_retry
+        except Exception:
+            os.replace(tmp, path)
+        else:
+            _replace_with_retry(tmp, path)
     except Exception:
         try:
             if os.path.exists(tmp):

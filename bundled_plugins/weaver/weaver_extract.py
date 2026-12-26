@@ -419,7 +419,7 @@ def _apply_transforms(v, fspec):
                 start = int(op.get("start")) if op.get("start") is not None else None
                 end = int(op.get("end")) if op.get("end") is not None else None
                 val = val[start:end]
-            except (TypeError, ValueError):
+            except (TypeError, ValueError):  # silent-except: 非法 slice 参数忽略，保留原值
                 pass
         elif name == "prefix":
             if val:
@@ -752,7 +752,7 @@ def _parse_script_json(raw, typ="", sid=""):
     if not t or "json" in t:
         try:
             return json.loads(raw)
-        except ValueError:
+        except ValueError:  # silent-except: 非纯 JSON 时继续按脚本赋值/JSONP 提取
             pass
     # JS 赋值形式：window.__INITIAL_STATE__ = {...};
     m = re.search(r"__[A-Za-z0-9_]+__\s*=\s*([\[{])", raw)
@@ -1307,7 +1307,7 @@ def extract_table_draft(soup):
                 tsels.append("." + _css_ident(cls))
         try:
             tsels.append(_css_path(table))
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001  # silent-except: 元素路径生成失败则跳过该候选选择器
             pass
         chosen = ""
         for tsel in tsels:
@@ -1636,7 +1636,7 @@ def suggest_pagination(soup):
     try:
         if soup.select_one('a[rel="next"], link[rel="next"]'):
             return {"mode": "next"}
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001  # silent-except: 解析器不支持 select_one 时走链接扫描兜底
         pass
     for a in soup.find_all("a", href=True):
         txt = norm_text(a.get_text(" ", strip=True)).lower()
@@ -1792,7 +1792,7 @@ def validate_recipe(recipe):
                 if at in ("wait_selector", "click", "fill", "select") and act.get("timeout_ms") is not None:
                     try:
                         o["timeout_ms"] = max(100, min(int(act.get("timeout_ms")), 15000))
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError):  # silent-except: 非法 timeout_ms 忽略，沿用默认超时
                         pass
                 if at == "wait_ms":
                     try:

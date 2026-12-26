@@ -16,6 +16,7 @@ from deepseek_client import (
     VISION_MODEL,
     _detect_image_mime,
     _safe_stream,
+    gateway_request_kwargs,
     get_active_client,
     get_output_budget,
     get_thinking_extra,
@@ -324,6 +325,7 @@ def image_understand(path, question=""):
             stream=False,
             timeout=120.0,
             extra_body=get_thinking_extra(),
+            **gateway_request_kwargs(client),
         )
         out = (resp.choices[0].message.content or "").strip()
         if not out:

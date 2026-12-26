@@ -566,7 +566,7 @@ class PlaywrightSession:
         finally:
             try:
                 ctx.close()
-            except Exception:  # noqa: BLE001 - 关闭上下文失败不影响结果
+            except Exception:  # noqa: BLE001 - 关闭上下文失败不影响结果  # silent-except: 清理失败不影响已取得的结果
                 pass
 
     def capture_json(self, url, headers, cookies, timeout, wait_ms, guard, *, scroll=True,
@@ -653,7 +653,7 @@ class PlaywrightSession:
                         break
                 try:
                     page.wait_for_load_state("networkidle", timeout=1500)
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001  # silent-except: 长连接页面 networkidle 可能超时，继续捕获
                     pass
             if blocked["reason"]:
                 raise UrlBlockedError(blocked["reason"])
@@ -696,7 +696,7 @@ class PlaywrightSession:
         finally:
             try:
                 ctx.close()
-            except Exception:  # noqa: BLE001 - 关闭上下文失败不影响结果
+            except Exception:  # noqa: BLE001 - 关闭上下文失败不影响结果  # silent-except: 清理失败不影响已取得的结果
                 pass
 
     def close(self):
@@ -847,7 +847,7 @@ def _retry_delay_s(attempt, headers, cap=30.0):
     if ra:
         try:
             return max(0.0, min(float(ra), cap))
-        except ValueError:
+        except ValueError:  # silent-except: Retry-After 非数字时退回指数退避
             pass
     return min(1.5 * (int(attempt) + 1), cap)
 

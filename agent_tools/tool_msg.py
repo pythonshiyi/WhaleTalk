@@ -761,6 +761,7 @@ def daily_brief(topic="", max_items=8):
             stream=False,
             timeout=120.0,
             extra_body=_dc.get_thinking_extra(),
+            **_dc.gateway_request_kwargs(client),
         )
         brief = (resp.choices[0].message.content or "").strip()
     except Exception as e:

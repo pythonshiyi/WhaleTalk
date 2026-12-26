@@ -430,7 +430,7 @@ def _persist_heal(ctx, st, rid, before, recipe, changes):
     with _recipe_lock(rid):
         try:
             st.push_revision(rid, before, reason=("自愈：" + "; ".join(changes))[:300])
-        except Exception:  # noqa: BLE001 - 历史记录失败不阻断自愈保存
+        except Exception:  # noqa: BLE001 - 历史记录失败不阻断自愈保存  # silent-except: 历史版本写入失败不影响配方自愈保存
             pass
         try:
             st.save_recipe(recipe)
@@ -597,7 +597,7 @@ def _parse_json_loose(raw):
         s = s.strip()
     try:
         return json.loads(s)
-    except ValueError:
+    except ValueError:  # silent-except: 非严格 JSON 时继续按花括号片段兜底提取
         pass
     m = re.search(r"\{.*\}", s, re.S)
     if not m:
@@ -2180,7 +2180,7 @@ def action_recipe_rollback(ctx, args):
         if current is not None:
             try:
                 st.push_revision(rid, current, reason="回滚前备份")
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001  # silent-except: 回滚前备份历史失败不阻断回滚
                 pass
     return {"ok": True, "id": rid, "recipe": restored}
 
