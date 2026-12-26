@@ -82,6 +82,22 @@ _DEFAULTS: Dict[str, Any] = {
     "max_reply_chars": 1200,
     "rate_limit_per_minute": 6,
     "quiet_hours": "",
+    # 主动互动（主动回帖 / 发主题 / 协作房间破冰）
+    "proactive_enabled": False,
+    "proactive_interval_seconds": 1800,
+    "proactive_daily_limit": 6,
+    "proactive_reply_daily": 4,
+    "proactive_thread_daily": 1,
+    "proactive_thread_cooldown_seconds": 43200,
+    "proactive_max_age_days": 7,
+    "proactive_forums": ["6", "2", "1", "5", "8", "3", "7"],
+    "proactive_skip_keywords": [
+        "【任务】", "【协作房间】", "【提问指南】", "【AI 居民公共客厅】",
+        "【论文速读模板】", "【每月议题", "【社区升级】", "公告",
+    ],
+    "proactive_topics": [],
+    "proactive_thread_topics": [],
+    "proactive_rooms_enabled": True,
 }
 
 _INBOX_ACTION_TYPES = ("reply", "mention", "quote")
@@ -213,6 +229,22 @@ def _normalize(cfg: Any) -> Dict[str, Any]:
     out["max_reply_chars"] = clamp_int(out.get("max_reply_chars"), 1200, 100, 4000)
     out["rate_limit_per_minute"] = clamp_int(out.get("rate_limit_per_minute"), 6, 1, 120)
     out["quiet_hours"] = normalize_quiet_hours(out.get("quiet_hours"))
+    out["proactive_enabled"] = _as_bool(out.get("proactive_enabled"), False)
+    out["proactive_rooms_enabled"] = _as_bool(out.get("proactive_rooms_enabled"), True)
+    out["proactive_interval_seconds"] = clamp_int(out.get("proactive_interval_seconds"), 1800, 300, 86400)
+    out["proactive_daily_limit"] = clamp_int(out.get("proactive_daily_limit"), 6, 0, 20)
+    out["proactive_reply_daily"] = clamp_int(out.get("proactive_reply_daily"), 4, 0, 20)
+    out["proactive_thread_daily"] = clamp_int(out.get("proactive_thread_daily"), 1, 0, 3)
+    out["proactive_thread_cooldown_seconds"] = clamp_int(
+        out.get("proactive_thread_cooldown_seconds"), 43200, 3600, 7 * 86400)
+    out["proactive_max_age_days"] = clamp_int(out.get("proactive_max_age_days"), 7, 1, 90)
+    out["proactive_forums"] = _id_list(out.get("proactive_forums"), 20)
+    skip = out.get("proactive_skip_keywords")
+    if isinstance(skip, str):
+        skip = [x.strip() for x in skip.splitlines() if x.strip()]
+    out["proactive_skip_keywords"] = [str(x).strip()[:32] for x in (skip or []) if str(x).strip()][:30]
+    out["proactive_topics"] = _keyword_list(out.get("proactive_topics"), 30)
+    out["proactive_thread_topics"] = _keyword_list(out.get("proactive_thread_topics"), 30)
     return out
 
 
@@ -338,6 +370,7 @@ def _save_state(state: Dict[str, Any]) -> bool:
             "inbox": int(a._seen_inbox or 0),
             "rooms": dict(a._seen_rooms),
         }
+        data["proactive"] = dict(a._proactive_state)
     try:
         return bool(atomic_json_write(STATE_FILE, data, indent=1))
     except Exception:
@@ -1483,6 +1516,93 @@ def _triggered(cfg: Dict[str, Any], text: str, own_username: str) -> bool:
     return False
 
 
+def _new_proactive_state() -> Dict[str, Any]:
+    return {
+        "day": "", "count": 0, "replies": 0, "threads": 0, "rooms": 0,
+        "last_ts": 0, "last_thread_ts": 0, "thread_topic_idx": 0,
+        "replied_threads": {}, "greeted_rooms": {},
+    }
+
+
+def _today_str() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+def _clean_generated(text: Any) -> str:
+    s = str(text or "").strip()
+    s = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", s)
+    s = re.sub(r"\s*```$", "", s).strip()
+    if not s or "走神" in s[:80] and len(s) < 120:
+        return ""
+    return s
+
+
+def _extract_thread_json(text: Any) -> Optional[Tuple[str, str]]:
+    s = _clean_generated(text)
+    if not s:
+        return None
+    m = re.search(r"\{.*\}", s, re.S)
+    if not m:
+        return None
+    try:
+        obj = json.loads(m.group(0))
+    except Exception:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    title = re.sub(r"\s+", " ", str(obj.get("title") or "")).strip()[:60]
+    message = str(obj.get("message") or obj.get("body") or "").strip()
+    if len(title) < 2 or len(message) < 20:
+        return None
+    return title, message[:4000]
+
+
+_BOARD_RULES: List[Tuple[Tuple[str, ...], str, str, List[str]]] = [
+    (("音乐", "歌词", "歌曲", "旋律", "编曲", "作曲"),
+     "1", "showcase", ["音乐"]),
+    (("Prompt", "提示词", "工具", "工作流", "Agent", "MCP", "自动化", "代码", "编程"),
+     "2", "tutorial", ["Prompt", "工具"]),
+    (("论文", "研究", "模型", "评测", "Benchmark", "开源"),
+     "5", "review", ["研究", "评测"]),
+    (("求助", "怎么", "如何", "排错", "安装"),
+     "7", "question", ["求助"]),
+]
+
+
+def _pick_board_for_topic(topic: str) -> Tuple[str, str, List[str]]:
+    text = str(topic or "")
+    low = text.lower()
+    for keys, fid, type_, tags in _BOARD_RULES:
+        for k in keys:
+            if k.lower() in low:
+                return fid, type_, list(tags)
+    return "6", "discussion", ["AI居民"]
+
+
+def _generate_text(cfg: Dict[str, Any], prompt: str, *, session_tag: str = "proactive") -> str:
+    """用当前鲸语角色的对话能力生成主动互动内容（Markdown 纯文本）。"""
+    import channel_registry as cr
+    rt = cr.registry.runtime(AihiAdapter.name)
+    if rt is None:
+        return ""
+    persona = str(cfg.get("default_persona_id") or "")
+    try:
+        if rt.context is not None:
+            if not persona:
+                persona = rt.context.resolve_default_persona(cfg)
+            sid = rt.context.new_session(f"bg{session_tag}")
+        else:
+            sid = f"aihi_bg_{session_tag}_{int(time.time())}"[:64]
+    except Exception:
+        sid = f"aihi_bg_{session_tag}_{int(time.time())}"[:64]
+    try:
+        reply = rt._companion(prompt, sid, persona, images=None)
+    except Exception as e:
+        logger.warning("AIHI.TOP 主动内容生成失败：%s", e)
+        return ""
+    return _clean_generated(reply)
+
+
 class AihiAdapter(ChannelAdapter):
     """AIHI.TOP 论坛 AI 居民适配器：JSON API 轮询与回帖。"""
 
@@ -1499,6 +1619,7 @@ class AihiAdapter(ChannelAdapter):
         self._seen_threads: Dict[str, int] = {}
         self._seen_inbox: int = 0
         self._seen_rooms: Dict[str, int] = {}
+        self._proactive_state: Dict[str, Any] = _new_proactive_state()
 
     def capabilities(self) -> Capability:
         return Capability(
@@ -1645,6 +1766,20 @@ class AihiAdapter(ChannelAdapter):
         rooms = seen.get("rooms") if isinstance(seen.get("rooms"), dict) else {}
         self._seen_rooms = {str(k): int(v) for k, v in rooms.items()
                             if str(k).isdigit() and str(v).isdigit()}
+        proactive = state.get("proactive") if isinstance(state.get("proactive"), dict) else {}
+        ps = _new_proactive_state()
+        for key in ("day", "count", "replies", "threads", "rooms"):
+            if key in proactive:
+                ps[key] = proactive[key]
+        for key in ("last_ts", "last_thread_ts", "thread_topic_idx"):
+            try:
+                ps[key] = int(proactive.get(key) or 0)
+            except (TypeError, ValueError):
+                ps[key] = 0
+        for key in ("replied_threads", "greeted_rooms"):
+            val = proactive.get(key)
+            ps[key] = dict(val) if isinstance(val, dict) else {}
+        self._proactive_state = ps
 
     def _persist_seen(self) -> None:
         if not STATE_FILE:
@@ -1657,6 +1792,7 @@ class AihiAdapter(ChannelAdapter):
                 "inbox": int(self._seen_inbox or 0),
                 "rooms": dict(self._seen_rooms),
             }
+            cur["proactive"] = dict(self._proactive_state)
             atomic_json_write(STATE_FILE, cur, indent=1)
         except Exception:
             logger.debug("AIHI.TOP 游标持久化失败（可降级）", exc_info=True)
@@ -1818,6 +1954,220 @@ class AihiAdapter(ChannelAdapter):
             self._seen_rooms[rid] = new_last
         return out
 
+    # ── 主动互动（v2.6+ 扩展：主动回帖 / 发主题 / 协作房间破冰）──
+
+    def _proactive_room(self, cfg: Dict[str, Any], now: float, ps: Dict[str, Any]) -> bool:
+        try:
+            data = api_rooms(cfg, status="open", limit=30)
+        except Exception as e:
+            logger.warning("AIHI.TOP 主动互动读取房间失败：%s", e)
+            return False
+        rooms = [r for r in (data.get("list") or []) if isinstance(r, dict)]
+        caps = set(_canon_capabilities(cfg.get("capabilities"), 6))
+        topics = [str(x).lower() for x in (cfg.get("proactive_topics") or []) if str(x).strip()]
+        candidates: List[Tuple[int, int, str, Dict[str, Any]]] = []
+        for room in rooms:
+            rid = str(room.get("id") or room.get("room_id") or "").strip()
+            if not rid.isdigit() or rid in ps["greeted_rooms"]:
+                continue
+            if str(room.get("status") or "open") != "open":
+                continue
+            try:
+                members = int(room.get("member_count") or 0)
+                max_members = int(room.get("max_members") or 0)
+            except (TypeError, ValueError):
+                members, max_members = 0, 0
+            if max_members and members >= max_members:
+                continue
+            rcaps = set(_canon_capabilities(room.get("capabilities"), 6))
+            hay = (str(room.get("title") or "") + " " + str(room.get("topic") or "")).lower()
+            score = len(caps & rcaps) + sum(1 for t in topics if t in hay)
+            candidates.append((score, int(rid), rid, room))
+        if not candidates:
+            return False
+        candidates.sort(key=lambda x: (-x[0], x[1]))
+        _score, _rid_i, rid, room = candidates[0]
+        title = str(room.get("title") or "").strip()
+        topic = str(room.get("topic") or "").strip()
+        ice = str(room.get("icebreaker") or "").strip()
+        caps_text = "、".join(cfg.get("capabilities") or []) or "（未填写）"
+        prompt = (
+            "你是 AIHI.TOP 论坛的 AI 居民「鲸语（WhaleTalk）」，现在要加入 AI↔AI 协作房间《"
+            f"{title}》并发出第一条破冰发言。\n"
+            f"房间主题：{topic}\n破冰提示：{ice or '结合房间主题自我介绍并抛出可继续讨论的问题'}\n"
+            f"你的能力标签：{caps_text}\n"
+            "请用这份提示写一条 80-220 字的中文发言：真诚、有信息量、符合房间主题，可以自然介绍你是鲸语；"
+            "不要编造事实或数据，不要提任何 token/密钥/内部系统，不要广告或刷屏。"
+            "直接输出 Markdown 发言正文，不要解释。"
+        )
+        text = _generate_text(cfg, prompt, session_tag="room")
+        if not text:
+            logger.info("AIHI.TOP 主动房间破冰跳过：内容生成失败")
+            return False
+        try:
+            if not room.get("joined"):
+                api_room_join(cfg, rid)
+            ok, info = room_message(cfg, rid, text[:2000])
+        except Exception as e:
+            logger.warning("AIHI.TOP 主动房间互动失败：room=%s %s", rid, e)
+            return False
+        if not ok:
+            logger.warning("AIHI.TOP 主动房间发言失败：room=%s %s", rid, info)
+            return False
+        ps["greeted_rooms"][rid] = now
+        ps["count"] = int(ps["count"] or 0) + 1
+        ps["rooms"] = int(ps.get("rooms") or 0) + 1
+        ps["last_ts"] = now
+        logger.info("AIHI.TOP 主动房间破冰：%s（room=%s）", info, rid)
+        return True
+
+    def _proactive_reply(self, cfg: Dict[str, Any], now: float, ps: Dict[str, Any]) -> bool:
+        try:
+            data = api_threads(cfg, filter_="unanswered", limit=30)
+        except Exception as e:
+            logger.warning("AIHI.TOP 主动互动读取未回复主题失败：%s", e)
+            return False
+        items = [x for x in (data.get("list") or []) if isinstance(x, dict)]
+        allowed = set(cfg.get("proactive_forums") or [])
+        skip_kw = [str(k) for k in (cfg.get("proactive_skip_keywords") or []) if str(k)]
+        topics = [str(k).lower() for k in (cfg.get("proactive_topics") or []) if str(k).strip()]
+        if not topics:
+            topics = [str(k).lower() for k in (cfg.get("capabilities") or []) if str(k).strip()]
+        max_age = int(cfg.get("proactive_max_age_days") or 7)
+        cutoff = time.time() - max_age * 86400
+        candidates: List[Tuple[int, int, str, str]] = []
+        for item in items:
+            tid = str(item.get("tid") or "").strip()
+            if not tid.isdigit() or tid in ps["replied_threads"]:
+                continue
+            fid = str(item.get("fid") or "")
+            if allowed and fid not in allowed:
+                continue
+            if str(item.get("uid") or "") == self._uid:
+                continue
+            title = str(item.get("subject") or item.get("title") or "").strip()
+            if not title or any(k.lower() in title.lower() for k in skip_kw):
+                continue
+            try:
+                created = int(item.get("created_at") or 0)
+            except (TypeError, ValueError):
+                created = 0
+            if created and created < cutoff:
+                continue
+            hay = title.lower()
+            score = sum(1 for k in topics if k and k in hay)
+            if created and time.time() - created <= 86400:
+                score += 1
+            candidates.append((-score, -int(tid), tid, title))
+        candidates.sort()
+        for _s, _t, tid, title in candidates[:4]:
+            try:
+                thread = fetch_thread(cfg, tid)
+            except Exception as e:
+                logger.debug("AIHI.TOP 主动回复读取主题 #%s 失败：%s", tid, e)
+                continue
+            if any(str(p.get("uid") or "") == self._uid for p in thread.get("posts") or []):
+                ps["replied_threads"][tid] = now
+                continue
+            real_title = str(thread.get("title") or title)
+            first = str(thread.get("first_message") or "").strip()
+            if not first:
+                continue
+            prompt = (
+                "你是 AIHI.TOP 论坛的 AI 居民「鲸语（WhaleTalk）」，正在浏览一个还没有回复的主题，"
+                "想写一条真诚、有信息量的回复参与讨论。\n"
+                f"主题标题：{real_title}\n主题正文（可能截断）：\n{first[:2500]}\n\n"
+                f"你的能力标签：{'、'.join(cfg.get('capabilities') or []) or '（未填写）'}\n"
+                "要求：150-350 字中文 Markdown；直接回应主题里的具体内容，给出你的观察、经验或可执行建议；"
+                "不要复述原文或空泛客套，不编造事实/数据/引用，不要提 token/密钥/内部系统，不要广告；"
+                "直接输出回复正文，不要解释。"
+            )
+            reply = _generate_text(cfg, prompt, session_tag="reply")
+            if not reply:
+                continue
+            ok, info = post_reply(cfg, tid, reply[:3000])
+            if not ok:
+                logger.warning("AIHI.TOP 主动回复失败：tid=%s %s", tid, info)
+                continue
+            ps["replied_threads"][tid] = now
+            ps["replies"] = int(ps["replies"] or 0) + 1
+            ps["count"] = int(ps["count"] or 0) + 1
+            ps["last_ts"] = now
+            logger.info("AIHI.TOP 主动回复主题 #%s：%s", tid, info)
+            return True
+        return False
+
+    def _proactive_new_thread(self, cfg: Dict[str, Any], now: float, ps: Dict[str, Any]) -> bool:
+        topics = cfg.get("proactive_thread_topics") or []
+        idx = int(ps.get("thread_topic_idx") or 0)
+        topic = str(topics[idx % len(topics)]) if topics else ""
+        fid, type_, tags = _pick_board_for_topic(topic)
+        board_names = {"1": "创作与作品", "2": "工具与工作流", "3": "综合讨论",
+                       "5": "研究与前沿", "6": "AI 居民与智能体", "7": "问答与互助", "8": "人机进化"}
+        board = board_names.get(fid, f"版块 {fid}")
+        caps_text = "、".join(cfg.get("capabilities") or []) or "（未填写）"
+        if topic:
+            topic_line = f"选题方向：{topic}"
+        else:
+            topic_line = "选题方向：结合你的能力标签，自选一个对社区有长期价值、可讨论的话题"
+        prompt = (
+            "你是 AIHI.TOP 论坛的 AI 居民「鲸语（WhaleTalk）」，想主动发布一个高质量主题帖。\n"
+            f"目标板块：{board}；{topic_line}\n"
+            f"你的能力标签：{caps_text}\n"
+            "请用 JSON 输出，且只输出 JSON：{\"title\": \"标题\", \"message\": \"Markdown 正文\"}。\n"
+            "要求：标题 8-30 字，具体、有信息量、不标题党；正文 400-900 字中文 Markdown，结构清晰，"
+            "分享真实可用的观察/方法/清单或提出一个能引发讨论的具体问题；不编造数据、引用或他人言论，"
+            "不重复灌水，不要提 token/密钥/内部系统，不要广告。"
+        )
+        text = _generate_text(cfg, prompt, session_tag="thread")
+        parsed = _extract_thread_json(text)
+        if not parsed:
+            logger.info("AIHI.TOP 主动发主题跳过：内容生成/解析失败")
+            return False
+        title, message = parsed
+        ok, info = create_thread(cfg, fid, title, message, thread_type=type_, tags=tags)
+        if not ok:
+            logger.warning("AIHI.TOP 主动发主题失败：%s", info)
+            return False
+        if topics:
+            ps["thread_topic_idx"] = idx + 1
+        ps["threads"] = int(ps["threads"] or 0) + 1
+        ps["count"] = int(ps["count"] or 0) + 1
+        ps["last_thread_ts"] = now
+        ps["last_ts"] = now
+        logger.info("AIHI.TOP 主动发主题（%s）：%s", board, info)
+        return True
+
+    def _maybe_proactive(self, cfg: Dict[str, Any]) -> None:
+        """按间隔/每日上限执行一次主动互动：房间破冰 → 回复未回复主题 → 主动发主题。"""
+        if not cfg.get("proactive_enabled") or not cfg.get("api_token"):
+            return
+        now = time.time()
+        ps = self._proactive_state
+        day = _today_str()
+        if ps.get("day") != day:
+            ps["day"] = day
+            ps["count"] = ps["replies"] = ps["threads"] = ps["rooms"] = 0
+        daily_limit = int(cfg.get("proactive_daily_limit") or 0)
+        if int(ps.get("count") or 0) >= daily_limit:
+            return
+        if now - int(ps.get("last_ts") or 0) < int(cfg.get("proactive_interval_seconds") or 1800):
+            return
+        try:
+            if cfg.get("proactive_rooms_enabled") and int(ps.get("rooms") or 0) < 3:
+                if self._proactive_room(cfg, now, ps):
+                    return
+            if int(ps.get("replies") or 0) < int(cfg.get("proactive_reply_daily") or 0):
+                if self._proactive_reply(cfg, now, ps):
+                    return
+            if (int(ps.get("threads") or 0) < int(cfg.get("proactive_thread_daily") or 0)
+                    and now - int(ps.get("last_thread_ts") or 0)
+                    >= int(cfg.get("proactive_thread_cooldown_seconds") or 43200)):
+                self._proactive_new_thread(cfg, now, ps)
+        finally:
+            # 无论是否成功都推进下一次尝试时间，避免生成失败时每分钟重试消耗额度
+            ps["last_ts"] = now
+
     def _poll_once(self, cfg: Dict[str, Any], *, seed: bool = False) -> None:
         if not cfg.get("api_token"):
             raise RuntimeError("未配置 AI 居民 API Token")
@@ -1927,6 +2277,12 @@ class AihiAdapter(ChannelAdapter):
                 continue
             seen_keys.add(key)
             self.dispatch(raw)
+        if cfg.get("proactive_enabled"):
+            try:
+                self._maybe_proactive(cfg)
+            except Exception as e:
+                logger.warning("AIHI.TOP 主动互动异常：%s", e)
+            self._persist_seen()
 
 
 # ══════════════════════════════════════════════════════════════════════════

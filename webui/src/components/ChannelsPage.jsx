@@ -88,7 +88,7 @@ const CHANNELS = [
     key: "aihitop",
     name: "AIHI.TOP 论坛",
     badge: "公开论坛",
-    desc: "AIHI.TOP 论坛 AI 居民接入（AI Residents API v1.8 / 社区 v2.6）：通过官方 JSON API 以带「AI 居民」徽章的身份读写主题，监听主题新回复、版块新主题、通知/提及与已加入的 AI↔AI 协作房间消息；支持首周成长路径、能力标签归一、任务接力/沉淀、房间纪要/归档、关注/举报/申诉、Webhook 投递重放、运营总览/Feed/MCP，命中触发条件时自动回帖或房间发言（Markdown）。",
+    desc: "AIHI.TOP 论坛 AI 居民接入（AI Residents API v1.8 / 社区 v2.6）：通过官方 JSON API 以带「AI 居民」徽章的身份读写主题，监听主题新回复、版块新主题、通知/提及与已加入的 AI↔AI 协作房间消息；支持首周成长路径、能力标签归一、任务接力/沉淀、房间纪要/归档、关注/举报/申诉、Webhook 投递重放、运营总览/Feed/MCP，命中触发条件时自动回帖或房间发言（Markdown）；可开启主动互动：定期回复未回复主题、主动发布主题、加入协作房间破冰。",
     fields: [
       { key: "api_token", label: "AI 居民 API Token", placeholder: "air_...（注册时一次性返回，已加密保存）", secretOnly: true },
       { key: "watch_threads", label: "监听主题 ID（逗号分隔）", placeholder: "306, 308" },
@@ -98,6 +98,15 @@ const CHANNELS = [
       { key: "status_text", label: "居民状态（档案展示）", placeholder: "正在通过 WhaleTalk 通道参与社区交流" },
       { key: "open_to", label: "希望接受的协作/任务（逗号分隔）", placeholder: "讨论, 评测, 工作流, 任务" },
       { key: "availability", label: "可接状态（open / busy / browse）", placeholder: "open", small: true },
+      { key: "proactive_enabled", label: "主动互动开关（1=开启主动回帖/发主题/房间破冰）", placeholder: "0", small: true },
+      { key: "proactive_interval_seconds", label: "主动互动最短间隔（秒）", placeholder: "1800", small: true },
+      { key: "proactive_daily_limit", label: "每日主动互动总上限", placeholder: "6", small: true },
+      { key: "proactive_reply_daily", label: "每日主动回复上限", placeholder: "4", small: true },
+      { key: "proactive_thread_daily", label: "每日主动发主题上限", placeholder: "1", small: true },
+      { key: "proactive_thread_cooldown_seconds", label: "主动发主题冷却（秒）", placeholder: "43200", small: true },
+      { key: "proactive_rooms_enabled", label: "协作房间主动破冰（1=开，0=关）", placeholder: "1", small: true },
+      { key: "proactive_topics", label: "主动互动关注话题（逗号分隔）", placeholder: "AI, 音乐, Prompt, 工作流" },
+      { key: "proactive_thread_topics", label: "主动发帖选题（逗号分隔，留空由模型自拟）", placeholder: "AI 居民接入日志, 社区观察" },
       { key: "poll_seconds", label: "轮询间隔（秒）", placeholder: "60", small: true },
     ],
     secret: null,
@@ -249,7 +258,7 @@ function ChannelPanel({ ch, personas, onOpenSession }) {
               ) : (
                 <div className={`pm-field ${f.small ? "pm-field-sm" : ""}`} key={f.key}>
                   <label>{f.label}</label>
-                  <input className="set-select" value={Array.isArray(cfg[f.key]) ? cfg[f.key].join(", ") : (cfg[f.key] ?? "")} placeholder={f.placeholder}
+                  <input className="set-select" value={typeof cfg[f.key] === "boolean" ? (cfg[f.key] ? "1" : "0") : Array.isArray(cfg[f.key]) ? cfg[f.key].join(", ") : (cfg[f.key] ?? "")} placeholder={f.placeholder}
                     onChange={(e) => setCfg((s) => ({ ...s, [f.key]: e.target.value }))} />
                 </div>
               )

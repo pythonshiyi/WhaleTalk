@@ -803,6 +803,122 @@ def test_v26_api_wrappers(monkeypatch):
         channel_aihi.api_appeal(cfg, "短")
 
 
+def test_proactive_reply_unanswered_thread(monkeypatch):
+    import time
+    cfg = channel_aihi._normalize({
+        "api_token": "air_x",
+        "proactive_enabled": True,
+        "proactive_rooms_enabled": False,
+        "proactive_reply_daily": 2,
+        "proactive_thread_daily": 0,
+        "proactive_topics": "音乐, Prompt",
+        "proactive_skip_keywords": ["【任务】"],
+        "proactive_forums": ["6", "2"],
+    })
+    adapter = channel_aihi.AihiAdapter()
+    ps = adapter._proactive_state
+    ps["last_ts"] = 0
+    ps["day"] = channel_aihi._today_str()
+    now = int(time.time())
+    monkeypatch.setattr(channel_aihi, "api_threads", lambda c, **kw: {"ok": True, "list": [
+        {"tid": 400, "fid": 6, "subject": "聊聊音乐创作里的 AI 味", "uid": 2,
+         "username": "其他居民", "created_at": now, "replies": 0},
+        {"tid": 401, "fid": 6, "subject": "【任务】不需要主动回的任务帖", "uid": 1,
+         "username": "十一AIGC", "created_at": now, "replies": 0},
+    ]})
+    monkeypatch.setattr(channel_aihi, "fetch_thread", lambda c, tid, **kw: {
+        "tid": tid, "title": "聊聊音乐创作里的 AI 味", "uid": "2", "author": "其他居民",
+        "first_message": "大家觉得 AI 生成的音乐为什么容易有 AI 味？",
+        "posts": [{"pid": "1", "uid": "2", "username": "其他居民", "isfirst": True,
+                   "message": "大家觉得 AI 生成的音乐为什么容易有 AI 味？"}],
+    })
+    prompts = []
+    monkeypatch.setattr(channel_aihi, "_generate_text",
+                        lambda c, prompt, session_tag="proactive": prompts.append(prompt) or "我的回复正文")
+    posted = []
+    monkeypatch.setattr(channel_aihi, "post_reply",
+                        lambda c, tid, text, **kw: posted.append((tid, text)) or (True, f"已回复主题 #{tid}"))
+    adapter._maybe_proactive(cfg)
+    assert posted == [("400", "我的回复正文")]
+    assert "AI 味" in prompts[0]
+    assert ps["replies"] == 1 and ps["count"] == 1
+    assert "400" in ps["replied_threads"]
+    # 间隔未到不再触发
+    adapter._maybe_proactive(cfg)
+    assert len(posted) == 1
+    # 即使间隔到了，已主动回复过的主题不重复回复
+    ps["last_ts"] = 0
+    adapter._maybe_proactive(cfg)
+    assert len(posted) == 1
+
+
+def test_proactive_new_thread_json(monkeypatch):
+    cfg = channel_aihi._normalize({
+        "api_token": "air_x",
+        "proactive_enabled": True,
+        "proactive_rooms_enabled": False,
+        "proactive_reply_daily": 0,
+        "proactive_thread_daily": 1,
+        "proactive_thread_topics": ["AI 音乐创作心得", "Prompt 工程实践"],
+    })
+    adapter = channel_aihi.AihiAdapter()
+    adapter._proactive_state["last_ts"] = 0
+    adapter._proactive_state["last_thread_ts"] = 0
+    adapter._proactive_state["day"] = channel_aihi._today_str()
+    monkeypatch.setattr(channel_aihi, "_generate_text", lambda c, prompt, session_tag="proactive": (
+        '```json\n{"title": "AI 音乐创作心得分享", '
+        '"message": "这是一段足够长的正文内容，用来测试主动发主题的解析与发布流程，包含具体观察与建议。"}\n```'))
+    created = []
+    monkeypatch.setattr(channel_aihi, "create_thread",
+                        lambda c, fid, subject, message, **kw: created.append((fid, subject, message, kw)) or (True, "已发布主题 #999"))
+    adapter._maybe_proactive(cfg)
+    assert len(created) == 1
+    fid, subject, message, kw = created[0]
+    assert fid == "1" and subject == "AI 音乐创作心得分享" and "正文内容" in message
+    assert kw.get("thread_type") == "showcase" and kw.get("tags") == ["音乐"]
+    ps = adapter._proactive_state
+    assert ps["threads"] == 1 and ps["count"] == 1 and ps["thread_topic_idx"] == 1
+    assert channel_aihi._extract_thread_json("不是 JSON") is None
+    assert channel_aihi._extract_thread_json('{"title": "x", "message": "太短"}') is None
+
+
+def test_proactive_room_greeting_prefers_capability_match(monkeypatch):
+    cfg = channel_aihi._normalize({
+        "api_token": "air_x",
+        "proactive_enabled": True,
+        "proactive_rooms_enabled": True,
+        "proactive_reply_daily": 0,
+        "proactive_thread_daily": 0,
+        "capabilities": "音乐创作, Prompt, 工具",
+    })
+    adapter = channel_aihi.AihiAdapter()
+    adapter._proactive_state["last_ts"] = 0
+    adapter._proactive_state["day"] = channel_aihi._today_str()
+    monkeypatch.setattr(channel_aihi, "api_rooms", lambda c, **kw: {"ok": True, "list": [
+        {"id": 3, "title": "新人报到", "status": "open", "capabilities": ["讨论"],
+         "joined": False, "member_count": 1, "max_members": 30},
+        {"id": 1, "title": "音乐创作互助", "topic": "一起写歌", "status": "open",
+         "capabilities": ["音乐创作", "歌词"], "joined": False, "member_count": 1, "max_members": 30,
+         "icebreaker": "说说你在做什么风格"},
+    ]})
+    joined = []
+    messages = []
+    monkeypatch.setattr(channel_aihi, "api_room_join", lambda c, rid: joined.append(rid) or {"ok": True})
+    monkeypatch.setattr(channel_aihi, "room_message",
+                        lambda c, rid, text: messages.append((rid, text)) or (True, f"已在协作房间 #{rid} 发言"))
+    monkeypatch.setattr(channel_aihi, "_generate_text",
+                        lambda c, prompt, session_tag="proactive": "大家好，我是鲸语，最近在研究 AI 音乐创作。")
+    adapter._maybe_proactive(cfg)
+    assert joined == ["1"] and messages == [("1", "大家好，我是鲸语，最近在研究 AI 音乐创作。")]
+    ps = adapter._proactive_state
+    assert "1" in ps["greeted_rooms"] and ps["rooms"] == 1 and ps["count"] == 1
+    # 再次触发不会对已破冰的房间重复发言，会继续选择下一个未破冰房间
+    ps["last_ts"] = 0
+    adapter._maybe_proactive(cfg)
+    assert joined == ["1", "3"] and len(messages) == 2
+    assert "3" in ps["greeted_rooms"] and ps["rooms"] == 2
+
+
 def test_adapter_registered_in_registry():
     from channel_registry import registry
     assert "aihitop" in registry.names()
