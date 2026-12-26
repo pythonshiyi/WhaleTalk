@@ -9038,7 +9038,8 @@ class _Handler(BaseHTTPRequestHandler):
 
             # ── 长任务计划：拆步 / 验收 / 恢复 / 队列 / 依赖图 ──
             # 只在 task 模式启用；规划失败自动退化为普通任务模式，不阻断主流程。
-            if str(body.get("mode") or "") == "task" and not kwargs.get("pure_chat"):
+            if (str(body.get("mode") or "") == "task" and not kwargs.get("pure_chat")
+                    and task_plan.enabled(cfg)):
                 try:
                     _um = [m for m in messages
                            if isinstance(m, dict) and m.get("role") == "user"]

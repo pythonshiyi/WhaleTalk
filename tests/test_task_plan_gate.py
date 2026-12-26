@@ -113,3 +113,25 @@ def test_planner_prompt_mentions_data_paste_and_model_decision():
     prompt = task_plan.PLANNER_PROMPT
     assert "Cookie" in prompt and "steps\":[]" in prompt
     assert "不要把这些片段拆成步骤" in prompt
+
+
+def test_task_plan_enabled_defaults_off_and_env_overrides(monkeypatch):
+    monkeypatch.delenv("WHALETALK_TASK_PLAN", raising=False)
+    assert task_plan.enabled({}) is False
+    assert task_plan.enabled({"task_plan_enabled": True}) is True
+    monkeypatch.setenv("WHALETALK_TASK_PLAN", "1")
+    assert task_plan.enabled({}) is True
+    monkeypatch.setenv("WHALETALK_TASK_PLAN", "0")
+    assert task_plan.enabled({"task_plan_enabled": True}) is False
+
+
+def test_verification_only_step_is_research_not_code():
+    payload = (
+        '{"strategy":"code","steps":['
+        '{"title":"修复 buggy.py 中的 add 函数","step_type":"code"},'
+        '{"title":"运行 python test_buggy.py 确认全部用例通过并核验无回退","step_type":"code"}]}'
+    )
+    steps, _ = task_plan._parse_steps(payload, "修复 bug")
+    assert steps[0]["step_type"] == "code"
+    assert steps[1]["step_type"] == "research"
+    assert task_plan.infer_step_type("运行 python test_buggy.py 验证通过") == "research"

@@ -2,7 +2,7 @@
 
 本文档描述鲸语 WhaleTalk 当前（Web 架构）的模块构成与职责边界，供维护、重构与新增功能时定位。与旧 Tkinter 版（main.py）相关的拆分记录已随 Web 重构归档，不再维护。
 
-> 规模口径（`tools/check_docs.py` 实测）：**153 个 Agent 工具**（11 组）· **114 /v1 端点** · 后端 153 个 pytest 文件 / 1498 用例 · 前端 48 个 node 套件；源码约 8.3 万行（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万）。
+> 规模口径（`tools/check_docs.py` 实测）：**153 个 Agent 工具**（11 组）· **114 /v1 端点** · 后端 153 个 pytest 文件 / 1500 用例 · 前端 48 个 node 套件；源码约 8.3 万行（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万）。
 
 ## 能力裁剪记录（大脑 / 长期记忆 / 生命 已整体移除）
 
@@ -157,7 +157,7 @@ deepseek_client.py（能力引擎：DeepSeekClient + 153 工具 + smart_tools）
 | `wechat_writer/` | 公众号自动写作：sources（多信源采集）/ topic（选题去重）/ writer（三阶段写作）/ quality（质检重试）/ output（草稿箱+存档）/ history / llm / config |
 | `web_crawl/` | 面向检索的模板化增量采集（`docs/网页采集.md`）：config（信源清单 + `data/web_crawl/sources.json` 覆盖）/ fetcher（每域名令牌桶 + robots + 退避重试）/ extract（RSS·Atom·JSON API·HTML 模板·JSON-LD·清洗·质量门·SimHash·分块）/ store（SQLite + FTS5 trigram + 近重复倒排 + gzip 快照）/ crawl（单源一轮闭环 + 检索）/ health（健康表 + 自动暂停/模板漂移/低产出动作）；能力出口 `capabilities/web_crawl_exec.py` + `web_crawl.json`（`p_web_crawl` / `p_web_crawl_search` / `p_web_crawl_health`） |
 | `tools/` | 开发门禁：`audit_tools.py`（六层一致性，`--strict` 可入 CI）、`validate_tools.py`（smart_tools 全链路）、`island_check.py`（十层孤岛对账）、`check_docs.py`（文档数字 vs 源码实测） |
-| `tests/` | 自举回归套件（153 个 pytest 文件 / 1498 用例）：注册表六层一致性、域模块拆分 re-export、进化闸、失败生命周期、上下文装配、退化日志、出网账本、信任内核、安全/权限/网络等；`self_evolve` 验证链自动回退跑全量 |
+| `tests/` | 自举回归套件（153 个 pytest 文件 / 1500 用例）：注册表六层一致性、域模块拆分 re-export、进化闸、失败生命周期、上下文装配、退化日志、出网账本、信任内核、安全/权限/网络等；`self_evolve` 验证链自动回退跑全量 |
 
 ### 辅助脚本
 

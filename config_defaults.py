@@ -155,7 +155,7 @@ TASK_QUALITY_CORE = (
     "6 交付：产物落工作区并给路径；一次性脚本用完即弃。\n"
     "7 引用：给来源与时间；查不到就说查不到。\n"
     "8 扩展：新增可复用工具/接口/命令能力可优先考虑 create_capability 做成能力包；带界面的独立程序/网站/App/小游戏等可用 create_plugin 做成插件（安装后到左侧「插件中心」打开），管理用 plugin_manage；改主程序按「能否被自动证明」选路——能被编译/测试证明的 → evolve(action=\"apply\")（tier=auto 自动合入留回滚点）；跑不起来的取舍可用 evolve(action=\"propose\")。\n"
-    "9 自检预算与效率：非编码交付默认一轮即够，客观失败可继续修；主观风格不反复重做。读源码可用 read_file（带行范围），改文件可用 edit_file；独立操作可同轮并行；连续 5 轮没有实际产物落地时可考虑收尾；编码任务按编码节的验证闭环推进；插件开发/更新可优先 create_plugin / plugin_manage。"
+    "9 自检预算与效率：非编码交付默认一轮即够，客观失败可继续修；主观风格不反复重做。读源码可用 read_file（带行范围），改文件可用 edit_file；独立操作可同轮并行；连续 5 轮没有实际产物落地时可考虑收尾；编码任务按编码节的验证闭环推进；插件开发/更新可优先 create_plugin / plugin_manage。文档/表格/PDF/图片/下载等优先用现成专用工具（docx_read/pdf_extract/write_excel/chart_render/image_process/download_file 等），run_python 留给确需计算或脚本的场景。"
 )
 
 # 按需追加：编码类（要写/改代码或文件时）
@@ -461,6 +461,7 @@ DEFAULT_CONFIG = {
     "max_tool_rounds": 24,  # 单条消息工具轮数上限：默认 24 轮；0 = 不限（需 max_tool_rounds_explicit=true）
     "max_tool_rounds_explicit": False,  # 用户是否显式改过轮数上限（区分历史默认 0 与主动不限）
     "coding_max_tool_rounds": 64,  # 编码任务默认轮次上限（未显式改过 max_tool_rounds 时生效）
+    "task_plan_enabled": False,  # 默认不自动建任务计划（实测计划步骤验收开销大、未提升通过率）；需要时设 true 或 WHALETALK_TASK_PLAN=1
     "monthly_budget": 0.0,
     "block_on_budget": False,
     "confirm_over_cost": 0.0,  # 任务预检 HITL：单次请求预估费用 ≥ 此值(元) 需确认后执行（0=关闭）

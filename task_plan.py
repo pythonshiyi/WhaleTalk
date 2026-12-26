@@ -110,13 +110,25 @@ def classify_target(goal: str) -> str:
     return "general"
 
 
+_VERIFY_ONLY_HINTS = ("运行", "执行", "验证", "核验", "确认", "测试通过", "跑测试", "回读")
+_EDIT_VERBS = ("修复", "实现", "重构", "编写", "修改", "创建", "新增", "写入", "保存", "生成", "导出", "落盘", "删除", "改动", "补丁")
+
+
+def _is_verification_only_title(title: str) -> bool:
+    """只运行/核验结果而不改代码的步骤（如『运行 test_x.py 验证通过』）。"""
+    t = str(title or "")
+    return any(k in t for k in _VERIFY_ONLY_HINTS) and not any(k in t for k in _EDIT_VERBS)
+
+
 def infer_step_type(title: str) -> str:
     """从步骤标题推断 step_type（规划器未显式给定时使用）。"""
     t = str(title or "")
     low = t.lower()
-    if any(k in low for k in (
+    if _is_verification_only_title(t):
+        return "research"
+    if re.search(r"(?<![a-z])bug(?![a-z])", low) or any(k in low for k in (
         "代码", "源码", "补丁", "重构", "修复", "实现", "函数", "模块", "脚本",
-        ".py", "py_compile", "pytest", "单元测试", "bug", "接口", "程序", "热重载",
+        ".py", "py_compile", "pytest", "单元测试", "接口", "程序", "热重载",
     )):
         return "code"
     if any(k in low for k in (
@@ -163,7 +175,7 @@ PLANNER_PROMPT = (
     "每步标题用动词开头，写清对象与可验收结果，避免空泛表述。"
     "用户明确要求无需确认/全自动时，直接执行并验收，不安排确认步骤。"
     "可并行、互不依赖的步骤给同一个 parallel_group；需要前一步结果的用 depends_on 写前置步骤编号（从 1 开始）。"
-    "每步加 step_type：research（只读调研/核对，允许纯文字证据）/ docs（文档）/ code（改代码，需 verify_path 或结构化验收）/ artifact（产出文件，需可核验产物）。"
+    "每步加 step_type：research（只读调研/核对/运行测试验证，允许纯文字或命令输出证据）/ docs（文档）/ code（仅编写或修改代码，需 verify_path 或结构化验收）/ artifact（产出文件，需可核验产物）；仅运行测试/核验结果而不改代码的步骤用 research，不要标 code。"
     "按目标类型选路：插件（data/workspace/plugins/ 下源码）用 edit_file 改源码 + py_compile/pytest + plugin_manage(action=\"reload\")；"
     "主程序可被编译/测试证明的用 evolve(action=\"apply\")；需要人工取舍的用 evolve(action=\"propose\")；文档直接写工作区。"
     "同时给出 strategy：code/docs/data/research/general 之一。"
@@ -1622,6 +1634,8 @@ def _parse_steps(text: str, goal: str, min_steps: int = 1) -> Tuple[List[Dict[st
                 if _st in STEP_TYPES:
                     item["step_type"] = _st
             item.setdefault("step_type", infer_step_type(title))
+            if item.get("step_type") in ("code", "artifact") and _is_verification_only_title(title):
+                item["step_type"] = "research"
             out.append(item)
     # 新建计划至少需要 2 个有效步骤（避免单步计划强制验收循环）；重规划允许 1 步
     return (out if len(out) >= max(1, int(min_steps or 1)) else []), strategy
@@ -1643,7 +1657,10 @@ def _apply_target_route(steps: List[Dict[str, Any]], goal: str) -> List[Dict[str
                 )
                 item["title"] = title[:120]
         _st = str(item.get("step_type") or "").strip().lower()
-        item["step_type"] = _st if _st in STEP_TYPES else infer_step_type(title)
+        _st = _st if _st in STEP_TYPES else infer_step_type(title)
+        if _st in ("code", "artifact") and _is_verification_only_title(title):
+            _st = "research"
+        item["step_type"] = _st
         out.append(item)
     return out
 
@@ -1731,8 +1748,29 @@ def _looks_like_continuation(goal: str, prev_goal: str) -> bool:
     return len(a & b) / min(len(a), len(b)) >= 0.5
 
 
+def enabled(cfg=None) -> bool:
+    """任务计划是否启用：环境变量优先，其次配置 task_plan_enabled（默认关闭）。"""
+    env = str(os.environ.get("WHALETALK_TASK_PLAN", "")).strip().lower()
+    if env in ("1", "true", "on", "yes"):
+        return True
+    if env in ("0", "false", "off", "no"):
+        return False
+    if cfg is None:
+        try:
+            import config_utils
+            cfg = config_utils.load_config()
+        except Exception:  # silent-except: 配置不可读时按默认关闭任务计划
+            cfg = {}
+    val = (cfg or {}).get("task_plan_enabled", False)
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "on", "yes")
+    return bool(val)
+
+
 def prepare(client, session_id: str, goal: str, priority: Optional[int] = None, on_stage=None) -> Optional[TaskPlan]:
     """新任务重开；同会话有未完成计划则续跑；不需要拆步时返回 None。"""
+    if str(os.environ.get("WHALETALK_TASK_PLAN", "1")).strip().lower() in ("0", "false", "off", "no"):
+        return None
     text = str(goal or "")
     prev = None if any(h in text for h in NEW_TASK_HINTS) else find_incomplete(session_id)
     if prev is not None and _looks_like_continuation(text, prev.goal):

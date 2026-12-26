@@ -178,7 +178,7 @@ def _run_capture(argv, timeout, max_output, cwd=None, shell=False, memory_mb=0):
             "type": "function",
             "function": {
                 "name": "run_python",
-                "description": "在 Python 子进程中执行代码（无隔离：可加载全部已安装第三方库、可访问网络、可调用系统能力）；需要新库时先调用 pip_install。同步执行默认超时 60s、输出默认上限 100000 字符、进程树内存默认上限 2048MB——**均可配置**（环境变量 WHALETALK_RUN_PY_TIMEOUT / WHALETALK_RUN_PY_MAX_OUTPUT / WHALETALK_RUN_PY_MEMORY_MB，设 0 = 不限）；超限即终止并如实报错。含 input() 会阻塞挂起（同步无交互）；长任务/大内存也可改用 process(action='start') 后台。效率约定：用于真正需要执行代码/计算的场景；查看/修改文件优先 read_file（带行范围）/ edit_file，避免用一次性补丁脚本绕路。",
+                "description": "在 Python 子进程中执行代码（无隔离：可加载全部已安装第三方库、可访问网络、可调用系统能力）；需要新库时先调用 pip_install。同步执行默认超时 60s、输出默认上限 100000 字符、进程树内存默认上限 2048MB——**均可配置**（环境变量 WHALETALK_RUN_PY_TIMEOUT / WHALETALK_RUN_PY_MAX_OUTPUT / WHALETALK_RUN_PY_MEMORY_MB，设 0 = 不限）；超限即终止并如实报错。含 input() 会阻塞挂起（同步无交互）；长任务/大内存也可改用 process(action='start') 后台。效率约定：用于真正需要执行代码/计算的场景；查看/修改文件优先 read_file（带行范围）/ edit_file，避免用一次性补丁脚本绕路；文档/表格/PDF/图片/下载优先用专用工具（docx_read/pdf_extract/write_excel/chart_render/image_process/download_file），不要用 run_python 重写现成工具。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -356,7 +356,7 @@ def run_lint(path=None, fix=False):
             "type": "function",
             "function": {
                 "name": "run_tests",
-                "description": "运行测试（pytest/unittest）并返回结果摘要。改完代码后运行最小相关测试；失败就按报错修复并重跑，直到通过或说明无法验证（客观失败驱动的验证闭环，不受“一轮即够”限制）",
+                "description": "运行测试（pytest/unittest）并返回结果摘要。改完代码后运行最小相关测试；失败就按报错修复并重跑，直到通过或说明无法验证（客观失败驱动的验证闭环，不受“一轮即够”限制）。仅适用于 pytest/unittest 用例（test_*.py 含 test_ 函数/TestCase）；顶部直接执行的断言脚本（如 python test_buggy.py）请用 run_command，否则会报 exit 5 / no tests ran",
                 "parameters": {
                     "type": "object",
                     "properties": {

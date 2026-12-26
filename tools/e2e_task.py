@@ -159,6 +159,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     (run_dir / "data" / "first_run_done").write_text("", encoding="utf-8")
 
     task = ev.Task(id="e2e_task", category="ui", turns=[args.prompt], accept=[],
+                   config={"task_plan_enabled": True},
                    notes="真实模型长任务多步全流程回放")
     srv = ev._start_server(task, run_dir, startup_timeout=args.startup_timeout)
     print(f"[e2e-task] 服务就绪：{srv.base}（启动 {srv.startup_s:.1f}s）", flush=True)
