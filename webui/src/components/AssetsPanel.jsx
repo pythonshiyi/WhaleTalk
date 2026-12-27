@@ -193,7 +193,7 @@ export default function AssetsPanel({ initialPath = "" }) {
       )}
 
       <div className="asset-tip">
-        双击文件名可打开；文本类文件可点「预览」。公众号草稿、MV 素材、直播截图等都保存在工作区，按项目文件夹归类即可。
+        双击文件名可打开；文本类文件可点「预览」。公众号草稿、音视频素材、直播截图等都保存在工作区，按项目文件夹归类即可。
       </div>
 
       {preview && (

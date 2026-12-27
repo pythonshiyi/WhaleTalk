@@ -25,7 +25,7 @@ _JS_EXTS = CODE_EXTS - _PY_EXTS
 SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", "env",
     "dist", "build", "coverage", ".pytest_cache", ".pytest_tmp", ".ruff_cache",
-    ".mvrender_cache", ".next", ".nuxt", ".idea", ".vscode", "data", "backups",
+    ".next", ".nuxt", ".idea", ".vscode", "data", "backups",
     "out", "trust", "logs", "log", "tmp", "temp",
 }
 

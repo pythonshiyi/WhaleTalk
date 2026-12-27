@@ -16,7 +16,7 @@ const TABS = [
  * 创作：角色、指令与直播的统一入口。
  * 三个子页面共用同一层页面壳与标签栏，避免各自再占一个一级菜单。
  */
-export default function CreatePage({ tab = "personas", onTab, onChatPersona, onApply, onGoWechat, assetPath = "" }) {
+export default function CreatePage({ tab = "personas", onTab, onChatPersona, onApply, assetPath = "" }) {
   const active = TABS.some((t) => t.id === tab) ? tab : "personas";
   return (
     <div className="page">
@@ -24,11 +24,7 @@ export default function CreatePage({ tab = "personas", onTab, onChatPersona, onA
         <h1>创作</h1>
         <p>
           角色卡、指令库资产与直播角色。角色卡仅「对话」模式生效；系统提示词角色预设在
-          「设置 → 高级模式 → 角色预设与工具」中管理；公众号写作在
-          <button className="msg-op" style={{ margin: "0 6px" }} onClick={() => onGoWechat?.()}>
-            设置 → 公众号写作
-          </button>
-          中管理。
+          「设置 → 高级模式 → 角色预设与工具」中管理。
         </p>
       </div>
 

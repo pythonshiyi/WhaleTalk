@@ -88,7 +88,6 @@ BUILTIN_TOOL_NAMES = [
     "task_checkpoint_load",
     "run_workflow",
     "usage_report",
-    "daily_brief",
     "create_capability",
     "create_plugin",
     "plugin_manage",
@@ -117,8 +116,6 @@ BUILTIN_TOOL_NAMES = [
     "rpa_uia",
     "rpa_verify",
     "rpa_flow",
-    # 公众号写作能力（安全：只产草稿不发布，发布权在用户；permissions 白名单已含 publish_draft）
-    "run_wechat_writer",
     "publish_draft",
 ]
 

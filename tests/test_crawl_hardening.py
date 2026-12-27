@@ -1,7 +1,7 @@
 """抓取安全收口回归（对应静态分析 F1/F2/F3/F8/F10/F12/F14）。
 
 覆盖：
-- F1  wechat_writer/sources.py 走主出口逐跳 SSRF 校验（302 → 云元数据被拦；RSS/Search/全文三处）
+- 各抓取出口（fetch_blocked / web_crawl 等）走逐跳 SSRF 校验（302 → 云元数据被拦）
 - F2  fetch_blocked curl 路径手工跟随重定向并逐跳校验；浏览器 route 守卫 + goto 落点校验
 - F3  web_crawl 的 request.user_agent / request.timeout 真正透传到 _fetch_url_raw → _safe_stream
 - F8  net_utils.decode_bytes：BOM / 多参数 charset 头 / <meta charset> / 兜底
@@ -217,97 +217,6 @@ def test_health_entry_parse_failure_triggers_template_drift(env, srv):
         row = health_report(cfg=cfg, now=t0 + 3 * 3600, store=st)[0]
         assert row["parse_fail_rate"] == 1.0 and row["status"] == "template_drift"
         assert "模板" in row["action"]
-
-
-# ── F1：wechat_writer 抓取走主出口（逐跳 SSRF 校验）──────────────────────
-
-def test_wechat_sources_fetch_text_blocks_metadata_redirect(srv):
-    from http.server import BaseHTTPRequestHandler as _BH, ThreadingHTTPServer as _Srv
-
-    from wechat_writer import sources as src
-    srv.routes["/page"] = (200, "text/html", "<html><body><p>正文内容示例</p></body></html>")
-
-    # 302 目标指向云元数据地址（公网/配置链接被投毒时的典型 SSRF 路径）
-    class H(_BH):
-        def do_GET(self):  # noqa: N802
-            if self.path == "/r":
-                self.send_response(302)
-                self.send_header("Location", METADATA)
-                self.end_headers()
-                return
-            self.send_response(404)
-            self.end_headers()
-
-        def log_message(self, *a):
-            return
-
-    httpd = _Srv(("127.0.0.1", 0), H)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{httpd.server_address[1]}"
-    try:
-        t0 = time.monotonic()
-        assert src._fetch_text(base + "/r", timeout=5) == ""
-        assert time.monotonic() - t0 < 3                     # 在重定向处即被拦，不会去连 169.254
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-    assert "正文内容示例" in src._fetch_text(srv.base + "/page", timeout=5)
-
-
-def test_wechat_sources_collect_rss_and_search_redirect_guard(srv, monkeypatch):
-    from wechat_writer import sources as src
-    srv.routes["/robots.txt"] = (200, "text/plain", "User-agent: *\nAllow: /\n")
-    srv.routes["/feed.xml"] = (200, "application/atom+xml", (
-        "<?xml version='1.0'?><feed xmlns='http://www.w3.org/2005/Atom'>"
-        "<entry><title>安全出口测试</title><link href='https://example.com/a'/>"
-        "<summary>摘要</summary></entry></feed>"))
-    items = src.collect_rss([srv.base + "/feed.xml"], since_hours=24, limit_per=5)
-    assert len(items) == 1 and items[0].title == "安全出口测试" and items[0].url == "https://example.com/a"
-
-    # 302 → 元数据：collect_rss 抓 feed 也走逐跳校验，直接失败跳过
-    class H(BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
-            self.send_response(302)
-            self.send_header("Location", METADATA)
-            self.end_headers()
-
-        def log_message(self, *a):
-            return
-
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    try:
-        bad = f"http://127.0.0.1:{httpd.server_address[1]}/feed"
-        assert src.collect_rss([bad], since_hours=24, limit_per=5) == []
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
-    # collect_search 的 httpx 路径：手工跟随 + 逐跳校验
-    class FakeResp:
-        def __init__(self, status, headers=None, text=""):
-            self.status_code, self.headers, self.text = status, headers or {}, text
-
-        def raise_for_status(self):
-            if self.status_code >= 400:
-                raise RuntimeError(f"HTTP {self.status_code}")
-
-    class FakeClient:
-        def __init__(self, responses):
-            self.responses, self.urls = list(responses), []
-
-        def get(self, url, headers=None):
-            self.urls.append(url)
-            return self.responses.pop(0)
-
-    with pytest.raises(ValueError, match="SSRF"):
-        src._safe_httpx_get(FakeClient([FakeResp(302, {"location": METADATA})]), "https://www.bing.com/search?q=x")
-    ok_client = FakeClient([FakeResp(302, {"location": "https://www.bing.com/ok"}), FakeResp(200, text="ok")])
-    resp = src._safe_httpx_get(ok_client, "https://www.bing.com/search?q=x")
-    assert resp.text == "ok" and ok_client.urls == ["https://www.bing.com/search?q=x", "https://www.bing.com/ok"]
-    with pytest.raises(ValueError):
-        src._safe_httpx_get(FakeClient([FakeResp(302, {"location": "https://www.bing.com/again"})] * 4),
-                            "https://www.bing.com/search?q=x", max_redirects=2)
 
 
 # ── F2/F12：fetch_blocked 重定向逐跳校验 + 证书校验开关 ──────────────────

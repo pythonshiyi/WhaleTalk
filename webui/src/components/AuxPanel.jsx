@@ -1240,10 +1240,10 @@ function fileIconName(name) {
 function toolIconName(tool) {
   const t = String(tool || "");
   // 具体域优先于通用前缀（如 read_memory 应先于 read_ 归到 brain）
-  if (/^(send_email|read_email|email_|im_|telegram_|agent_mail|daily_brief|run_wechat)/.test(t)) return "mail";
+  if (/^(send_email|read_email|email_|im_|telegram_|agent_mail)/.test(t)) return "mail";
   if (/^(write_memory|read_memory|update_memory|delete_memory|self_profile|query_memory|failure_memory|memory|knowledge_)/.test(t)) return "brain";
   if (/^(search_|net_|fetch_|http|web_|browser_|rss_|call_api|track_web|download_file)/.test(t)) return "globe";
-  if (/^(image_|ocr_|screen_|vision_|chart_|media_|qrcode|mv_|sprite|make_gif|tts_|speech_)/.test(t)) return "image";
+  if (/^(image_|ocr_|screen_|vision_|chart_|media_|qrcode|sprite|make_gif|tts_|speech_)/.test(t)) return "image";
   if (/^(read_excel|write_excel|database_|pdf_|docx_|pptx_|html_to_|create_doc|read_csv|write_csv)/.test(t)) return "table";
   if (/^(schedule_|run_workflow|task_checkpoint|watch_files|recall_)/.test(t)) return "calendar";
   if (/^(get_date|get_weather|notify_|git|usage_report|list_my_capabilities|create_evolution|self_evolve|hardware_accel|app_manage)/.test(t)) return "settings";

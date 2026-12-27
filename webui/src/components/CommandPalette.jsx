@@ -19,7 +19,6 @@ const PAGES = [
 const SETTINGS = [
   { key: "set:model", label: "模型与网关", sub: "API Key / 模型 / 思考档位", tab: "model", icon: "sliders", keys: "模型 api key 网关 思考", py: "moxing wangguang api key si kao" },
   { key: "set:service", label: "外部服务", sub: "Webhook / 邮箱 / 数据库", tab: "service", icon: "server", keys: "外部服务 webhook 邮箱 数据库", py: "waibu fuwu youxiang shujuku" },
-  { key: "set:wechat", label: "公众号写作", sub: "草稿 / 风格 / 信源", tab: "wechat", icon: "pencil", keys: "公众号 写作 草稿 信源", py: "gongzhonghao xiezuo caogao xinyuan" },
   { key: "set:channels", label: "消息通道", sub: "QQ / Telegram", tab: "channels", icon: "message", keys: "qq telegram 消息 通道", py: "xiaoxi tongdao qq telegram" },
   { key: "set:persona", label: "系统人格与工具", sub: "系统提示词 / 工具开关", tab: "persona", icon: "brain", keys: "人格 角色 提示词 工具 开关", py: "renge juese tishici gongju" },
   { key: "set:notice", label: "通知、安全与权限", sub: "通知 / 预算 / 权限 / 黑名单", tab: "notice", icon: "shield", keys: "通知 安全 权限 预算 黑名单", py: "tongzhi anquan quanxian yusuan heimingdan" },

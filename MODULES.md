@@ -2,7 +2,7 @@
 
 本文档描述鲸语 WhaleTalk 当前（Web 架构）的模块构成与职责边界，供维护、重构与新增功能时定位。与旧 Tkinter 版（main.py）相关的拆分记录已随 Web 重构归档，不再维护。
 
-> 规模口径（`tools/check_docs.py` 实测）：**153 个 Agent 工具**（11 组）· **114 /v1 端点** · 后端 154 个 pytest 文件 / 1526 用例 · 前端 48 个 node 套件；源码约 8.3 万行（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万）。
+> 规模口径（`tools/check_docs.py` 实测）：**148 个 Agent 工具**（11 组）· **113 /v1 端点** · 后端 146 个 pytest 文件 / 1448 用例 · 前端 48 个 node 套件；源码约 8.3 万行（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万）。
 
 ## 能力裁剪记录（大脑 / 长期记忆 / 生命 已整体移除）
 
@@ -31,10 +31,10 @@
 web_app.py（唯一入口：浏览器 + 托盘 + 快捷方式 + 依赖自检）
     │
     ▼
-api_server.py（本地 HTTP API：REST + SSE，114 /v1 端点）
+api_server.py（本地 HTTP API：REST + SSE，113 /v1 端点）
     │
     ▼
-deepseek_client.py（能力引擎：DeepSeekClient + 153 工具 + smart_tools）
+deepseek_client.py（能力引擎：DeepSeekClient + 148 工具 + smart_tools）
     │
     ├─ 基础设施：permissions / security / crypto / stores / stats / tokens / persistence
     │              ＋ trust_kernel（信任内核：自我修改的声明 / 核对 / 回滚）
@@ -46,7 +46,7 @@ deepseek_client.py（能力引擎：DeepSeekClient + 153 工具 + smart_tools）
     ├─ 工具底座：net_utils / search_utils / db_utils / pdf_utils / proc_utils / mdparse
     ├─ 配置体系：config_defaults / config_utils / profiles / themes / roles / templates / deps
     ├─ 扩展体系：capability（能力包/工具声明）+ plugin_system / whale_plugin（独立插件系统）/ fetch_blocked（按需）/ mcp_server（MCP 出口）/ mcp_client（MCP 入口）
-    └─ 子包：wechat_writer（公众号写作）/ web_crawl（网页采集与检索）/ webui（React 前端）/ agent_tools（工具域模块）/ tools（开发门禁）
+    └─ 子包：web_crawl（网页采集与检索）/ webui（React 前端）/ agent_tools（工具域模块）/ tools（开发门禁）
 ```
 
 ## 模块清单
@@ -56,7 +56,7 @@ deepseek_client.py（能力引擎：DeepSeekClient + 153 工具 + smart_tools）
 | 模块 | 职责 |
 |---|---|
 | `web_app.py` | 唯一启动入口：启动本地 API、自动打开浏览器、系统托盘常驻、桌面/开始菜单快捷方式、开机自启、单实例、WebUI 自动构建（npm）、Python 依赖自检与自动安装 |
-| `api_server.py` | 本地 HTTP API（标准库 `ThreadingHTTPServer`，无 Flask）：会话/配置/上下文/工具/文件/进程/能力包/指令库/工作台/TTS/审计/备份/更新等 **114 个 /v1 端点**（含失败记忆生命周期 `/v1/failures/resolve|reopen|forget`、技能结晶 `/v1/skills/crystallize`、文件全局搜索 `/v1/files/search` 与重命名 `/v1/files/rename`、运行时能力包 `/v1/capabilities`）；SSE 流式对话——**生成跑在独立后台作业线程**（`_ChatJob`/`_CHAT_JOBS`，见 TECH_NOTES §5.1）：切页/关标签/多标签页不打断，HTTP 线程只做订阅，无订阅者时作业兜底落盘；统一错误出口 `_fail`/`_fail_soft`（异常详情只落日志、前端收脱敏文案）；路径片段端点统一 `_valid_name` 校验；审批/询问双向通道；后台调度器 + 进程看门狗 + Webhook 接收端 + IM 轮询 |
+| `api_server.py` | 本地 HTTP API（标准库 `ThreadingHTTPServer`，无 Flask）：会话/配置/上下文/工具/文件/进程/能力包/指令库/工作台/TTS/审计/备份/更新等 **113 个 /v1 端点**（含失败记忆生命周期 `/v1/failures/resolve|reopen|forget`、技能结晶 `/v1/skills/crystallize`、文件全局搜索 `/v1/files/search` 与重命名 `/v1/files/rename`、运行时能力包 `/v1/capabilities`）；SSE 流式对话——**生成跑在独立后台作业线程**（`_ChatJob`/`_CHAT_JOBS`，见 TECH_NOTES §5.1）：切页/关标签/多标签页不打断，HTTP 线程只做订阅，无订阅者时作业兜底落盘；统一错误出口 `_fail`/`_fail_soft`（异常详情只落日志、前端收脱敏文案）；路径片段端点统一 `_valid_name` 校验；审批/询问双向通道；后台调度器 + 进程看门狗 + Webhook 接收端 + IM 轮询 |
 
 ### 能力引擎
 
@@ -91,12 +91,8 @@ deepseek_client.py（能力引擎：DeepSeekClient + 153 工具 + smart_tools）
 | `capability.py`（v3.17 新增） | **能力主干**：运行时工具与内置工具共用 `toolkit` 注册表（`source=capability`）。manifest 校验（`api`/`p_` 前缀/`groups`/`perms` 缺一拒装）、六种执行体（`builtin_ref`/`http`/`cli`/`python`/`mcp`/`plugin`）、声明式最小权限（调用期强制）、超时+熔断（连续 3 次失败冷却 60s）+ 输出截断 + `degrade` 记账、`epoch` 温和失效卸载、`adapt_legacy()` 旧插件迁移桥。六层视图由 `deepseek_client.refresh_capability_layers()` 重建 |
 | `tool_hooks.py` | 工具钩子管线（P0-1）：横切关注点的收口接缝——pre/post 钩子表 + `wrap()`，在 `toolkit` **注册处**统一包装执行体，任何调用路径都逃不掉。内置 `trust_declare`/`trust_commit`（全局）、`snapshot`/`egress`（声明式）。钩子抛错吞掉 + `degrade` 留痕；`functools.wraps` 保证签名不变 |
 | `egress.py` | 出网账本（P1-A）：每一次**带内容出网**留痕（通道/目的地/字节数/摘要/结果）。**不阻断**；**默认不存明文**；达阈值向模型注入「出网留痕」。`EGRESS_SPECS` 声明式抽取——新增出网工具只需加一行。落盘 `DATA_DIR/egress.jsonl` |
-| `mv_engine.py` | 自建 MV 引擎（不依赖任何外部程序）：`analyze`（BPM/节拍/能量）、`align_lyrics`（faster-whisper 词级 + 顺序短语映射的声学对轴）、`build_shots`（卡点分镜网格 + 选景）、`compose_frame`（**逐帧动画**：场景 + 转场 + 片头/片尾卡 + 字幕 + 角标）、`render_movie`（多进程分块 + **断点续跑** + 可选 GPU 融合 pass）、`encode_video`（帧序列 + 音轨 → mp4）、`dynamic_check`（镜内采样动感三判据）、`build_srt`、`verify_shots`；`render_frames`（旧每镜一张 PNG）保留兼容；被 `agent_tools/tool_mv.py` 的 `mv_produce` 消费 |
-| `mv_tex.py` | 程序化影像**质感积木**（题材无关 · 沉淀自《山河砚》MV）：fbm 分形噪声、高斯模糊/缩放（cv2→PIL→numpy 逐级回退）、`neon_glow`/`scanlines`/`glitch`/`holo_grid`/`data_rain`/`ink_ripple`/`mountain_wire`、**时间连续** `film_grain`、`highlight_rolloff`（治死白）、中文路径安全 `imwrite_safe/imread_safe`、字体自动发现 + 字形预检（fontTools 可选）；只依赖 numpy/Pillow，cv2/pyopencl 为可选加速 |
-| `mv_scene.py` | 题材无关**场景基元库**（12 个动画意象，`fn(H,W,t,ctx)->RGB float32`）：inkstone/mountains/sky/city/river/rain/eye/crowd/bridge/text_wall/flow/empty + `choose_scene`（按歌词关键词选景）；统一收尾（暗角→扫描线→故障→颗粒，顺序有物理含义） |
-| `mv_qc.py` | 程序化影像**客观质检**（纯函数）：动感三判据（`frame_diff`/`structure_corr`/`grain_ratio` + `assert_dynamic`）、风格指标（霓虹饱和/冷暗底/边缘密度/死白占比）、`qc_frames`/`qc_frame_files`、`audio_sync`（逐样本相关 + 包络相关 + 偏移搜索）；只依赖 numpy（cv2 可选） |
 | `gpu_accel.py` | GPU 加速层（可选 pyopencl，无 GPU 自动回退 CPU）：`device_info/selftest/benchmark`（实测 A/B，避免盲目上 GPU）、`grade/bloom/composite/gaussian_blur`（融合 pass + 显存常驻）；由 `hardware_accel` 工具暴露，供自研渲染管线调用（真实复盘：逐帧 NumPy/OpenCV CPU 合成打满 CPU 而 GPU 闲置，融合显存常驻 pass 实测约 4.5x） |
-| `deepseek_client._ffmpeg_*` | ffmpeg 硬件编码自动选择（AMD AMF→NVIDIA NVENC→Intel QSV，1 帧实测通过才用）+ MV 分段并行渲染 |
+| `deepseek_client._ffmpeg_*` | ffmpeg 硬件编码自动选择（AMD AMF→NVIDIA NVENC→Intel QSV，1 帧实测通过才用）+ 视频分段并行渲染 |
 | `genesis.py` | 创世化初始：让 AI 完全自主设定自己的「前半生」，产出多版候选供选 |
 | `app_utils.py` | 布尔转换、空壳目录判断、清理、干净退出标记、隐私日志 |
 | `proc_utils.py` | 进程树终止（Windows taskkill /T，防孙进程残留） |
@@ -152,12 +148,11 @@ deepseek_client.py（能力引擎：DeepSeekClient + 153 工具 + smart_tools）
 
 | 模块 | 职责 |
 |---|---|
-| `agent_tools/`（14 模块 · 150 工具 + `tp_tool_dscope` 1） | 运行时工具域模块包（P0-1 巨石拆分完成）：<br>`tool_docs.py`（📊 数据与文档 · 35：Excel/SQLite/MySQL/PostgreSQL/PDF/Word/PPT/EPUB/MOBI/旧 doc/msg/压缩包 + doc_extract/doc_tables/docx_outline/docx_build/docx_check + HTML→PNG/PPT/PDF + 图表/设计工具）<br>`tool_files.py`（📁 文件与进程 · 17：read/write/edit/list/search_local/find_images/asset_*/clipboard/snapshot/delete/archive/batch_rename/process/environment_info）<br>`tool_desktop.py`（🖱 桌面与视觉语音 · 18：rpa_*/screen_find_click/vision_loop/tts*/speech_to_text/voice_chat_loop/image_generate/qrcode/media_ffmpeg/team_run）<br>`tool_rpa.py`（🖱 RPA 增强 · 6：rpa_windows/rpa_controls/rpa_control/rpa_uia/rpa_verify/rpa_flow——窗口锚点+控件+UIA+视觉回执+状态机）<br>`tool_system.py`（🔧 系统与项目 · 14：watch_files/recall_session/project_*/evolve/git/notify_desktop/app_manage/usage_report/create_plugin/plugin_manage/create_capability/list_my_capabilities/hardware_accel）<br>`tool_task.py`（🧠 知识与任务 · 9：knowledge_index/search、schedule_task、list/cancel_schedule、task_checkpoint_save/load、task_step_done、run_workflow）<br>`tool_code.py`（💻 编程与执行 · 13：run_python/run_command/run_lint/run_tests/verify/project_scaffold/dev_plan/get_status/project_map/find_symbol/code_lookup/write_code_project/pip_install）<br>`tool_web.py`（🌐 浏览器与网页 · 14：fetch_url/download_file/search_web/search_github/search_realtime/browser_navigate/web_screenshot/net_diagnose/fetch_url_smart/rss_fetch/webdav/call_api/track_web/fetch_blocked〔实现名 `_run_fetch_blocked`〕）<br>`tool_media.py`（🎨 媒体与图像 · 4：image_process/ocr_image/image_understand/screen_capture）<br>`tool_msg.py`（📧 邮件与消息 · 10：send_email/publish_draft/send_webhook/im_send/telegram_poll_updates/read_email/email_summary/agent_mail/run_wechat_writer/daily_brief）<br>`tool_codegen.py`（🎨 图像处理 · 3：image_inpaint/sprite_sheet/make_gif）<br>`tool_basic.py`（🔧 2：get_date/get_weather）· `tool_data.py`（📊 2：read_csv/write_csv）· `tool_mv.py`（🎬 3：mv_compose/mv_produce/lyric_align）<br>另主模块经 `register_tool()` 注册 2 个特殊工具（`ask_user`/`request_permission`）→ **153 个 Agent 工具** |
+| `agent_tools/`（13 模块 · 145 工具 + `tp_tool_dscope` 1） | 运行时工具域模块包（P0-1 巨石拆分完成）：<br>`tool_docs.py`（📊 数据与文档 · 35：Excel/SQLite/MySQL/PostgreSQL/PDF/Word/PPT/EPUB/MOBI/旧 doc/msg/压缩包 + doc_extract/doc_tables/docx_outline/docx_build/docx_check + HTML→PNG/PPT/PDF + 图表/设计工具）<br>`tool_files.py`（📁 文件与进程 · 17：read/write/edit/list/search_local/find_images/asset_*/clipboard/snapshot/delete/archive/batch_rename/process/environment_info）<br>`tool_desktop.py`（🖱 桌面与视觉语音 · 18：rpa_*/screen_find_click/vision_loop/tts*/speech_to_text/voice_chat_loop/image_generate/qrcode/media_ffmpeg/team_run）<br>`tool_rpa.py`（🖱 RPA 增强 · 6：rpa_windows/rpa_controls/rpa_control/rpa_uia/rpa_verify/rpa_flow——窗口锚点+控件+UIA+视觉回执+状态机）<br>`tool_system.py`（🔧 系统与项目 · 14：watch_files/recall_session/project_*/evolve/git/notify_desktop/app_manage/usage_report/create_plugin/plugin_manage/create_capability/list_my_capabilities/hardware_accel）<br>`tool_task.py`（🧠 知识与任务 · 9：knowledge_index/search、schedule_task、list/cancel_schedule、task_checkpoint_save/load、task_step_done、run_workflow）<br>`tool_code.py`（💻 编程与执行 · 13：run_python/run_command/run_lint/run_tests/verify/project_scaffold/dev_plan/get_status/project_map/find_symbol/code_lookup/write_code_project/pip_install）<br>`tool_web.py`（🌐 浏览器与网页 · 14：fetch_url/download_file/search_web/search_github/search_realtime/browser_navigate/web_screenshot/net_diagnose/fetch_url_smart/rss_fetch/webdav/call_api/track_web/fetch_blocked〔实现名 `_run_fetch_blocked`〕）<br>`tool_media.py`（🎨 媒体与图像 · 4：image_process/ocr_image/image_understand/screen_capture）<br>`tool_msg.py`（📧 邮件与消息 · 8：send_email/publish_draft/send_webhook/im_send/telegram_poll_updates/read_email/email_summary/agent_mail）<br>`tool_codegen.py`（🎨 图像处理 · 3：image_inpaint/sprite_sheet/make_gif）<br>`tool_basic.py`（🔧 2：get_date/get_weather）· `tool_data.py`（📊 2：read_csv/write_csv）<br>另主模块经 `register_tool()` 注册 2 个特殊工具（`ask_user`/`request_permission`）→ **148 个 Agent 工具** |
 | `webui/` | React 前端（React 19 + Vite 8，无 UI 框架）：ChatPage/工作台/指令库/能力/设置；`chatHooks.js`（useBackendChat / useDataSources / 会话映射）与 `chatPageHelpers.js`（纯辅助 + 流式派生计算）为 P1-1 从 ChatPage 抽出的模块；权限页含「谨慎模式」一键开关；`ActivityStage.jsx` 为 AI 工作阶段动画（连接/任务规划搭建/思考/工具/输出/重试，消费 SSE `stage` 事件）；`webui/dist` 由 api_server 同源服务。渲染链路（纯数据 AST）：`longTextUtil.js`（解除 `@long-text` 包装）→ `mdParser.js`（块级 AST，流式安全 `code-open`）→ `mdInline.js`（行内 tokens，独立 RegExp 防 lastIndex 破坏）→ `mdHighlight.js`（零依赖高亮）→ `mdMath.js`（LaTeX 子集）→ `components/Markdown.jsx`（消费 AST）。**长会话渲染**：`msgUpdates.js` 提供不可变更新，配合 `Message.jsx` 的 `React.memo` 实现每帧只重渲染最后一条 |
-| `wechat_writer/` | 公众号自动写作：sources（多信源采集）/ topic（选题去重）/ writer（三阶段写作）/ quality（质检重试）/ output（草稿箱+存档）/ history / llm / config |
 | `web_crawl/` | 面向检索的模板化增量采集（`docs/网页采集.md`）：config（信源清单 + `data/web_crawl/sources.json` 覆盖）/ fetcher（每域名令牌桶 + robots + 退避重试）/ extract（RSS·Atom·JSON API·HTML 模板·JSON-LD·清洗·质量门·SimHash·分块）/ store（SQLite + FTS5 trigram + 近重复倒排 + gzip 快照）/ crawl（单源一轮闭环 + 检索）/ health（健康表 + 自动暂停/模板漂移/低产出动作）；能力出口 `capabilities/web_crawl_exec.py` + `web_crawl.json`（`p_web_crawl` / `p_web_crawl_search` / `p_web_crawl_health`） |
 | `tools/` | 开发门禁：`audit_tools.py`（六层一致性，`--strict` 可入 CI）、`validate_tools.py`（smart_tools 全链路）、`island_check.py`（十层孤岛对账）、`check_docs.py`（文档数字 vs 源码实测） |
-| `tests/` | 自举回归套件（154 个 pytest 文件 / 1526 用例）：注册表六层一致性、域模块拆分 re-export、进化闸、失败生命周期、上下文装配、退化日志、出网账本、信任内核、安全/权限/网络等；`self_evolve` 验证链自动回退跑全量 |
+| `tests/` | 自举回归套件（146 个 pytest 文件 / 1448 用例）：注册表六层一致性、域模块拆分 re-export、进化闸、失败生命周期、上下文装配、退化日志、出网账本、信任内核、安全/权限/网络等；`self_evolve` 验证链自动回退跑全量 |
 
 ### 辅助脚本
 

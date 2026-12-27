@@ -1439,7 +1439,7 @@ def _ff_subtitle_filter(sub_path):
     return f"subtitles=filename='{s}'"
 
 
-def _mv_norm_audio(src, dur, out):
+def _video_norm_audio(src, dur, out):
     """把音频统一为 44.1k/立体声/pcm_s16le 且时长恰为 dur；src 为空则生成等长静音。
 
     返回 (ok, 错误字符串)。归一化后各片段格式一致，concat 可 -c copy 无缝拼接。
@@ -1457,14 +1457,14 @@ def _mv_norm_audio(src, dur, out):
     return True, ""
 
 
-def _mv_concat_list(paths, list_path):
+def _video_concat_list(paths, list_path):
     """写 ffmpeg concat 清单（正斜杠 + 单引号转义）。"""
     with open(list_path, "w", encoding="utf-8") as f:
         for p in paths:
             f.write("file '" + str(p).replace("\\", "/").replace("'", "'\\''") + "'\n")
 
 
-def _mv_finish(src, output, audio="", bgm="", subtitle=""):
+def _video_finish(src, output, audio="", bgm="", subtitle=""):
     """给已拼接的无声视频叠加旁白/BGM/字幕并编码落盘。
 
     返回 (输出路径|"", 说明, 错误|"")。旁白全音量、BGM 0.25 音量混音。
@@ -1535,7 +1535,7 @@ def _mv_finish(src, output, audio="", bgm="", subtitle=""):
     return output, note, ""
 
 
-def _mv_compose(items, output, durations=None, duration=3.0, effect="kenburns",
+def _video_compose(items, output, durations=None, duration=3.0, effect="kenburns",
                 transition=0.0, resolution="1920x1080", fps=30,
                 audio="", bgm="", subtitle="", workdir=""):
     """图片/视频序列 → 成片（每段运镜 + 可选交叉转场 + 旁白/BGM/字幕）。
@@ -1630,9 +1630,9 @@ def _mv_compose(items, output, durations=None, duration=3.0, effect="kenburns",
         dd = d or _ff_media_duration(seg) or 0.0
         return i, max(0.2, float(dd)), None
 
-    # 并行渲染各段（独立 ffmpeg 进程，吃满多核；WHALETALK_MV_RENDER_WORKERS 可配，0=自动）
+    # 并行渲染各段（独立 ffmpeg 进程，吃满多核；WHALETALK_VIDEO_RENDER_WORKERS 可配，0=自动）
     try:
-        _workers = clamp_int(os.environ.get("WHALETALK_MV_RENDER_WORKERS", 0), 0, lo=0, hi=16)
+        _workers = clamp_int(os.environ.get("WHALETALK_VIDEO_RENDER_WORKERS", 0), 0, lo=0, hi=16)
     except (TypeError, ValueError):
         _workers = 0
     if _workers <= 0:
@@ -1640,7 +1640,7 @@ def _mv_compose(items, output, durations=None, duration=3.0, effect="kenburns",
     _workers = max(1, min(_workers, len(resolved)))
     if _workers > 1 and len(resolved) > 1:
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=_workers, thread_name_prefix="mvseg") as _ex:
+        with ThreadPoolExecutor(max_workers=_workers, thread_name_prefix="vseg") as _ex:
             for i, dur_i, err_i in _ex.map(
                     lambda p: _render_seg(*p),
                     [(i, resolved[i], segs[i]) for i in range(len(resolved))]):
@@ -1680,12 +1680,12 @@ def _mv_compose(items, output, durations=None, duration=3.0, effect="kenburns",
             return "", "", f"转场拼接失败：{(text or '')[-300:]}"
     else:
         lst = os.path.join(workdir, "concat.txt")
-        _mv_concat_list(segs, lst)
+        _video_concat_list(segs, lst)
         code, text = _ffmpeg_run(["-hide_banner", "-y", "-f", "concat", "-safe", "0",
                                   "-i", lst, "-c", "copy", silent])
         if code != 0:
             return "", "", f"拼接失败：{(text or '')[-300:]}"
-    out, note, err = _mv_finish(silent, output, audio=audio, bgm=bgm, subtitle=subtitle)
+    out, note, err = _video_finish(silent, output, audio=audio, bgm=bgm, subtitle=subtitle)
     if err:
         return "", "", err
     return out, f"{len(segs)} 段合成，{note}", ""
@@ -1792,7 +1792,7 @@ def media_ffmpeg(action="info", input="", output="", time="", width=0, format=""
         if not ok:
             return reason
         mats = list(items) if isinstance(items, (list, tuple)) and items else ([src] if src else [])
-        res, note, err = _mv_compose(
+        res, note, err = _video_compose(
             mats, out, durations=None, duration=duration, effect=effect,
             transition=transition, resolution=resolution, fps=fps,
             audio=audio, bgm=bgm, subtitle=subtitle)
@@ -1815,7 +1815,7 @@ def media_ffmpeg(action="info", input="", output="", time="", width=0, format=""
             return "错误：输出路径无效"
         if not out.lower().endswith((".mp4", ".mkv", ".mov", ".webm", ".avi")):
             out += ".mp4"
-        res, note, err = _mv_finish(src, out, audio=audio, bgm=bgm, subtitle=subtitle)
+        res, note, err = _video_finish(src, out, audio=audio, bgm=bgm, subtitle=subtitle)
         if err:
             return f"错误：{err}"
         size = os.path.getsize(res) if os.path.exists(res) else 0

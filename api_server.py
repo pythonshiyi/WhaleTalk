@@ -723,8 +723,6 @@ _TOOL_DOMAIN = {
     "screen_capture": "媒体与图像",
     "speech_to_text": "媒体与图像", "media_ffmpeg": "媒体与图像", "web_screenshot": "媒体与图像",
     "qrcode": "媒体与图像", "tts_speak": "媒体与图像", "tts_stop": "媒体与图像",
-    "mv_compose": "媒体与图像", "mv_produce": "媒体与图像",
-    "lyric_align": "媒体与图像",
     "send_email": "消息与协作", "read_email": "消息与协作", "email_summary": "消息与协作",
     "agent_mail": "消息与协作", "send_webhook": "消息与协作", "im_send": "消息与协作",
     "telegram_poll_updates": "消息与协作", "notify_desktop": "消息与协作",
@@ -740,11 +738,11 @@ _TOOL_DOMAIN = {
     "schedule_task": "定时与任务", "list_schedules": "定时与任务", "cancel_schedule": "定时与任务",
     "task_checkpoint_save": "定时与任务", "task_checkpoint_load": "定时与任务",
     "task_step_done": "定时与任务",
-    "run_workflow": "定时与任务", "daily_brief": "定时与任务",
+    "run_workflow": "定时与任务",
     "knowledge_index": "记忆与知识",
     "knowledge_search": "记忆与知识",
     "ask_user": "AI 与智能", "request_permission": "AI 与智能",
-    "run_wechat_writer": "AI 与智能", "publish_draft": "AI 与智能",
+    "publish_draft": "AI 与智能",
     "voice_chat_loop": "媒体与图像", "vision_loop": "媒体与图像",
 }
 
@@ -790,16 +788,12 @@ from api.status import (  # noqa: E402,F401
     _egress_brief,
     _estimate_request_cost,
     _estimate_text_tokens,
-    _init_wechat_config,
     _load_capabilities,
     _load_mcp_tools,
     _monthly_cost,
     _role_name,
     _status,
     _usage_month_summary,
-    _wechat_config_get,
-    _wechat_config_path,
-    _wechat_config_save,
 )
 
 
@@ -6635,23 +6629,6 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(status, payload)
 
 
-    @_get_route("/v1/wechat/config")
-    def _g_v1_wechat_config(self):
-        """公众号写作配置（默认值 + 用户覆盖），供设置页读写。"""
-        self._json(200, _wechat_config_get())
-
-
-    @_post_route("/v1/wechat/config")
-    def _p_v1_wechat_config(self):
-        """保存公众号写作配置。body: {"config": {style/sources/output...}}"""
-        body = self._read_body()
-        if body is None:
-            self._json(400, {"error": "invalid json or body too large"})
-            return
-        res = _wechat_config_save(body)
-        self._json(200 if res.get("ok") else 400, res)
-
-
     @_post_route("/v1/capabilities")
     def _p_v1_capabilities(self):
         """装载 / 卸载能力包。
@@ -9688,11 +9665,6 @@ def start_server(port=8745, token=""):
     except Exception:
         logger.warning("作业记录目录未接线（可降级）：执行历史不会落盘")
 
-    # ── 可降级：公众号写作配置路径指向数据目录 ──
-    try:
-        _init_wechat_config()
-    except Exception:
-        logger.warning("公众号写作配置路径未接线（可降级）：将使用模块内默认配置")
     # ── 可降级：角色卡数据路径 ──
     try:
         import personas as _personas_mod

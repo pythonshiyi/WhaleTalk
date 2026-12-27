@@ -236,11 +236,10 @@ class _DaemonThreadPool(ThreadPoolExecutor):
 
 
 _TOOL_EXECUTOR = _DaemonThreadPool(max_workers=4, thread_name_prefix="tool")
-# 长耗时工具独立线程池：避免 run_wechat_writer / pip_install / 数据库大查询等
+# 长耗时工具独立线程池：避免 pip_install / 数据库大查询等
 # 长时间占用普通工具池的全部 4 个 worker，导致同轮快速工具被慢任务排队拖死。
 _LONG_TOOL_EXECUTOR = _DaemonThreadPool(max_workers=2, thread_name_prefix="longtool")
 _LONG_TOOL_NAMES = frozenset({
-    "run_wechat_writer",
     "pip_install",
     "database_execute",
     "database_query_mysql",
@@ -249,9 +248,6 @@ _LONG_TOOL_NAMES = frozenset({
     "fetch_blocked",
     "download_file",
     "media_ffmpeg",
-    "mv_compose",
-    "mv_produce",
-    "lyric_align",
     "evolve",
     "run_python",
     "run_command",
@@ -265,7 +261,6 @@ _LONG_TOOL_NAMES = frozenset({
     "verify",
     "read_email",
     "rss_fetch",
-    "daily_brief",
     "search_web",
     "search_github",
     "search_realtime",
@@ -865,7 +860,7 @@ def _wrap_external(text, source=""):
 # 不含已自行包裹的 fetch_url / fetch_url_smart / fetch_blocked，避免双重标记。
 _EXTERNAL_SOURCE_TOOLS = {
     "search_web", "search_realtime", "search_github", "rss_fetch",
-    "read_email", "email_summary", "agent_mail", "daily_brief",
+    "read_email", "email_summary", "agent_mail",
     "browser_navigate", "web_screenshot",
     "knowledge_search", "pdf_extract", "pdf_toolkit", "docx_read",
     "read_excel", "read_csv", "epub_read", "mobi_read", "msg_read",
@@ -3834,14 +3829,6 @@ def _webdav_request(cfg, method, path, **kw):
 
 
 # ============================================================================
-# 公众号自动写作（wechat_writer 独立包，薄封装）
-# ============================================================================
-
-# ============================================================================
-# 每日简报（主动助手：采集当日资讯 → LLM 提炼 → 落盘工作区 briefs/）
-# ============================================================================
-
-# ============================================================================
 # 插件工坊：AI 生成并安装插件（零代码能力扩展）
 # ============================================================================
 def _to_tool_schema(t):
@@ -4445,13 +4432,11 @@ _TOOL_ORDER = [
     'app_manage', 'screen_find_click', 'vision_loop', 'voice_chat_loop', 'team_run', 'net_diagnose', 'fetch_url_smart', 'knowledge_index',
     'knowledge_search', 'database_execute', 'read_email', 'email_summary', 'agent_mail', 'task_checkpoint_save', 'task_checkpoint_load', 'task_step_done', 'run_workflow',
     'image_generate', 'usage_report', 'pdf_extract', 'pdf_create', 'pdf_visual_check', 'docx_read', 'docx_edit', 'docx_outline', 'docx_build', 'docx_check', 'pptx_read', 'pptx_create', 'rss_fetch', 'qrcode',
-    'secret_store', 'kv_store', 'media_ffmpeg', 'mv_compose', 'mv_produce', 'webdav', 'run_wechat_writer', 'daily_brief', 'create_capability', 'create_plugin', 'plugin_manage', 'html_render', 'html_to_ppt', 'html_to_pdf', 'ppt_layout_check',
+    'secret_store', 'kv_store', 'media_ffmpeg', 'webdav', 'create_capability', 'create_plugin', 'plugin_manage', 'html_render', 'html_to_ppt', 'html_to_pdf', 'ppt_layout_check',
     'list_my_capabilities',
     'chart_render', 'pdf_toolkit', 'design_kit',
     'image_inpaint', 'sprite_sheet', 'make_gif',
     'hardware_accel',
-    # MV 增强（mvrender 底座补齐）：歌词真值对齐
-    'lyric_align',
 ]
 
 _GROUP_ORDER = [
@@ -4485,11 +4470,11 @@ _HINT_ORDER = [
     ('自身代码', '读源码', '项目文件', '鲸语代码', '看代码库'), ('进化提案', '改进提案', '提个方案', '改进建议'),
     ('多智能体', '团队协作', '分工协作', '角色分工'), ('断点', '检查点', '保存进度', '恢复进度', '继续上次'), ('用量', '费用统计', 'token统计', '花费多少', '花了多少'),
     ('语音转文字', '语音识别', '听写'), ('语音对话', '语音聊天', '语音交互', '免打字'), ('ffmpeg', '视频处理', '转码', '提取音频', '视频截图', '剪辑'),
-    ('合成视频', '图片转视频', '加字幕', '配乐', '混音', '运镜', '转场'),     ('图生图', '参考图', '保持角色一致', '改图', '修图', '编辑图片'), ('微电影', 'mv', '一键成片', '分镜', '故事板', '短片', '配音成片'), ('歌词', '卡点', '对词', '对轴', '歌曲', '音乐视频', '抖音mv'),
+    ('合成视频', '图片转视频', '加字幕', '配乐', '混音', '运镜', '转场'),     ('图生图', '参考图', '保持角色一致', '改图', '修图', '编辑图片'),
     ('二维码', '生成二维码', '识别二维码'), ('截屏', '截个屏', '屏幕截图', '截屏看看'), ('rss', '订阅源', '聚合阅读', '订阅列表'),
     ('github搜索', '搜开源项目', '找仓库', '搜代码库'), ('热门仓库', 'B站热门', 'bilibili', '技术问答', 'stackoverflow'), ('被墙', '爬墙', '代理抓取', '绕过封锁', '抓不了'), ('网络诊断', '断网', '连不上', '网络问题', '上不去网'),
     ('调用接口', 'api请求', '调接口', 'http请求'), ('装软件', '卸载软件', '应用管理', '安装程序', '软件列表'), ('几号', '现在几点', '日期时间', '今天是几号'),
-    ('每日简报', '今日简报', '晨报', '简报生成'), ('坚果云', 'nextcloud', 'webdav', '云盘同步'),
+    ('坚果云', 'nextcloud', 'webdav', '云盘同步'),
     ('建索引', '知识库索引', '语义检索', '知识库搜索'), ('剪贴板', '复制到剪贴板', '粘贴出来', '读剪贴板'), ('批量改名', '批量重命名'),
     ('查看定时', '我的定时任务', '取消定时', '列出定时'), ('点击屏幕', '移动鼠标', '键盘输入', '模拟按键', '屏幕坐标', '模拟滚轮', '桌面自动化'),
     ('窗口', '控件', '界面元素', 'UI自动化', 'uia', '读取界面', '点击控件', '电脑操作', '自动电脑操作', '操作电脑', '桌面应用', 'cua'),
@@ -4503,7 +4488,6 @@ _HINT_ORDER = [
     ('精灵表', '精灵图', '帧序列图', '拼帧', 'sprite sheet'),
     ('做个gif', '生成gif', '动图', '逐帧动画'),
     ('硬件', 'gpu', '显卡', '加速', '性能', 'benchmark', '显存', '利用率'),
-    ('歌词对齐', '对轴', '字幕时间轴', 'lrc', '歌词匹配', '歌词卡点'),
 
 ]
 
@@ -4547,7 +4531,7 @@ _RESULT_INTO_CONTEXT_MAX = _env_int("RESULT_INTO_CONTEXT_MAX", 120000)  # 0 = �
 _STOP_TOOL_GRACE_S = 1.5
 # 工具执行总超时（秒）：防止个别无内部超时的工具把整轮生成永久卡死。
 # 超时后聊天继续（该工具结果如实标记超时），worker 由工具自带超时最终释放。
-# WHALETALK_TOOL_TOTAL_TIMEOUT 可调（如长 MV 渲染/大构建）；<=0 表示不限。
+# WHALETALK_TOOL_TOTAL_TIMEOUT 可调（如长视频渲染/大构建）；<=0 表示不限。
 _TOOL_TOTAL_TIMEOUT = _env_int("TOOL_TOTAL_TIMEOUT", 300)
 
 

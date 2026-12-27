@@ -568,9 +568,6 @@ export default function App() {
                           onApply={(text) => {
                             runPageChange("chat", () => { setApplyPrompt(text); });
                           }}
-                          onGoWechat={() => {
-                            runPageChange("settings", () => { setSettingsTab("wechat"); });
-                          }}
                           assetPath={assetPath}
                         />
                       );

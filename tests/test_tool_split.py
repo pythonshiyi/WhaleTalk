@@ -141,7 +141,6 @@ ALL_SPLIT_TOOLS = [
     "task_checkpoint_save", "task_checkpoint_load", "run_workflow",
     "send_email", "publish_draft", "send_webhook", "im_send",
     "telegram_poll_updates", "read_email", "email_summary", "agent_mail",
-    "run_wechat_writer", "daily_brief",
     "watch_files", "recall_session", "project_info", "read_project_file",
     "evolve", "notify_desktop",
     "app_manage", "usage_report", "create_capability",

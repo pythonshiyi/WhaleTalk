@@ -45,7 +45,7 @@ function toolIconName(tool) {
   if (/^schedule_|^watch_|^task_|^run_workflow|^recall_/.test(t)) return "clock";
   if (/memory|self_profile|knowledge_/.test(t)) return "database";
   if (/^git/.test(t)) return "git-branch";
-  if (/^dail|^mv_|^media_/.test(t)) return "play";
+  if (/^media_/.test(t)) return "play";
   return "settings";
 }
 // 产物类型 → (图标, 标签)

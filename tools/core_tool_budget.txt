@@ -1,6 +1,6 @@
 # 核心工具预算清单（tools/check_tool_budget.py 维护）
 # 每行 = 一个内置工具（源码 @tool() 声明、进 _TOOL_ORDER）。
-# 当前共 153 项。新增/删除都必须走 waive 并留痕，理由见 core_tool_budget_log.txt。
+# 当前共 148 项。新增/删除都必须走 waive 并留痕，理由见 core_tool_budget_log.txt。
 agent_mail
 app_manage
 archive_files
@@ -20,7 +20,6 @@ code_lookup
 create_capability
 create_doc
 create_plugin
-daily_brief
 database_execute
 database_query
 database_query_mysql
@@ -68,13 +67,10 @@ kv_store
 list_dir
 list_my_capabilities
 list_schedules
-lyric_align
 make_gif
 media_ffmpeg
 mobi_read
 msg_read
-mv_compose
-mv_produce
 net_diagnose
 notify_desktop
 ocr_image
@@ -118,7 +114,6 @@ run_command
 run_lint
 run_python
 run_tests
-run_wechat_writer
 run_workflow
 schedule_task
 screen_capture

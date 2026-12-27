@@ -23,7 +23,6 @@ from .tool_media import *  # noqa: F401,F403  # 媒体与图像 7 工具
 from .tool_docs import *  # noqa: F401,F403  # 📊 数据与文档
 from .tool_desktop import *  # noqa: F401,F403  # 🖱 桌面与视觉语音
 from .tool_rpa import *  # noqa: F401,F403  # 🖱 RPA 增强：窗口/控件/UIA/视觉回执/状态机
-from .tool_mv import *  # noqa: F401,F403  # 🎬 微电影/MV 一键成片（依赖 tool_desktop）
 from .tool_system import *  # noqa: F401,F403  # 🔧 系统与项目
 from .tool_msg import *  # noqa: F401,F403  # 📧 邮件与消息
 from .tool_task import *  # noqa: F401,F403  # 🧠 定时任务 / 检查点 / 知识索引
@@ -117,8 +116,6 @@ __all__ = [
     'read_email',
     'email_summary',
     'agent_mail',
-    'run_wechat_writer',
-    'daily_brief',
     'watch_files',
     'recall_session',
     'project_info',
@@ -157,10 +154,6 @@ __all__ = [
     'image_generate',
     'qrcode',
     'media_ffmpeg',
-    'mv_compose',
-    'mv_produce',
-    # MV 增强（mvrender 底座补齐）
-    'lyric_align',
     'team_run',
     'database_query_mysql',
     'database_query_postgres',

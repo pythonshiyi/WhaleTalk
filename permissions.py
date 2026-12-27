@@ -113,7 +113,6 @@ ACTION_TOOLS = (
     "pdf_create",
     "qrcode",
     "media_ffmpeg",
-    "mv_compose",
     "webdav",
     "create_capability",
     "create_plugin",

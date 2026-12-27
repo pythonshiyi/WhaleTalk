@@ -8,7 +8,7 @@
 
 > Windows 本地优先的 AI 桌面智能体 · 本地 API + React 界面 + 系统托盘常驻 · 默认接入 **DeepSeek V4.1 Flash（`deepseek-flash`，2026-12-14 迭代至 V4.1-Flash-1214，原生多模态）**，可选 **DeepSeek V4 Pro（`deepseek-v4-pro`，纯文本）**
 
-**鲸语 WhaleTalk** 不止是聊天窗口：它能**看屏幕、听语音、动键鼠**，调用 **153 项 Agent 工具**完成真实任务。每轮只带当前任务所需的判断与上下文，不注入历史经验/配方。数据只在本机流转，浏览器即界面，开箱即用。
+**鲸语 WhaleTalk** 不止是聊天窗口：它能**看屏幕、听语音、动键鼠**，调用 **148 项 Agent 工具**完成真实任务。每轮只带当前任务所需的判断与上下文，不注入历史经验/配方。数据只在本机流转，浏览器即界面，开箱即用。
 
 > 🌐 官网：<https://whaletalk.top/>　·　📦 更新记录：[CHANGELOG.md](CHANGELOG.md)
 
@@ -37,17 +37,17 @@
 |---|---|
 | 🖼 **看得见** | 原生多模态视觉——图片理解、图表阅读、OCR、扫码、屏幕截图自查；聊天模型直接看图，无需切换模式 |
 | 💬 **说得出** | 对话 / 深度思考 / 语音合成（Piper 本地离线 · Edge 在线 · SAPI，可逐句流式跟读）/ 语音转文字 |
-| ⚡ **做得了** | 文件 / 代码 / 数据库 / 浏览器 / 邮件 / 媒体 / 桌面 RPA / 应用管理 / 快照恢复，共 153 项工具 |
+| ⚡ **做得了** | 文件 / 代码 / 数据库 / 浏览器 / 邮件 / 媒体 / 桌面 RPA / 应用管理 / 快照恢复，共 148 项工具 |
 | 🧬 **会进化** | evolve(action=\"propose\") 提案审阅、evolve(action=\"apply\") 四层验证与回滚——合入权始终在你 |
 | 🔁 **能自疗** | 同一调用连续失败即时换路径、工具循环提醒；不依赖历史经验库 |
 
 ---
 
-## ⚡ 能力总览（153 工具）
+## ⚡ 能力总览（148 工具）
 
-全部 153 项工具由 `@tool()` 装饰器统一声明（单一事实源），分为 11 个能力组。智能模式下不一次性注入全部 schema，而是常驻「能力地图」+ 关键词预激活 + `activate_tools` 按需点菜，兼顾成本与命中率。
+全部 148 项工具由 `@tool()` 装饰器统一声明（单一事实源），分为 11 个能力组。智能模式下不一次性注入全部 schema，而是常驻「能力地图」+ 关键词预激活 + `activate_tools` 按需点菜，兼顾成本与命中率。
 
-### Agent 工具链（153 项）
+### Agent 工具链（148 项）
 
 | 能力组 | 代表工具 |
 |---|---|
@@ -55,8 +55,8 @@
 | 💻 编程与执行 | `run_python` · `run_command` · `run_lint` · `run_tests` · `verify` · `code_lookup` · `project_map` · `ds_agent` · `pip_install` |
 | 📁 文件与目录 | `read_file` · `write_file` · `edit_file` · `list_dir` · `search_local` · `find_images` · `asset_import` · `clipboard` · `snapshot` · `batch_rename` · `process` |
 | 📊 数据与文档 | `read_excel` · `write_excel` · `database_query` · `database_execute` · `pdf_extract` · `pdf_toolkit` · `docx_read/edit` · `doc_extract` · `doc_tables` · `docx_outline` · `docx_build` · `docx_check` · `pptx_create` · `html_to_ppt/pdf` · `create_doc` |
-| 📧 邮件与消息 | `send_email` · `read_email` · `email_summary` · `im_send` · `telegram_poll_updates` · `agent_mail` · `daily_brief` · `run_wechat_writer` |
-| 🎨 媒体与图像 | `image_generate` · `image_understand` · `ocr_image` · `screen_capture` · `media_ffmpeg` · **`mv_produce`（音频+歌词→卡点对词成片）** · `lyric_align`（歌词对轴）· `qrcode` · `image_inpaint` · `make_gif` · `sprite_sheet` |
+| 📧 邮件与消息 | `send_email` · `read_email` · `email_summary` · `im_send` · `telegram_poll_updates` · `agent_mail` |
+| 🎨 媒体与图像 | `image_generate` · `image_understand` · `ocr_image` · `screen_capture` · `media_ffmpeg` · `qrcode` · `image_inpaint` · `make_gif` · `sprite_sheet` |
 | 🖱 桌面自动化 | `rpa_windows`（窗口锚点）· `rpa_controls` / `rpa_control`（Win32 控件读写）· `rpa_uia`（UIA 语义操作）· `rpa_verify`（图像差分回执）· `rpa_flow`（动作→断言→重试）· `rpa_click` · `rpa_type` · `screen_find_click` · `vision_loop` |
 | 📦 应用与环境 | `app_manage`（winget/choco 装/卸/搜/升级）· `environment_info` · `pip_install` |
 | ⏰ 定时与任务 | `schedule_task` · `run_workflow` · `task_checkpoint_save/load` · `watch_files` · `recall_session` |
@@ -74,12 +74,10 @@
 
 ### 几个代表性能力
 
-- **🎬 一键成片** `mv_compose`：分镜 → 出图 → 配音 → 运镜/转场/字幕/BGM 合成，从素材直接到成片。
 - **🎨 视觉理解与图像编辑** `image_understand` / `image_inpaint` / `image_process` / `qrcode`：截图或扫描件理解、局部重绘、格式处理与二维码生成。
 - **🖥 屏幕视觉闭环** `screen_capture` + `image_understand` / `screen_find_click`：截图 → 理解 → 定位 → 点击，一步完成；点击后自动图像差分，回答「到底点中了没有」。
 - **🖱 RPA 四层闭环**：`rpa_windows` 定窗口锚点（DPI 感知 + 客户区相对坐标）→ `rpa_controls` / `rpa_uia` 找控件 → `rpa_control` / `rpa_uia` 语义操作 → `rpa_verify` / `rpa_flow` 验证状态并按「动作→断言→重试」走完流程。
 - **🤝 多智能体编排** `team_run`：协调者拆解 + 角色接力 + 共享黑板。
-- **✍️ 公众号自动写作**：多信源采集 → 选题去重 → 三阶段写作 → 质量门禁 → 草稿箱（只产草稿，发布权在你）。
 - **📄 长文档解析**：`doc_extract` / `doc_tables` / `docx_outline` / `docx_build` / `docx_check` 覆盖旧版 `.doc` 原生解析、标题结构索引、表格二维数组、游标续读与生成后自动验收；不依赖 antiword/aspose。
 
 ---
@@ -97,7 +95,7 @@
 - **任务作业**：任务记录可看每一步与失败原因、重跑、搜索；后台生成有全局任务条与「同步进度」，刷新/切页不丢上下文
 - **全局搜索 / 待办**：`Ctrl+K` 跨会话、工具、指令、角色、文件、页面搜索；侧栏「待办」聚合失败任务、定时任务与通道异常
 - **能力与备份**：工具库支持搜索/收藏/健康度/测试台，能力包可安装/重载/卸载/重置熔断；备份支持数据与配置恢复（恢复前自动再备份）
-- **创作资产**：工作区目录浏览、最近产物、收藏、搜索与预览，按项目文件夹管理 MV / 音频 / 公众号草稿等素材
+- **创作资产**：工作区目录浏览、最近产物、收藏、搜索与预览，按项目文件夹管理音频 / 公众号草稿等素材
 - **备用网关**：可配置第二套 OpenAI 兼容网关，主网关连接失败或模型不可用时只重试模型调用，不重跑工具
 - **指令库**：提示词资产中心，输入框打 `/` 模糊调用，支持变量替换与模板纳管
 - **角色**：角色卡库（头像 / 性格 / 说话方式 / 背景 / 开场白 / 边界），按会话绑定，仅作用于对话模式
@@ -122,9 +120,9 @@
 ├───────────────────────────────────────────────────────────────┤
 │                    deepseek_client.py                         │
 │   统一模型客户端（thinking/多模态/tool/压缩/缓存）+ smart_tools │
-│   六层工具注册表（@tool 单一源 · 153 工具）                    │
+│   六层工具注册表（@tool 单一源 · 148 工具）                    │
 ├───────────────────────────────────────────────────────────────┤
-│  agent_tools/（14 个工具域模块） · toolkit.py（声明/注册）     │
+│  agent_tools/（13 个工具域模块） · toolkit.py（声明/注册）     │
 │  横切收口：context_providers · tool_hooks · degrade · egress · │
 │           trust_kernel · snapshot · degrade · egress          │
 │  基础设施：permissions · security · crypto · stores · stats …  │
@@ -134,7 +132,7 @@
 - **入口**：`web_app.py`（唯一入口）——启动本地 API + 自动打开浏览器 + 系统托盘常驻；`--server` 无头 API，`--no-tray` / `--no-browser` 可选。
 - **数据目录**：默认 `<程序目录>\data\`（可用 `WHALETALK_DATA_DIR` 覆盖；只读盘时回退 `~/Documents/WhaleTalk`），配置 / 会话 / 统计 / 快照都在此，API Key 经 DPAPI 加密。
 - **安全**：仅 `127.0.0.1` 监听 + Bearer token；默认自由权限（黑名单为唯一限制来源 + 一键全放行）。
-- **规模**：153 工具（11 组）· 114 个 `/v1` 路由 · 后端 154 个 pytest 文件 / 1526 用例 · 前端 48 个 node 套件（自动发现，`npm test` 全跑）。
+- **规模**：148 工具（11 组）· 113 个 `/v1` 路由 · 后端 146 个 pytest 文件 / 1448 用例 · 前端 48 个 node 套件（自动发现，`npm test` 全跑）。
 
 ---
 
@@ -163,7 +161,6 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 
 - **`bootstrap.py` 逐包自举**：建 `.venv` → 按 `requirements.txt` **逐包**安装（单包失败不阻断其余，超时/重试兜底）→ 启动；安装前做代理预检，系统代理已配置但不可达时自动绕过直连（避免 pip 继承死代理导致全量失败）。
 - **核心组件**零操作自动安装（进度条 + 实时日志），装完自动进入主界面；`requirements.txt` 与 `deps.AUTO_INSTALL_DEPS` 严格一致（硬核心仅 `requirements-core.txt` 的 2 项，其余 32 项为按能力域分层的能力依赖，缺失时对应工具显式报错/引导安装）。
-- **音乐 MV（`mv_produce`）**：**鲸语自建原生引擎 `mv_engine.py`（默认，不依赖任何外部程序）**——本地完成音频分析（BPM/节拍/能量）+ **声学歌词逐句对轴**（faster-whisper 词级时间戳 + 顺序短语映射）+ 卡点分镜 + 确定性 PIL 帧渲染 + ffmpeg 合成；`engine=external` 时才调用可选的外部 AI MV 程序（自动探测 / `AI_MV_HOME`）。返回带**对齐自检门禁**的结果——未 PASS 不得宣称完成。
 - **大型可选能力**（浏览器自动化 / 本地语音转写 / Piper 离线语音 / 二维码识别 / RAR 解压）不强制安装，进入程序后在**设置 → 🔌 可选能力**按需一键装。
 - **前端自动构建**：检测到 `webui/dist` 缺失或源码更新时自动执行 `npm ci/install && npm run build`；打包版已内置前端，无需 Node。前端单独开发：`cd webui && npm i && npm run dev`。
 
@@ -181,7 +178,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 
 安全模型为「**默认自由 + 用户黑名单 + 程序内置底线 + 硬限额**」四层：
 
-- **默认自由**：默认任务模式零审批、零白名单，AI 可调用全部 153 项工具；`run_python` / `run_command` 等同本机直接执行（无沙箱）。
+- **默认自由**：默认任务模式零审批、零白名单，AI 可调用全部 148 项工具；`run_python` / `run_command` 等同本机直接执行（无沙箱）。
 - **黑名单**：唯一限制来源——用户在权限页添加 shell 命令 / 文件路径 / 网络主机黑名单；`blocklist_enabled` 可一键全放行。
 - **程序内置底线（两条）**：
   1. **网络 SSRF 硬底线**——私网段 / 链路本地（含云元数据）/ 保留段一律拦截，域名先做 DNS 解析防重绑定；回环默认放行，可加严。
@@ -232,7 +229,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 
 **WhaleTalk v3.35.0** is a local-first Windows AI desktop agent built around **DeepSeek V4.1 Flash** (`deepseek-flash`, natively multimodal), with optional **DeepSeek V4 Pro** (`deepseek-v4-pro`, text-only). It runs as a local API (`127.0.0.1:8745`) with a React 19 / Vite 8 web UI and a system-tray resident process — the browser is the only window.
 
-- **Capabilities**: **153 Agent tools** (files / browser / databases / docs / media / desktop RPA / app management / snapshots), native vision (image / OCR / screenshots) and speech (Whisper / TTS).
+- **Capabilities**: **148 Agent tools** (files / browser / databases / docs / media / desktop RPA / app management / snapshots), native vision (image / OCR / screenshots) and speech (Whisper / TTS).
 - **Self-evolution**: proposal branches, failure-pattern lifecycle, success-pattern reuse — merging stays in your hands.
 - **Security**: default-open permission model, user blocklist as the only restriction source, plus an SSRF hard floor and a trust kernel that makes edits to authorization code declarable, visible, and reversible.
 - **Stack**: Python 3.11+ · React 19 (Vite 8) · local HTTP API (openai / httpx) · Windows 10/11.

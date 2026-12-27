@@ -1141,7 +1141,7 @@ def fetch_url_smart(url):
             "type": "function",
             "function": {
                 "name": "rss_fetch",
-                "description": "RSS 订阅管理：list/preset 精选源/add/remove/fetch 抓最新条目（标题/链接/时间/摘要）。可配合 schedule_task 生成每日简报",
+                "description": "RSS 订阅管理：list/preset 精选源/add/remove/fetch 抓最新条目（标题/链接/时间/摘要）。可配合 schedule_task 定时抓取",
                 "parameters": {
                     "type": "object",
                     "properties": {

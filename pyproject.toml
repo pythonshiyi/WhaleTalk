@@ -49,7 +49,7 @@ ignore = ["E501", "UP", "SIM", "I001", "E702", "E731", "B905", "B011"]
 
 [tool.ruff.lint.per-file-ignores]
 # 工具域聚合用 `from .tool_* import *` 做 re-export，F401/F403/F405 是设计使然（`__all__` 才是契约）。
-# 导入顺序本身是契约（tool_mv 依赖 tool_desktop 先加载），故 __init__ 不做 isort 重排。
+# 导入顺序本身是契约（部分工具域依赖先加载的域模块），故 __init__ 不做 isort 重排。
 "agent_tools/__init__.py" = ["F401", "F403", "F405", "I001"]
 # `from agent_tools import *` 必须位于共享基建全部定义之后、六层构建之前——顺序是契约，
 # 禁止 isort 重排；它同时是对外（域模块/插件/测试）的历史 re-export 面，未用导入不清理。

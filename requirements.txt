@@ -21,7 +21,7 @@ Pillow>=10.0,<13
 tiktoken>=0.7.0,<1
 # 代码块语法高亮
 pygments>=2.15,<3
-# 公众号写作 HTML 输出
+# Markdown→HTML（公众号写作插件）
 markdown>=3.5,<4
 # 嵌入式 KV 存储（kv_store）
 diskcache>=5.6,<6

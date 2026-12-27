@@ -1,4 +1,4 @@
-"""状态 / 能力 / 成本 / 上下文装配（状态域）：能力包加载、公众号配置、token 估算、状态与健康快照、build_situation
+"""状态 / 能力 / 成本 / 上下文装配（状态域）：能力包加载、token 估算、状态与健康快照、build_situation
 
 P1-1 迁出：原 api_server.py 第 772-1154 行；api_server 端显式 re-export，
 外部仍可经 api_server.<name> / api_server._Handler 访问。本模块内对 api_server 模块级
@@ -71,79 +71,6 @@ def _load_mcp_tools():
                     len(summary["tools"]), summary.get("servers") or 0)
     for err in summary.get("errors") or []:
         _s.logger.warning("MCP server 未装载：%s", err)
-
-
-def _wechat_config_path():
-    """公众号写作的用户配置（放在数据目录，不污染仓库）。"""
-    return _s.os.path.join(_s.DATA_DIR, "wechat_writer.json")
-
-
-def _init_wechat_config():
-    """把 wechat_writer 的默认配置路径指向数据目录（可降级）。"""
-    import wechat_writer.main as _ww
-    _ww.CONFIG_PATH = _s._wechat_config_path()
-
-
-def _wechat_config_get():
-    """读取公众号写作配置（默认值 + 用户覆盖），供设置页。"""
-    try:
-        from wechat_writer import config as wcfg
-        path = _s._wechat_config_path()
-        cfg = wcfg.load_config(path)
-        return {
-            "ok": True,
-            "path": path,
-            "config": cfg,
-            "defaults": {"style": wcfg.DEFAULT_CONFIG["style"],
-                         "sources": {"enabled_groups": wcfg.DEFAULT_CONFIG["sources"]["enabled_groups"],
-                                     "use_blocked": wcfg.DEFAULT_CONFIG["sources"]["use_blocked"],
-                                     "since_hours": wcfg.DEFAULT_CONFIG["sources"]["since_hours"]},
-                         "output": wcfg.DEFAULT_CONFIG["output"]},
-            "groups": sorted((cfg.get("sources") or {}).get("rss_groups") or {}),
-            "audiences": list(wcfg.AUDIENCES),
-        }
-    except Exception:  # noqa: BLE001
-        _s.logger.exception("读取公众号配置失败")
-        return {"ok": False, "error": "读取公众号配置失败（详情见日志）"}
-
-
-def _wechat_config_save(body):
-    """保存公众号写作配置：只接受已知键，写盘后回读归一化（越界值被钳制）。"""
-    try:
-        from wechat_writer import config as wcfg
-        from persistence import atomic_json_write
-        raw = (body or {}).get("config")
-        if not isinstance(raw, dict):
-            return {"ok": False, "error": "config 必须是对象"}
-        path = _s._wechat_config_path()
-        # 保留磁盘上已有的其它键，避免设置页只提交一部分时把其余配置抹掉
-        current = {}
-        if _s.os.path.isfile(path):
-            try:
-                with open(path, encoding="utf-8") as f:
-                    current = _s.json.load(f)
-            except Exception:  # silent-except: 旧文件损坏就当没有，随后整份重写
-                current = {}
-        if not isinstance(current, dict):
-            current = {}
-        for k, v in raw.items():
-            if k not in wcfg._KNOWN_KEYS:
-                continue
-            if isinstance(v, dict):
-                base = current.get(k) if isinstance(current.get(k), dict) else {}
-                base = dict(base)
-                base.update({kk: vv for kk, vv in v.items() if vv is not None})
-                current[k] = base
-            elif v is not None:
-                current[k] = v
-        ok = atomic_json_write(path, current, indent=2)
-        if not ok:
-            return {"ok": False, "error": "写入配置失败（详情见日志）"}
-        cfg = wcfg.load_config(path)        # 回读：归一化/钳制后的真实值
-        return {"ok": True, "path": path, "config": cfg}
-    except Exception:  # noqa: BLE001
-        _s.logger.exception("保存公众号配置失败")
-        return {"ok": False, "error": "保存公众号配置失败（详情见日志）"}
 
 
 def _dc_call_map():

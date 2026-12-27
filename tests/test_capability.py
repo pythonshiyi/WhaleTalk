@@ -352,12 +352,11 @@ def test_default_enabled_false_is_skipped(tmp_path):
 def test_chinese_pack_names_get_distinct_ids(tmp_path):
     """中文名 slug 化后不能塌成同一个 id。
 
-    真实踩过：三个内置包名分别是「公众号写作 / 音乐 MV 成片 / 每日简报」，
-    旧实现把中文全剔除后统一回落成 "cap"，后装的被当成"热替换"顶掉先装的，
-    结果 3 个包只剩 2 项能力，且没有任何报错。
+    真实踩过：多个内置包的中文名各不相同，旧实现把中文全剔除后统一回落成
+    "cap"，后装的被当成"热替换"顶掉先装的，结果 3 个包只剩 2 项能力，且没有任何报错。
     """
     import json as _json
-    for i, nm in enumerate(("公众号写作", "每日简报", "音乐 MV 成片")):
+    for i, nm in enumerate(("数据看板", "每日汇总", "音乐相册")):
         m = _manifest([_cap(name=f"p_cn_{i}")], name=nm)
         (tmp_path / f"pack{i}.json").write_text(_json.dumps(m, ensure_ascii=False), encoding="utf-8")
     out = capability.load_dir(str(tmp_path))
@@ -368,6 +367,6 @@ def test_chinese_pack_names_get_distinct_ids(tmp_path):
 
 
 def test_slugify_is_stable_and_ascii_safe():
-    assert capability.slugify("公众号写作") == capability.slugify("公众号写作")
-    assert capability.slugify("公众号写作") != capability.slugify("每日简报")
+    assert capability.slugify("数据看板") == capability.slugify("数据看板")
+    assert capability.slugify("数据看板") != capability.slugify("每日汇总")
     assert capability.slugify("hello world") == "hello-world"

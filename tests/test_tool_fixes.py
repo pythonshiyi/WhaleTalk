@@ -91,13 +91,6 @@ def test_ffmpeg_video_encode_args_cpu_fallback(monkeypatch):
         dc._FFMPEG_HW["done"] = False
 
 
-def test_lrc_parse_decimal_units():
-    import mv_engine as me
-    rows = me.parse_lrc("[00:26.6]hello\n[01:02.60]world")
-    assert abs(rows[0]["start"] - 26.6) < 0.001
-    assert abs(rows[1]["start"] - 62.6) < 0.001
-
-
 def test_gpu_accel_ops_shapes_and_gpu_selftest():
     import numpy as np
 

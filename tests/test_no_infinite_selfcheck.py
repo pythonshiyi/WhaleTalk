@@ -71,7 +71,6 @@ def test_runtime_prompts_have_no_loop_inducing_phrases():
         "agent_tools/tool_desktop.py",
         "agent_tools/tool_files.py",
         "agent_tools/tool_media.py",
-        "agent_tools/tool_mv.py",
     )
     banned = (
         "未全部验收前不要结束回复",

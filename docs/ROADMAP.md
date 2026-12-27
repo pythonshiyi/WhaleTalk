@@ -117,10 +117,6 @@
 > `stream_id` 多线程运行独立作业（`_CHAT_JOBS`），本轮补多作业并存/独立停止回归；新增前端
 > `multiSessionRuntime.test.mjs` 套件。
 
-> **公众号写作 LLM 网关兼容（已收口）**：`wechat_writer/llm.py` 的 `thinking` 参数改为仅对官方 DeepSeek 端点下发
-> （第三方兼容网关会 400），并复用 `deepseek_client.gateway_default_headers` 为 OpenCode Go/Zen 注入
-> `x-opencode-session` 等专属请求头、规范化完整端点 URL；独立运行无主程序模块时保留等价兜底。新增
-> `tests/test_wechat_llm_gateway.py` 回归。
 
 > **P1/P2 收尾（2026-11-27，已收口）**：不新增功能，只清掉真实测试里最后一个真缺陷与从未验过的窄屏场景。
 > P1 根除 501 `{}GET`：`do_POST` 的 401/404/500 出口与「不读 body 的 POST 端点」会把请求体留在
@@ -267,7 +263,7 @@
 
 2. **黄金任务集（首版 30 个，三个月内扩到 50）**
    - 文件与代码 8 个；文档办公 6 个；网页检索 6 个；
-   - 桌面/RPA 4 个；媒体/MV 3 个。
+   - 桌面/RPA 4 个；媒体 3 个。
    - 每个任务必须有**程序可判定的验收**（文件存在、内容匹配、表格单元格、图片尺寸、渲染自检字段），不能只靠 LLM 打分。
 
 3. **依赖可复现**
