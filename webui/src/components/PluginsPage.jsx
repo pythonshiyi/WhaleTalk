@@ -1,6 +1,7 @@
 import React from "react";
 import { getPlugins, installPlugin, pluginAction, exportPlugin } from "../api.js";
 import { confirmDialog } from "../dialog.js";
+import { Icon } from "./icons.jsx";
 
 /**
  * 插件页（whaletalk.plugin/1）：独立扩展的安装 / 分享 / 启停 / 调用 / 配置 / 日志。
@@ -45,7 +46,7 @@ function statusColor(p) {
   return "var(--text-2)";
 }
 
-export default function PluginsPage({ embedded = false, onOpenApp = null }) {
+export default function PluginsPage({ embedded = false, onOpenApp = null, onTogglePin = null, onPluginsLoaded = null }) {
   const [data, setData] = React.useState(null);
   const [err, setErr] = React.useState("");
   const [tip, setTip] = React.useState("");
@@ -64,6 +65,7 @@ export default function PluginsPage({ embedded = false, onOpenApp = null }) {
       if (!aliveRef.current) return;
       setData(d || null);
       setErr("");
+      if (onPluginsLoaded && d && Array.isArray(d.plugins)) onPluginsLoaded(d.plugins);
       if (!d || d.ok === false) setErr((d && d.error) || "插件列表读取失败");
     } catch (e) {
       if (!aliveRef.current) return;
@@ -112,6 +114,26 @@ export default function PluginsPage({ embedded = false, onOpenApp = null }) {
       const r = await installPlugin({ package_base64, overwrite: true, enable: true });
       if (r && r.ok === false) setErr(String(r.error || "安装失败"));
       else flash(`已安装 ${(r && r.plugin && r.plugin.name) || file.name}`);
+      await load();
+    } catch (e) {
+      setErr(String((e && e.message) || e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const togglePin = async (p) => {
+    const id = `pin:${p.id}`;
+    setBusy(id);
+    setErr("");
+    try {
+      if (onTogglePin) {
+        await onTogglePin(p);
+      } else {
+        const r = await pluginAction({ plugin_id: p.id, action: p.pinned ? "unpin" : "pin" });
+        if (!r || r.ok === false) throw new Error((r && r.error) || "固定操作失败");
+      }
+      flash(p.pinned ? `已取消固定 ${p.name || p.id}` : `已固定到左侧栏：${p.name || p.id}`);
       await load();
     } catch (e) {
       setErr(String((e && e.message) || e));
@@ -277,6 +299,18 @@ export default function PluginsPage({ embedded = false, onOpenApp = null }) {
                 {p.ui && p.ui.url && <span style={muted}>有界面</span>}
                 {p.capabilities && p.capabilities.length > 0 && <span style={muted}>贡献 {p.capabilities.length} 工具</span>}
                 <span style={{ flex: 1 }} />
+                {p.ui && p.ui.url && (
+                  <button
+                    type="button"
+                    className={`pm-op ${p.pinned ? "pm-op-pinned" : ""}`}
+                    disabled={!!busy}
+                    onClick={() => togglePin(p)}
+                    style={opBtn(!!busy)}
+                    title={p.pinned ? "取消固定（从左侧栏移除）" : "固定到左侧栏（位于插件中心下方）"}
+                  >
+                    <Icon name="pin" size={13} /> {p.pinned ? "取消固定" : "固定到侧栏"}
+                  </button>
+                )}
                 {p.ui && p.ui.url && onOpenApp && p.enabled && p.valid && (
                   <button type="button" className="confirm-btn confirm-primary" disabled={!!busy} onClick={() => onOpenApp(p)} style={opBtn(!!busy)}>打开界面</button>
                 )}

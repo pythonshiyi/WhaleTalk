@@ -473,6 +473,42 @@ def test_api_action_error_paths(tmp_path):
     assert ps.api_action({"plugin_id": "api_plugin", "action": "info"}).get("ok") is False
 
 
+def test_plugin_pin_unpin_persists_and_requires_ui(tmp_path):
+    # 无界面插件不能固定到侧栏
+    no_ui = _write_plugin(tmp_path / "no_ui_src", _manifest(pid="no_ui_plugin"), DEMO_MAIN)
+    assert ps.install_from_payload({"path": str(no_ui)})["ok"]
+    bad = ps.api_action({"plugin_id": "no_ui_plugin", "action": "pin"})
+    assert bad["ok"] is False and "没有界面" in bad["error"]
+    # 带界面插件：pin 持久化，列表/详情显示 pinned/pinned_at
+    m = _manifest(pid="pin_plugin")
+    m["ui"] = {"title": "固定测试", "entry": "ui/index.html"}
+    root = _write_plugin(tmp_path / "pin_src", m, DEMO_MAIN, extra={"ui/index.html": "<html>ok</html>"})
+    assert ps.install_from_payload({"path": str(root)})["ok"]
+    info0 = ps.plugin_info("pin_plugin")
+    assert info0["pinned"] is False and info0["pinned_at"] == 0
+    res = ps.api_action({"plugin_id": "pin_plugin", "action": "pin"})
+    assert res["ok"] and res["plugin"]["pinned"] is True and res["plugin"]["pinned_at"] > 0
+    listed = {p["id"]: p for p in ps.api_list()["plugins"]}
+    assert listed["pin_plugin"]["pinned"] is True
+    t0 = res["plugin"]["pinned_at"]
+    # 停用/启用仍保留固定；升级覆盖安装也保留 pinned
+    assert ps.disable_plugin("pin_plugin")["ok"]
+    assert ps.plugin_info("pin_plugin")["pinned"] is True
+    assert ps.enable_plugin("pin_plugin")["ok"]
+    m2 = dict(m); m2["version"] = "1.1.0"
+    root2 = _write_plugin(tmp_path / "pin_src2", m2, DEMO_MAIN, extra={"ui/index.html": "<html>v2</html>"})
+    assert ps.install_from_payload({"path": str(root2), "overwrite": True})["ok"]
+    info2 = ps.plugin_info("pin_plugin")
+    assert info2["pinned"] is True and info2["version"] == "1.1.0" and info2["pinned_at"] == t0
+    # unpin 后清除；set_pinned 兼容布尔
+    un = ps.api_action({"plugin_id": "pin_plugin", "action": "unpin"})
+    assert un["ok"] and un["plugin"]["pinned"] is False and un["plugin"]["pinned_at"] == 0
+    assert ps.api_action({"plugin_id": "pin_plugin", "action": "set_pinned", "pinned": True})["plugin"]["pinned"] is True
+    assert ps.api_action({"plugin_id": "pin_plugin", "action": "set_pinned", "pinned": False})["plugin"]["pinned"] is False
+    # 不存在的插件
+    assert ps.api_action({"plugin_id": "missing_plugin", "action": "pin"})["ok"] is False
+
+
 def test_cli_scaffold_validate_pack(tmp_path, capsys):
     target = tmp_path / "cli_demo"
     code = ps.cli(["--data-dir", str(tmp_path / "data"), "scaffold", str(target), "--id", "cli_demo"])
@@ -813,10 +849,13 @@ def test_bundled_weaver_is_second_default_plugin_and_valid():
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     root = os.path.join(repo, "bundled_plugins")
     dirs = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
-    assert "wish_master" in dirs and "weaver" in dirs
+    assert "wish_master" in dirs and "weaver" in dirs and "wechat_pub" in dirs
     ok, errs, manifest = ps.validate_plugin_dir(os.path.join(root, "weaver"))
     assert ok, errs
     assert manifest["id"] == "weaver" and manifest["version"] == "2.4.0"
+    okw, errsw, mw = ps.validate_plugin_dir(os.path.join(root, "wechat_pub"))
+    assert okw, errsw
+    assert mw["id"] == "wechat_pub" and mw["version"] == "3.1.0"
     caps = manifest["contributes"]["capabilities"]
     names = {c["name"] for c in caps}
     assert {"p_weaver_fetch", "p_weaver_run", "p_weaver_query", "p_weaver_login", "p_weaver_diff"} <= names

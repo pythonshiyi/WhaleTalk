@@ -7010,3 +7010,18 @@ html[data-theme="paperwhite"] .empty-kicker-dot,
 html[data-theme="paperwhite"] .sb-item-busy,
 html[data-theme="paperwhite"] .bg-jobs-dot,
 html[data-theme="paperwhite"] .rail-live { box-shadow: none; }
+/* v3.36：固定插件到左侧栏（位于插件中心下方） */
+.sb-pin-item { position: relative; width: 100%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.sb-pin-item .sb-item-plugin { position: relative; }
+.sb-pin-item.sb-pin-on .sb-item-plugin { color: var(--brand-strong); background: var(--bg-active); }
+.sb-pin-unpin {
+  position: absolute; right: 3px; top: 3px; z-index: 2;
+  width: 18px; height: 18px; padding: 0; border-radius: 50%;
+  display: none; align-items: center; justify-content: center;
+  border: 1px solid var(--border); background: var(--bg-1); color: var(--text-3);
+  cursor: pointer; box-shadow: var(--shadow-1);
+}
+.sb-pin-item:hover .sb-pin-unpin, .sb-pin-item:focus-within .sb-pin-unpin { display: flex; }
+.sb-pin-unpin:hover { color: var(--danger-text); border-color: var(--danger-text); }
+.sidebar-collapsed .sb-pin-unpin { display: none !important; }
+.pm-op-pinned { color: var(--brand-strong); border-color: rgba(var(--brand-rgb, 47, 111, 237), .35); }

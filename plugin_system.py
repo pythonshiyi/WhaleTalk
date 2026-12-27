@@ -2319,6 +2319,33 @@ def disable_plugin(plugin_id):
         return {"ok": True, "plugin": plugin_info(pid)}
 
 
+def set_plugin_pinned(plugin_id, pinned=True):
+    """固定/取消固定带界面的插件到左侧栏（持久化在 plugins_state.json，随插件升级/停用保留）。"""
+    pid = _safe_id(plugin_id)
+    with _LOCK:
+        p = plugin_dir(pid)
+        if not os.path.isdir(p):
+            return {"ok": False, "error": f"插件不存在：{pid}"}
+        try:
+            manifest = _read_manifest(p)
+        except (OSError, ValueError) as e:
+            return {"ok": False, "error": f"plugin.json 读取失败：{e}"}
+        ui = manifest.get("ui") if isinstance(manifest.get("ui"), dict) else {}
+        if not (str(ui.get("entry") or "").strip() or str(ui.get("url") or "").strip()):
+            return {"ok": False, "error": "该插件没有界面，无法固定到侧栏"}
+        state = _load_state()
+        entry = dict(state.get(pid) or {}) if isinstance(state.get(pid), dict) else {}
+        if pinned:
+            entry["pinned"] = True
+            entry["pinned_at"] = time.time()
+        else:
+            entry.pop("pinned", None)
+            entry.pop("pinned_at", None)
+        state[pid] = entry
+        _save_state(state)
+        return {"ok": True, "plugin": plugin_info(pid)}
+
+
 def start_plugin(plugin_id):
     pid = _safe_id(plugin_id)
     with _LOCK:
@@ -2599,6 +2626,8 @@ def plugin_info(plugin_id, *, include_logs=True):
         "api": str(manifest.get("api") or ""),
         "source_dir": origin if origin and os.path.isdir(origin) else "",
         "bundled": bool(entry.get("bundled")),
+        "pinned": bool(entry.get("pinned")),
+        "pinned_at": float(entry.get("pinned_at") or 0),
         "valid": ok,
         "errors": list(errs),
         "enabled": _is_enabled(pid),
@@ -2644,6 +2673,10 @@ def api_action(body):
             return enable_plugin(pid)
         if action == "disable":
             return disable_plugin(pid)
+        if action in ("pin", "unpin"):
+            return set_plugin_pinned(pid, action == "pin")
+        if action == "set_pinned":
+            return set_plugin_pinned(pid, bool(body.get("pinned", True)))
         if action == "start":
             return start_plugin(pid)
         if action == "stop":
@@ -2666,7 +2699,7 @@ def api_action(body):
         if action == "info":
             info = plugin_info(pid)
             return ({"ok": True, "plugin": info} if info else {"ok": False, "error": f"插件不存在：{pid}"})
-        return {"ok": False, "error": f"未知插件操作：{action}（enable/disable/start/stop/reload/uninstall/config/invoke/export/info）"}
+        return {"ok": False, "error": f"未知插件操作：{action}（enable/disable/start/stop/reload/uninstall/config/invoke/export/info/pin/unpin）"}
     except ValueError as e:
         return {"ok": False, "error": str(e)}
     except Exception as e:  # noqa: BLE001

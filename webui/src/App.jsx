@@ -139,6 +139,43 @@ export default function App() {
   const [activePluginTab, setActivePluginTab] = React.useState(null);
   const pluginTabsRef = React.useRef(pluginTabs);
   pluginTabsRef.current = pluginTabs;
+  // 插件底座：固定到左侧栏的插件（pinned 持久化在后端 plugins_state.json）
+  const [installedPlugins, setInstalledPlugins] = React.useState([]);
+  const loadInstalledPlugins = React.useCallback(async () => {
+    try {
+      const d = await api.getPlugins();
+      if (d && Array.isArray(d.plugins)) setInstalledPlugins(d.plugins);
+    } catch (e) { silentWarn(e, "App"); }
+  }, []);
+  React.useEffect(() => { loadInstalledPlugins(); }, [loadInstalledPlugins]);
+  usePoll(loadInstalledPlugins, 15000);
+  const togglePinnedPlugin = React.useCallback(async (pluginOrId) => {
+    const id = typeof pluginOrId === "string" ? pluginOrId : (pluginOrId && pluginOrId.id);
+    if (!id) return null;
+    const cur = installedPlugins.find((p) => p.id === id);
+    const target = (pluginOrId && typeof pluginOrId === "object" && typeof pluginOrId.pinned === "boolean")
+      ? !pluginOrId.pinned
+      : !(cur && cur.pinned);
+    setInstalledPlugins((prev) => prev.map((p) => (
+      p.id === id ? { ...p, pinned: target, pinned_at: target ? Date.now() / 1000 : 0 } : p
+    )));
+    try {
+      const r = await api.pluginAction({ plugin_id: id, action: target ? "pin" : "unpin" });
+      if (!r || r.ok === false) throw new Error((r && r.error) || "固定操作失败");
+      if (r.plugin) {
+        setInstalledPlugins((prev) => prev.map((p) => (p.id === id ? { ...p, ...r.plugin } : p)));
+      }
+      return r;
+    } catch (e) {
+      await loadInstalledPlugins();
+      throw e;
+    }
+  }, [installedPlugins, loadInstalledPlugins]);
+  const pinnedPlugins = React.useMemo(() => (
+    installedPlugins
+      .filter((p) => p && p.pinned && p.enabled && p.valid && p.ui && p.ui.url)
+      .sort((a, b) => (Number(b.pinned_at) || 0) - (Number(a.pinned_at) || 0))
+  ), [installedPlugins]);
   const [cmdOpen, setCmdOpen] = React.useState(false);
   // 体验：全局命令面板与会话页的浮层互斥，避免遮罩叠加后点击无响应
   useOverlayExclusive("global-cmd", cmdOpen, () => setCmdOpen(false));
@@ -430,7 +467,10 @@ export default function App() {
               <ShortcutsHelp open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
               <div className="app">
                 <Sidebar page={page} onPage={goPage} onNavigate={navigate} runningCount={runningJobs.length}
-                  collapsed={sidebarCollapsed} onToggleCollapse={() => setSidebarCollapsed((v) => !v)} />
+                  collapsed={sidebarCollapsed} onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+                  pinnedPlugins={pinnedPlugins} activePluginId={activePluginTab}
+                  onOpenPlugin={openPluginApp}
+                  onUnpinPlugin={(p) => { togglePinnedPlugin(p).catch((e) => silentWarn(e, "App")); }} />
                 <main className="app-main">
                   <BackendBanner />
                   <InstallBanner />
@@ -574,7 +614,13 @@ export default function App() {
                     })()}
                     {page === "plugins" && (() => {
                       const P = LazyPages.plugins;
-                      return <P onOpenApp={openPluginApp} />;
+                      return (
+                        <P
+                          onOpenApp={openPluginApp}
+                          onTogglePin={togglePinnedPlugin}
+                          onPluginsLoaded={setInstalledPlugins}
+                        />
+                      );
                     })()}
                     {page === "settings" && (() => {
                       const P = LazyPages.settings;

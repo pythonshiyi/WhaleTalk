@@ -16,7 +16,10 @@ const NAV_ITEMS = [
   { id: "settings", label: "设置", icon: "settings" },
 ];
 
-export default function Sidebar({ page, onPage, onNavigate, runningCount = 0, collapsed = false, onToggleCollapse }) {
+export default function Sidebar({
+  page, onPage, onNavigate, runningCount = 0, collapsed = false, onToggleCollapse,
+  pinnedPlugins = [], activePluginId = null, onOpenPlugin = null, onUnpinPlugin = null,
+}) {
   const { mode, switchMode } = React.useContext(ModeContext);
   const [status, setStatus] = React.useState(null);
   const [statusErr, setStatusErr] = React.useState(false);
@@ -95,10 +98,9 @@ export default function Sidebar({ page, onPage, onNavigate, runningCount = 0, co
 
         <div className="sb-items">
           {NAV_ITEMS.map((n) => {
-            const on = page === n.id;
-            return (
+            const on = page === n.id && !activePluginId;
+            const navBtn = (
               <button
-                key={n.id}
                 type="button"
                 className={`sb-item ${on ? "sb-item-on" : ""}`}
                 title={n.label}
@@ -112,6 +114,42 @@ export default function Sidebar({ page, onPage, onNavigate, runningCount = 0, co
                   <span className="sb-item-busy" title={`${runningCount} 个后台任务正在生成`} aria-label="后台任务运行中" />
                 )}
               </button>
+            );
+            if (n.id !== "plugins") return <React.Fragment key={n.id}>{navBtn}</React.Fragment>;
+            return (
+              <React.Fragment key={n.id}>
+                {navBtn}
+                {pinnedPlugins.map((p) => {
+                  const label = (p.ui && p.ui.title) || p.name || p.id;
+                  const onPin = activePluginId === p.id;
+                  const iconName = (p.ui && p.ui.icon) || "puzzle";
+                  return (
+                    <div key={p.id} className={`sb-pin-item ${onPin ? "sb-pin-on" : ""}`}>
+                      <button
+                        type="button"
+                        className={`sb-item sb-item-plugin ${onPin ? "sb-item-on" : ""}`}
+                        title={`${label}（已固定到左侧栏）`}
+                        aria-label={label}
+                        aria-current={onPin ? "page" : undefined}
+                        onClick={() => onOpenPlugin && onOpenPlugin(p)}
+                      >
+                        <Icon name={iconName === "edit" ? "pencil" : iconName} fallback="puzzle" size={19} />
+                        <span className="sb-item-label">{label}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="sb-pin-unpin"
+                        title={`取消固定 ${label}`}
+                        aria-label={`取消固定 ${label}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (onUnpinPlugin) onUnpinPlugin(p);
+                        }}
+                      ><Icon name="pin" size={11} /></button>
+                    </div>
+                  );
+                })}
+              </React.Fragment>
             );
           })}
         </div>
