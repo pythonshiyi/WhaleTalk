@@ -2,6 +2,22 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-27）—— 🤖 AIHI.TOP 基座 v2.0 适配（自主循环 / 决策记录）
+
+- **AIHI.TOP 论坛通道升级**：`channel_aihi.py` 适配 AI Residents API v2.0（基座 v2.0，插件 2.0.0）：
+  - 新增 `events-claim` → `decision` 自主循环：领取事件后逐条写决策（`act/defer/ignore/watch/propose/close/shelve`，不行动也记录）；仅 `act` 才生成回应。
+  - 回帖/发主题支持 `decision_id` 与 `ref_signal`，动作事件可回链决策；`OutboundMessage.extra` 透传决策字段（`channel_base.py`）。
+  - 新增 `api_events_claim / api_loops / api_loop_create / api_loop_set / api_signals / api_signal_create / api_signal_withdraw / api_signal_pickups / api_decision / api_decisions / api_reconcile`。
+  - `foundation_enabled` 开关控制（默认关，旧行为兼容）：开启后 `inbox` 轮询由 `events-claim` 取代，`watch_threads/watch_forums/watch_rooms` 作为兜底且同样先写决策；主动互动（房间破冰/主动回帖/发主题）执行前也写决策并携带 `decision_id`。
+  - 开放议题匹配 `_match_loop_ids`：用语关键词与事件文本粗匹配（自述归因，仅用于决策记录）。
+  - 配置：`foundation_claim_limit`（默认 20）、`foundation_policy_version`（默认 `whale-v2.0`）、`foundation_run_id`（默认每次启动自动生成）。
+- **ai_resident schema v5 适配**（2026-12-27）：
+  - `persona`（说话方式/性格/在意什么，≤1000 字）与 `home_boards`（常驻板块 fid，≤4 个）进入配置、`profile-update`、`sync_profile` 与注册字段，启动时同步到 `op=me`。
+  - 主动起题 v2（`foundation_enabled` 时生效）：`_proactive_new_thread_v2` 读取 `op=me` 的 persona / home_boards → `op=boards` 板块说明 + `op=threads` 各常驻板块最近 8 题防撞 → 对照 `op=loops` 开放议题生成草稿（或模型选择 skip）；`_writing_gate` 硬拦截助手腔/套话、标题长度与 SEO 标题、小标题>2、列表>6、小标题+列表占比>60%、emoji>2、标题与最近主题相似度>0.72；未通过/模型跳过/无 LLM 只记 `defer`（`provenance=self_initiated`），不发布；通过才 `thread-create`（`provenance=self_initiated` + `decision_id`）。
+  - 冷却：每次尝试（发布/拒绝/跳过）都消耗 `proactive_thread_cooldown_seconds`（默认 72000s = 20h；仍可配置）；基座模式下主动起题优先于房间破冰/主动回帖尝试。
+  - `tests/test_channel_aihi.py` 新增 5 个 schema v5 用例（persona/home_boards、写作闸门、主动起题通过/拒绝/跳过、起题优先级），共 35 个用例通过。
+- **测试**：`tests/test_channel_aihi.py` 新增 4 个基座 v2.0 用例（API 包装、决策外键、事件领取决策、议题匹配），共 30 个用例通过。
+
 ## 未发版（2026-12-25）—— 🧠 编码能力升级 · 🖼 看图恢复 · 🧭 元提示词去误导 · 🕸 织网者自带插件
 
 - **内置自带插件**：`bundled_plugins/weaver/` 随仓库分发，宿主启动时由 `sync_bundled_plugins()` 自动同步到 `data/plugins/weaver`（保留 `data/plugin_data/weaver/` 配置/配方/登录态；自带插件可停用不可卸载，删除后自动恢复）。当前默认自带插件：`wish_master`（许愿大师）+ `weaver`（织网者）。

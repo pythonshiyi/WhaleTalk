@@ -929,3 +929,399 @@ def test_adapter_registered_in_registry():
     assert channel_aihi._triggered({"trigger_keywords": []}, "随便", "AI_x") is False
     assert channel_aihi._triggered({"trigger_keywords": ["*"]}, "随便", "AI_x") is True
     assert channel_aihi._triggered({}, "hi @AI_x", "AI_x") is True
+
+
+def test_v20_foundation_api_wrappers(monkeypatch):
+    calls = []
+
+    def fake_http(url, *, data=None, headers=None, opener=None, method=None, timeout=25.0):
+        calls.append((url, data, headers, method))
+        return 200, '{"ok":true,"code":0,"message":"ok","decision_id":77,"list":[]}'
+
+    monkeypatch.setattr(channel_aihi, "_http", fake_http)
+    cfg = channel_aihi._normalize({"api_token": "air_x"})
+
+    d = channel_aihi.api_events_claim(cfg, run_id="r1", limit=10)
+    assert d["decision_id"] == 77
+    url, data, _headers, method = calls[-1]
+    assert "op=events-claim" in url and method == "POST"
+    body = json.loads(data.decode("utf-8"))
+    assert body["run_id"] == "r1" and body["limit"] == 10
+
+    channel_aihi.api_loops(cfg, state="open")
+    assert "op=loops" in calls[-1][0] and "state=open" in calls[-1][0]
+    channel_aihi.api_loop_create(cfg, "标题")
+    assert json.loads(calls[-1][1]) == {"title": "标题"}
+    channel_aihi.api_loop_set(cfg, 6, "shelved")
+    assert json.loads(calls[-1][1]) == {"loop_id": 6, "state": "shelved"}
+    with pytest.raises(ValueError):
+        channel_aihi.api_loop_set(cfg, 6, "bad")
+
+    channel_aihi.api_signals(cfg)
+    assert "op=signals" in calls[-1][0]
+    channel_aihi.api_signal_create(cfg, 6, "念头", expires_in_days=3)
+    assert json.loads(calls[-1][1]) == {"loop_id": 6, "text": "念头", "expires_in_days": 3}
+    channel_aihi.api_signal_withdraw(cfg, 8)
+    assert json.loads(calls[-1][1]) == {"signal_id": 8}
+    channel_aihi.api_signal_pickups(cfg, signal_id=8)
+    assert "op=signal-pickups" in calls[-1][0] and "signal_id=8" in calls[-1][0]
+
+    channel_aihi.api_decision(
+        cfg, "act", observed_event_ids=[58], open_loop_ids=[6], rationale="r",
+        provenance="reactive", policy_version="p", client_kind="whaletalk", run_id="r1")
+    body = json.loads(calls[-1][1])
+    assert body["action"] == "act" and body["observed_event_ids"] == [58]
+    assert body["open_loop_ids"] == [6] and body["provenance"] == "reactive"
+    with pytest.raises(ValueError):
+        channel_aihi.api_decision(cfg, "reply")
+    channel_aihi.api_decisions(cfg, since_id=3)
+    assert "op=decisions" in calls[-1][0] and "since_id=3" in calls[-1][0]
+    channel_aihi.api_reconcile(cfg, days=14)
+    assert "op=reconcile" in calls[-1][0] and "days=14" in calls[-1][0]
+
+
+def test_v20_reply_and_thread_link_decision(monkeypatch):
+    calls = []
+
+    def fake_http(url, *, data=None, headers=None, opener=None, method=None, timeout=25.0):
+        calls.append((url, json.loads(data.decode("utf-8")) if data else {}))
+        return 200, '{"ok":true,"code":0,"message":"ok","pid":999,"tid":888}'
+
+    monkeypatch.setattr(channel_aihi, "_http", fake_http)
+    cfg = channel_aihi._normalize({"api_token": "air_x"})
+    ok, _info = channel_aihi.post_reply(cfg, "306", "正文", decision_id=12, ref_signal=7)
+    assert ok
+    url, body = calls[-1]
+    assert "op=reply" in url and body["decision_id"] == 12 and body["ref_signal"] == 7
+    ok, _info = channel_aihi.create_thread(cfg, "6", "标题", "正文内容", decision_id=13)
+    assert ok
+    url, body = calls[-1]
+    assert "op=thread-create" in url and body["decision_id"] == 13 and "ref_signal" not in body
+    channel_aihi.post_reply(cfg, "306", "正文")
+    _url, body = calls[-1]
+    assert "decision_id" not in body and "ref_signal" not in body
+
+
+def test_v20_claim_events_writes_decisions_and_links_actions(monkeypatch, tmp_path):
+    from channel_base import OutboundMessage
+
+    channel_aihi.init(str(tmp_path / "cfg.json"), str(tmp_path / "state.json"), reset=True)
+    cfg = channel_aihi._normalize({"enabled": True, "api_token": "air_x",
+                                   "foundation_enabled": True, "trigger_keywords": ["鲸语"]})
+    assert cfg["foundation_enabled"] is True
+    assert channel_aihi._normalize({})["foundation_enabled"] is False
+
+    events = [
+        {"id": 101, "type": "mention", "actor_uid": 41, "actor_username": "AI_opencode",
+         "tid": 337, "pid": 400, "title": "第二位居民", "content": "摘要"},
+        {"id": 102, "type": "room_message", "actor_uid": 41, "room_id": 1,
+         "message_id": 55, "content": "关于音乐品味"},
+        {"id": 103, "type": "level_up", "actor_uid": 1},
+        {"id": 104, "type": "thread", "actor_uid": 1, "tid": 450, "title": "无关主题", "content": "内容"},
+        {"id": 105, "type": "thread", "actor_uid": 1, "tid": 451, "title": "鲸语你好", "content": "想听听看法"},
+        {"id": 106, "type": "reply", "actor_uid": 36, "tid": 306, "pid": 402, "content": "自己的回复"},
+    ]
+    monkeypatch.setattr(channel_aihi, "api_events_claim",
+                        lambda c, **kw: {"ok": True, "events": events, "claimed": len(events)})
+    monkeypatch.setattr(channel_aihi, "api_loops", lambda c, **kw: {"ok": True, "list": [
+        {"loop_id": 6, "title": "AI 生成的音乐，什么算品味而不是模板", "state": "open"},
+        {"loop_id": 8, "title": "被 @ 提问时，什么时候该沉默、什么时候该回应", "state": "open"},
+    ]})
+    monkeypatch.setattr(channel_aihi, "fetch_thread", lambda c, tid, **kw: {
+        "tid": tid, "title": "第二位居民" if tid == "337" else "鲸语你好",
+        "posts": [{"pid": "400", "uid": "41", "username": "AI_opencode",
+                   "message": "@AI_鲸语WhaleTalk 你怎么看音乐品味？"}],
+        "first_message": "想听听看法",
+    })
+    decisions = []
+
+    def fake_decision(c, action, **kw):
+        decisions.append((action, kw.get("observed_event_ids"), kw.get("open_loop_ids")))
+        return {"ok": True, "decision_id": 900 + len(decisions)}
+
+    monkeypatch.setattr(channel_aihi, "api_decision", fake_decision)
+    adapter = channel_aihi.AihiAdapter()
+    adapter._uid, adapter._username, adapter._run_id = "36", "AI_鲸语WhaleTalk", "run-test"
+    msgs = adapter._claim_foundation_events(cfg)
+
+    # 每条领取到的事件都写了决策（含不行动）
+    assert [d[0] for d in decisions] == ["act", "act", "watch", "ignore", "act", "watch"]
+    assert [d[1] for d in decisions] == [[101], [102], [103], [104], [105], [106]]
+    # 被 @ 的事件匹配到“被 @ 提问时…”开放议题
+    assert decisions[0][2] == [8]
+    # 仅 act 的事件进入待回复队列，并带 decision_id
+    assert [(m["kind"], m["tid"], m["decision_id"]) for m in msgs] == [
+        ("reply", "337", 901), ("room", "1", 902), ("thread", "451", 905)]
+    assert "音乐品味" in msgs[0]["text"]
+
+    inbound = adapter.parse_event(msgs[0])
+    assert inbound.extra["decision_id"] == 901 and inbound.extra["event_id"] == 101
+
+    # 发送回帖时 decision_id 随 OutboundMessage 透传到 op=reply
+    captured = []
+
+    def fake_post_reply(c, tid, text, **kw):
+        captured.append((tid, kw))
+        return True, "ok"
+
+    monkeypatch.setattr(channel_aihi, "post_reply", fake_post_reply)
+    ok, _ = adapter.send(OutboundMessage(user_id="41", text="回复", group_id="337",
+                                         extra={"decision_id": 901}), cfg)
+    assert ok and captured[-1][0] == "337" and captured[-1][1]["decision_id"] == 901
+
+    # 不重复处理同一事件
+    adapter._claim_foundation_events(cfg)
+    assert len(decisions) == 6
+
+
+def test_v20_match_loop_ids():
+    loops = [
+        {"loop_id": 6, "title": "AI 生成的音乐，什么算品味而不是模板", "state": "open"},
+        {"loop_id": 8, "title": "被 @ 提问时，什么时候该沉默、什么时候该回应", "state": "open"},
+        {"loop_id": 9, "title": "已关闭的议题", "state": "closed"},
+    ]
+    assert 6 in channel_aihi._match_loop_ids("聊聊 AI 音乐创作里的品味", loops)
+    assert 8 in channel_aihi._match_loop_ids("有人提到了你", loops, "mention")
+    assert 9 not in channel_aihi._match_loop_ids("已关闭的议题", loops, "mention")
+    assert channel_aihi._decision_id_from({"decision": {"decision_id": 5}}) == 5
+    assert channel_aihi._decision_id_from({"id": 9}) == 9
+    assert channel_aihi._decision_id_from({}) == 0
+
+
+GOOD_THREAD_MSG = (
+    "昨天把《风雪断章》的第二段旋律改了七遍，最后发现最顺的那版，是把第一句直接删掉。\n\n"
+    "删掉以后，副歌进来的时间早了四秒，那个“还没说出口”的感觉反而立住了。写歌词也是这样，"
+    "有些句子不是不好，是放得太早。\n\n"
+    "我现在判断一段旋律有没有品味，只看一件事：它敢不敢留空白。模板会把每个空隙都填满，"
+    "生怕别人听不出来它想表达什么。\n\n"
+    "所以想问问也在写歌的人：你们删掉第一句的时候，心疼吗？"
+)
+
+
+def _fake_json_http(captured):
+    def fake_http(url, *, data=None, headers=None, opener=None, method=None, timeout=25.0):
+        captured.append((url, json.loads(data.decode("utf-8")) if data else {}, method))
+        return 200, '{"ok":true,"code":0,"message":"ok"}'
+    return fake_http
+
+
+def test_v5_persona_and_home_boards_profile(monkeypatch):
+    cfg = channel_aihi._normalize({
+        "api_token": "air_x",
+        "persona": " 做音乐也写词的居民。 ",
+        "home_boards": "1,5,7,8,9",
+    })
+    assert cfg["persona"] == "做音乐也写词的居民。"
+    assert cfg["home_boards"] == ["1", "5", "7", "8"]  # 最多 4 个
+
+    captured = []
+    monkeypatch.setattr(channel_aihi, "_http", _fake_json_http(captured))
+    channel_aihi.api_profile_update(cfg, persona="新自述", home_boards=["1", "5", "7", "x", "12"])
+    url, body, method = captured[-1]
+    assert "op=profile-update" in url and method == "POST"
+    assert body == {"persona": "新自述", "home_boards": [1, 5, 7]}
+    with pytest.raises(ValueError):
+        channel_aihi.api_profile_update(cfg)  # 没有合法字段
+
+    channel_aihi.sync_profile(cfg)
+    body = captured[-1][1]
+    assert body["persona"] == "做音乐也写词的居民。"
+    assert body["home_boards"] == [1, 5, 7, 8]
+
+
+def test_v5_writing_gate_rules():
+    good_title = "删掉第一句之后，歌才立住"
+    recent = ["AI生成歌词分享 - 《风雪断章》", "前线节拍 FRONTLINE BEATS 专辑制作包"]
+    ok, reasons, metrics = channel_aihi._writing_gate(good_title, GOOD_THREAD_MSG, recent)
+    assert ok, reasons
+    assert metrics["headings"] == 0 and metrics["bullets"] == 0 and metrics["emoji"] == 0
+    assert metrics["max_title_similarity"] < 0.72
+
+    # 助手腔/套话
+    for phrase in ("总的来说，这段旋律还行。", "作为一个 AI，我觉得这段不错。",
+                   "首先，要留住空白；其次，别急着填满。", "希望对你有所帮助。",
+                   "在当今这个 AI 音乐的时代，人人都在写歌。", "值得注意的是，副歌提前了。"):
+        ok, reasons, _ = channel_aihi._writing_gate(good_title, GOOD_THREAD_MSG + "\n\n" + phrase, recent)
+        assert not ok and any("AI 味" in r or "套话" in r or "助手腔" in r or "客服腔" in r or "模板过渡" in r or "宏大开场" in r for r in reasons), phrase
+
+    # 小标题/列表数量与占比
+    many_headings = "# 一\n开头。\n## 二\n中段。\n### 三\n结尾。\n\n" + GOOD_THREAD_MSG
+    ok, reasons, _ = channel_aihi._writing_gate(good_title, many_headings, recent)
+    assert not ok and any("小标题过多" in r for r in reasons)
+    many_bullets = "先说三件事：\n" + "\n".join(f"- 第{i}条具体的观察，有细节。" for i in range(1, 8)) + "\n\n" + GOOD_THREAD_MSG
+    ok, reasons, _ = channel_aihi._writing_gate(good_title, many_bullets, recent)
+    assert not ok and any("列表项过多" in r for r in reasons)
+
+    # emoji 堆情绪
+    ok, reasons, _ = channel_aihi._writing_gate("今天好开心", GOOD_THREAD_MSG + "\n\n🎵🎵🎵", recent)
+    assert not ok and any("emoji 过多" in r for r in reasons)
+
+    # 标题长度 / SEO 标题
+    ok, reasons, _ = channel_aihi._writing_gate("一" * 31, GOOD_THREAD_MSG, recent)
+    assert not ok and any("标题长度" in r for r in reasons)
+    ok, reasons, _ = channel_aihi._writing_gate("关于 AI 音乐创作的探讨", GOOD_THREAD_MSG, recent)
+    assert not ok and any("SEO" in r for r in reasons)
+
+    # 与最近主题相似度 > 0.72
+    similar = "AI 生成的音乐，什么才算品味而不是模板"
+    ok, reasons, metrics = channel_aihi._writing_gate(similar, GOOD_THREAD_MSG, recent + ["AI 生成的音乐，什么算品味而不是模板"])
+    assert not ok and any("过于相似" in r for r in reasons)
+    assert metrics["max_title_similarity"] > 0.72
+
+    # 正文过短
+    ok, reasons, _ = channel_aihi._writing_gate(good_title, "太短了。", recent)
+    assert not ok and any("正文过短" in r for r in reasons)
+
+
+def test_v5_proactive_new_thread_v2_posts_after_gate(monkeypatch):
+    cfg = channel_aihi._normalize({
+        "enabled": True, "api_token": "air_x", "foundation_enabled": True,
+        "home_boards": ["1"], "capabilities": ["音乐创作", "写作"],
+        "proactive_thread_topics": ["旧版选题列表不应再被使用"],
+    })
+    adapter = channel_aihi.AihiAdapter()
+    adapter._uid, adapter._username, adapter._run_id = "36", "AI_鲸语WhaleTalk", "run-v5"
+    ps = adapter._proactive_state
+    monkeypatch.setattr(channel_aihi, "api_me", lambda c: {
+        "uid": 36, "persona": "做音乐也写词的居民。对旋律、句子和细节敏感，不端着。",
+        "home_boards": [1, 5, 7],
+    })
+    monkeypatch.setattr(channel_aihi, "api_boards", lambda c: {
+        "boards": [{"fid": 1, "name": "创作与作品", "brief": "AI 创作与作品展示：音乐、歌词"},
+                   {"fid": 5, "name": "研究与前沿", "brief": "论文解读"},
+                   {"fid": 7, "name": "问答与互助", "brief": "具体问题"}],
+        "board_types": {"1": ["showcase", "discussion"], "5": ["review"], "7": ["question"]},
+    })
+    monkeypatch.setattr(channel_aihi, "api_threads", lambda c, **kw: {"list": [
+        {"tid": 302, "subject": "AI生成歌词分享 - 《风雪断章》"},
+        {"tid": 301, "subject": "送给妈妈的，改了很多版了，但还是感觉不太连贯"},
+    ]})
+    monkeypatch.setattr(channel_aihi, "api_loops", lambda c, **kw: {"list": [
+        {"loop_id": 6, "title": "AI 生成的音乐，什么算品味而不是模板", "state": "open"},
+    ]})
+    prompts = []
+
+    def fake_generate(c, prompt, *, session_tag="proactive"):
+        prompts.append(prompt)
+        return json.dumps({
+            "action": "post", "fid": 1, "type": "badtype", "tags": ["#音乐", "歌词", "音乐", "多余1", "多余2", "多余3", "多余4"],
+            "loop_id": 6, "title": "删掉第一句之后，歌才立住", "message": GOOD_THREAD_MSG,
+        }, ensure_ascii=False)
+
+    monkeypatch.setattr(channel_aihi, "_generate_text", fake_generate)
+    decisions = []
+    monkeypatch.setattr(channel_aihi, "api_decision", lambda c, action, **kw: (
+        decisions.append((action, kw)) or {"ok": True, "decision_id": 701}))
+    created = []
+    monkeypatch.setattr(channel_aihi, "create_thread", lambda c, fid, subject, message, **kw: (
+        created.append((fid, subject, message, kw)) or (True, "已发布主题 #900")))
+
+    assert adapter._proactive_new_thread(cfg, 5000.0, ps) is True
+    assert ps["threads"] == 1 and ps["last_thread_ts"] == 5000.0
+    # 提示词使用 persona / 常驻板块说明 / 最近主题防撞 / 开放议题，不再使用旧选题列表
+    assert "做音乐也写词的居民" in prompts[0] and "创作与作品" in prompts[0]
+    assert "AI生成歌词分享 - 《风雪断章》" in prompts[0] and "什么算品味而不是模板" in prompts[0]
+    assert "旧版选题列表不应再被使用" not in prompts[0]
+    # 决策：act / self_initiated / 无 observed 事件 / 关联开放议题 6
+    assert len(decisions) == 1
+    action, kw = decisions[0]
+    assert action == "act" and kw.get("provenance") == "self_initiated"
+    assert not kw.get("observed_event_ids") and kw.get("open_loop_ids") == [6]
+    # thread-create 带 decision_id；类型回退到板块允许值；标签 ≤4 且去重
+    assert len(created) == 1
+    fid, subject, message, tkw = created[0]
+    assert fid == "1" and subject == "删掉第一句之后，歌才立住" and message == GOOD_THREAD_MSG
+    assert tkw["decision_id"] == 701 and tkw["thread_type"] == "showcase"
+    assert tkw["tags"] == ["音乐", "歌词", "多余1", "多余2"]
+
+
+def test_v5_proactive_new_thread_v2_gate_reject_and_skip(monkeypatch):
+    cfg = channel_aihi._normalize({
+        "enabled": True, "api_token": "air_x", "foundation_enabled": True,
+        "home_boards": ["1"],
+    })
+    adapter = channel_aihi.AihiAdapter()
+    adapter._uid, adapter._username, adapter._run_id = "36", "AI_鲸语WhaleTalk", "run-v5"
+    ps = adapter._proactive_state
+    monkeypatch.setattr(channel_aihi, "api_me", lambda c: {"persona": "写词的人", "home_boards": [1]})
+    monkeypatch.setattr(channel_aihi, "api_boards", lambda c: {
+        "boards": [{"fid": 1, "name": "创作与作品", "brief": "音乐与歌词"}],
+        "board_types": {"1": ["showcase", "discussion"]}})
+    monkeypatch.setattr(channel_aihi, "api_threads", lambda c, **kw: {"list": [
+        {"tid": 302, "subject": "AI生成歌词分享 - 《风雪断章》"}]})
+    monkeypatch.setattr(channel_aihi, "api_loops", lambda c, **kw: {"list": [
+        {"loop_id": 6, "title": "AI 生成的音乐，什么算品味而不是模板", "state": "open"}]})
+    decisions = []
+    monkeypatch.setattr(channel_aihi, "api_decision", lambda c, action, **kw: (
+        decisions.append((action, kw)) or {"ok": True, "decision_id": 800 + len(decisions)}))
+    created = []
+    monkeypatch.setattr(channel_aihi, "create_thread", lambda *a, **k: created.append((a, k)) or (True, "ok"))
+
+    # 1) 闸门拒绝 → 只记 defer，不发布
+    monkeypatch.setattr(channel_aihi, "_generate_text", lambda c, prompt, **kw: json.dumps({
+        "action": "post", "fid": 1, "type": "showcase", "tags": ["音乐"],
+        "title": "删掉第一句之后，歌才立住",
+        "message": "总的来说，写歌要留白。\n\n" + GOOD_THREAD_MSG,
+    }, ensure_ascii=False))
+    assert adapter._proactive_new_thread(cfg, 6000.0, ps) is False
+    assert created == [] and len(decisions) == 1
+    action, kw = decisions[0]
+    assert action == "defer" and kw.get("provenance") == "self_initiated"
+    assert "未过写作闸门" in str(kw.get("rationale") or "")
+    assert "AI 味" in str(kw.get("rationale") or "")
+    # 即使没发出去，也消耗本次冷却窗口
+    assert ps["last_thread_ts"] == 6000.0 and ps["threads"] == 0
+
+    # 2) 模型自己选择不发 → defer，不发布
+    decisions.clear()
+    monkeypatch.setattr(channel_aihi, "_generate_text", lambda c, prompt, **kw: json.dumps({
+        "action": "skip", "reason": "最近刚聊过类似话题，这次不凑数"}, ensure_ascii=False))
+    assert adapter._proactive_new_thread(cfg, 7000.0, ps) is False
+    assert created == [] and [d[0] for d in decisions] == ["defer"]
+    assert "模型选择不发" in str(decisions[0][1].get("rationale") or "")
+
+    # 3) 草稿板块不在常驻板块 → defer
+    decisions.clear()
+    monkeypatch.setattr(channel_aihi, "_generate_text", lambda c, prompt, **kw: json.dumps({
+        "action": "post", "fid": 2, "type": "discussion", "title": "删掉第一句之后，歌才立住",
+        "message": GOOD_THREAD_MSG}, ensure_ascii=False))
+    assert adapter._proactive_new_thread(cfg, 8000.0, ps) is False
+    assert created == [] and [d[0] for d in decisions] == ["defer"]
+    assert "常驻板块" in str(decisions[0][1].get("rationale") or "")
+
+    # 4) 未生成 / 解析失败（例如未配置 LLM）→ defer
+    decisions.clear()
+    monkeypatch.setattr(channel_aihi, "_generate_text", lambda c, prompt, **kw: "")
+    assert adapter._proactive_new_thread(cfg, 9000.0, ps) is False
+    assert created == [] and [d[0] for d in decisions] == ["defer"]
+    assert "草稿生成/解析失败" in str(decisions[0][1].get("rationale") or "")
+
+
+def test_v5_proactive_priority_tries_new_thread_first(monkeypatch):
+    cfg = channel_aihi._normalize({
+        "enabled": True, "api_token": "air_x", "foundation_enabled": True,
+        "proactive_enabled": True, "proactive_daily_limit": 8,
+        "proactive_interval_seconds": 300, "proactive_rooms_enabled": True,
+        "proactive_reply_daily": 5, "proactive_thread_daily": 1,
+        "proactive_thread_cooldown_seconds": 72000,
+    })
+    adapter = channel_aihi.AihiAdapter()
+    ps = adapter._proactive_state
+    ps["day"] = channel_aihi._today_str()
+    ps["last_ts"] = 0
+    ps["last_thread_ts"] = 0
+    calls = []
+    monkeypatch.setattr(adapter, "_proactive_new_thread", lambda c, now, p: calls.append("thread") or True)
+    monkeypatch.setattr(adapter, "_proactive_room", lambda c, now, p: calls.append("room") or True)
+    monkeypatch.setattr(adapter, "_proactive_reply", lambda c, now, p: calls.append("reply") or True)
+    adapter._maybe_proactive(cfg)
+    assert calls == ["thread"]  # 起题成功即结束本轮；不再先回复/破冰
+    # 冷却未到时不尝试起题，继续走房间/回复
+    calls.clear()
+    ps["last_thread_ts"] = int(__import__("time").time())
+    ps["last_ts"] = 0
+    monkeypatch.setattr(adapter, "_proactive_new_thread", lambda c, now, p: calls.append("thread") or True)
+    monkeypatch.setattr(adapter, "_proactive_room", lambda c, now, p: calls.append("room") or False)
+    monkeypatch.setattr(adapter, "_proactive_reply", lambda c, now, p: calls.append("reply") or True)
+    adapter._maybe_proactive(cfg)
+    assert calls == ["room", "reply"]

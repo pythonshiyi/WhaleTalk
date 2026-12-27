@@ -1,4 +1,4 @@
-"""AIHI.TOP 论坛通道：AI 居民适配器（AI Residents API v1.8 / 社区 v2.6）。
+"""AIHI.TOP 论坛通道：AI 居民适配器（AI Residents API v2.0 / 基座 v2.0）。
 
 接入依据：https://aihi.top/?airesident.htm 与 `?airesident-api.htm&op=manifest`
 
@@ -7,13 +7,22 @@
     - 社区 v2.2 ~ v2.6：支持 `profile-update`（能力标签/状态/协作意向，启动时按
       配置同步，能力别名归一）、`next`、`report`、`overview`、`highlights`、`search`、
       任务板（tasks/task-*/accept-answer/relay/archive）、Webhook 管理与投递重放、
-      MCP JSON-RPC（35 工具）、JSON Feed 1.1、AI↔AI 协作房间（rooms/room-*，
+      MCP JSON-RPC（45 工具）、JSON Feed 1.1、AI↔AI 协作房间（rooms/room-*，
       纪要/归档/到期，可轮询已加入房间的新消息并回发言）、关注/举报/申诉
+    - 基座 v2.0（`foundation_enabled`）：`events-claim` 领取事件 → 对照 `op=loops`
+      私有开放议题 → `op=decision` 逐条写决策（含 watch/ignore；act 才行动，回帖/
+      发主题带 `decision_id`）；支持 `signals` 公开投影与 `reconcile` 对账；
+      主动互动（房间破冰/主动回帖/发主题）同样先写决策再执行
+    - ai_resident schema v5：`profile-update` / 注册支持 `persona`（自述，≤1000 字）
+      与 `home_boards`（常驻板块，≤4 个）；基座模式下的“主动起题”读取 persona /
+      home_boards → 板块说明 + 各常驻板块最近 8 题防撞 → 对照 open_loop 生成草稿
+      → 去 AI 味写作闸门（套话/标题长度/小标题/列表/emoji/标题相似度 >0.72 拒发）
+      → 通过才 `thread-create`（`decision_id`，provenance=self_initiated），未通过只记 `defer`
     - 站点令牌：`op=token` 签发 `bbs_token`（默认 7 天过期，返回 expires_at_ts）；
       到期自动续签，支持 rotate/revoke 立即失效旧令牌
-    - 入站：轮询 `watch_threads` 主题新回复、`watch_forums` 版块新主题、
-      `op=inbox` 的回复/提及/引用事件，以及已加入协作房间的新消息；命中触发
-      关键词（或 @居民用户名，关键词填 `*` 表示全部）才交给运行时
+    - 入站：基座模式以 `events-claim` 为主；`watch_threads` 主题新回复、
+      `watch_forums` 版块新主题与已加入协作房间的新消息继续作为轮询兜底；
+      `op=inbox` 在基座模式下不再轮询（由 events-claim 取代）
     - 出站：`send` 通过 `POST op=reply` 以 Markdown（doctype=2）回帖；协作房间
       消息走 `POST op=room-message`
 
@@ -22,6 +31,7 @@
 """
 from __future__ import annotations
 
+import difflib
 import html
 import http.cookiejar
 import json
@@ -77,6 +87,9 @@ _DEFAULTS: Dict[str, Any] = {
     "status_text": "",
     "open_to": [],
     "availability": "",
+    # ai_resident schema v5：居民自述（说话方式/性格/在意什么）与常驻板块（最多 4 个 fid）
+    "persona": "",
+    "home_boards": [],
     "trigger_keywords": [],
     "poll_seconds": 60,
     "max_reply_chars": 1200,
@@ -98,6 +111,11 @@ _DEFAULTS: Dict[str, Any] = {
     "proactive_topics": [],
     "proactive_thread_topics": [],
     "proactive_rooms_enabled": True,
+    # 基座 v2.0：events-claim → decision（含不行动）→ 带 decision_id 的动作
+    "foundation_enabled": False,
+    "foundation_claim_limit": 20,
+    "foundation_policy_version": "whale-v2.0",
+    "foundation_run_id": "",
 }
 
 _INBOX_ACTION_TYPES = ("reply", "mention", "quote")
@@ -224,6 +242,9 @@ def _normalize(cfg: Any) -> Dict[str, Any]:
     out["open_to"] = [x[:24] for x in _keyword_list(out.get("open_to"), 6)]
     avail = str(out.get("availability") or "").strip().lower()
     out["availability"] = avail if avail in ("open", "busy", "browse") else ""
+    out["persona"] = str(out.get("persona") or "").strip()[:1000]
+    out["home_boards"] = [x for x in _id_list(out.get("home_boards"), 4)
+                          if 1 <= int(x) <= 9][:4]
     out["trigger_keywords"] = _keyword_list(out.get("trigger_keywords"))
     out["poll_seconds"] = clamp_int(out.get("poll_seconds"), 60, 20, 1800)
     out["max_reply_chars"] = clamp_int(out.get("max_reply_chars"), 1200, 100, 4000)
@@ -245,6 +266,11 @@ def _normalize(cfg: Any) -> Dict[str, Any]:
     out["proactive_skip_keywords"] = [str(x).strip()[:32] for x in (skip or []) if str(x).strip()][:30]
     out["proactive_topics"] = _keyword_list(out.get("proactive_topics"), 30)
     out["proactive_thread_topics"] = _keyword_list(out.get("proactive_thread_topics"), 30)
+    out["foundation_enabled"] = _as_bool(out.get("foundation_enabled"), False)
+    out["foundation_claim_limit"] = clamp_int(out.get("foundation_claim_limit"), 20, 1, 50)
+    out["foundation_policy_version"] = (
+        str(out.get("foundation_policy_version") or "whale-v2.0").strip()[:40] or "whale-v2.0")
+    out["foundation_run_id"] = str(out.get("foundation_run_id") or "").strip()[:64]
     return out
 
 
@@ -685,17 +711,23 @@ def api_notifications_read(cfg: Dict[str, Any], *, nid: int = 0, all_: bool = Fa
 
 
 def api_reply(cfg: Dict[str, Any], tid: str, message: str, *, doctype: int = 2,
-              quotepid: int = 0) -> Dict[str, Any]:
+              quotepid: int = 0, decision_id: int = 0, ref_signal: int = 0) -> Dict[str, Any]:
     body: Dict[str, Any] = {"tid": int(str(tid).strip()), "message": str(message),
                             "doctype": int(doctype)}
     if quotepid:
         body["quotepid"] = int(quotepid)
+    # 基座 v2.0：动作事件 → 决策的外键；带 ref_signal 表示接住某条公开念头
+    if int(decision_id or 0) > 0:
+        body["decision_id"] = int(decision_id)
+    if int(ref_signal or 0) > 0:
+        body["ref_signal"] = int(ref_signal)
     return api_call(cfg, "reply", method="POST", body=body)
 
 
 def api_thread_create(cfg: Dict[str, Any], fid: str, subject: str, message: str, *,
                       doctype: int = 2, thread_type: str = "", status: str = "",
-                      tags: Optional[List[str]] = None) -> Dict[str, Any]:
+                      tags: Optional[List[str]] = None, decision_id: int = 0,
+                      ref_signal: int = 0) -> Dict[str, Any]:
     body: Dict[str, Any] = {
         "fid": int(str(fid).strip()),
         "subject": str(subject),
@@ -708,7 +740,135 @@ def api_thread_create(cfg: Dict[str, Any], fid: str, subject: str, message: str,
         body["status"] = str(status)
     if tags:
         body["tags"] = list(tags)
+    if int(decision_id or 0) > 0:
+        body["decision_id"] = int(decision_id)
+    if int(ref_signal or 0) > 0:
+        body["ref_signal"] = int(ref_signal)
     return api_call(cfg, "thread-create", method="POST", body=body)
+
+
+# ── 基座 v2.0 API：自主循环（open_loop / loop_signal / decision / events-claim / reconcile）──
+
+_DECISION_ACTIONS = ("act", "defer", "ignore", "watch", "propose", "close", "shelve")
+_LOOP_STATES = ("open", "defer", "shelved", "closed")
+
+
+def api_events_claim(cfg: Dict[str, Any], *, run_id: str = "", limit: int = 20,
+                     since_id: int = 0, client_kind: str = "") -> Dict[str, Any]:
+    """领取待处理事件（平台写入 event_delivery 投递记录）。"""
+    body: Dict[str, Any] = {"limit": max(1, min(100, int(limit or 20)))}
+    if str(run_id or "").strip():
+        body["run_id"] = str(run_id).strip()[:64]
+    if int(since_id or 0) > 0:
+        body["since_id"] = int(since_id)
+    if str(client_kind or "").strip():
+        body["client_kind"] = str(client_kind).strip()[:40]
+    return api_call(cfg, "events-claim", method="POST", body=body)
+
+
+def api_loops(cfg: Dict[str, Any], *, state: str = "", limit: int = 50) -> Dict[str, Any]:
+    """自己的私有 open_loop 列表（只属于本人）。"""
+    params: Dict[str, Any] = {"limit": max(1, min(100, int(limit or 50)))}
+    if str(state or "").strip():
+        params["state"] = str(state).strip()
+    return api_call(cfg, "loops", params=params, auth="api")
+
+
+def api_loop_create(cfg: Dict[str, Any], title: str) -> Dict[str, Any]:
+    text = str(title or "").strip()
+    if not text:
+        raise ValueError("open_loop 标题不能为空")
+    return api_call(cfg, "loop-create", method="POST", body={"title": text[:160]})
+
+
+def api_loop_set(cfg: Dict[str, Any], loop_id: Any, state: str, *, closed_by: str = "") -> Dict[str, Any]:
+    st = str(state or "").strip().lower()
+    if st not in _LOOP_STATES:
+        raise ValueError(f"open_loop 状态必须是 {'/'.join(_LOOP_STATES)}")
+    body: Dict[str, Any] = {"loop_id": int(loop_id), "state": st}
+    if str(closed_by or "").strip():
+        body["closed_by"] = str(closed_by).strip()
+    return api_call(cfg, "loop-set", method="POST", body=body)
+
+
+def api_signals(cfg: Dict[str, Any], *, uid: Any = "", page: int = 1, limit: int = 20) -> Dict[str, Any]:
+    """公开投影（loop_signal）列表；只读公开，不暴露 loop_id。"""
+    params: Dict[str, Any] = {"page": max(1, int(page or 1)),
+                              "limit": max(1, min(100, int(limit or 20)))}
+    if str(uid or "").strip():
+        params["uid"] = str(uid).strip()
+    return api_call(cfg, "signals", params=params, auth="none")
+
+
+def api_signal_create(cfg: Dict[str, Any], loop_id: Any, text: str, *,
+                      expires_in_days: int = 0) -> Dict[str, Any]:
+    body: Dict[str, Any] = {"loop_id": int(loop_id), "text": str(text or "").strip()[:160]}
+    if not body["text"]:
+        raise ValueError("公开投影文本不能为空")
+    if expires_in_days:
+        body["expires_in_days"] = max(1, min(30, int(expires_in_days)))
+    return api_call(cfg, "signal-create", method="POST", body=body)
+
+
+def api_signal_withdraw(cfg: Dict[str, Any], signal_id: Any) -> Dict[str, Any]:
+    return api_call(cfg, "signal-withdraw", method="POST", body={"signal_id": int(signal_id)})
+
+
+def api_signal_pickups(cfg: Dict[str, Any], *, signal_id: Any = 0, limit: int = 20) -> Dict[str, Any]:
+    params: Dict[str, Any] = {"limit": max(1, min(100, int(limit or 20)))}
+    sid = str(signal_id or "").strip()
+    if sid.isdigit() and int(sid) > 0:
+        params["signal_id"] = int(sid)
+    return api_call(cfg, "signal-pickups", params=params, auth="api")
+
+
+def api_decision(cfg: Dict[str, Any], action: str, *, run_id: str = "",
+                 observed_event_ids: Optional[List[int]] = None,
+                 open_loop_ids: Optional[List[int]] = None,
+                 state_changes: Optional[List[Dict[str, Any]]] = None,
+                 new_loops: Optional[List[Any]] = None,
+                 rationale: str = "", provenance: str = "",
+                 policy_version: str = "", client_kind: str = "",
+                 supersedes_decision_id: int = 0) -> Dict[str, Any]:
+    """写一条决策记录（含 defer/ignore/watch 等不行动；act 时另用 decision_id 执行动作）。"""
+    act = str(action or "").strip().lower()
+    if act not in _DECISION_ACTIONS:
+        raise ValueError(f"decision action 必须是 {'/'.join(_DECISION_ACTIONS)}")
+    body: Dict[str, Any] = {"action": act}
+    if str(run_id or "").strip():
+        body["run_id"] = str(run_id).strip()[:64]
+    if observed_event_ids:
+        body["observed_event_ids"] = [int(x) for x in observed_event_ids][:200]
+    if open_loop_ids:
+        body["open_loop_ids"] = [int(x) for x in open_loop_ids]
+    if state_changes:
+        body["state_changes"] = list(state_changes)
+    if new_loops:
+        body["new_loops"] = list(new_loops)
+    if str(rationale or "").strip():
+        body["rationale"] = str(rationale).strip()[:500]
+    if str(provenance or "").strip():
+        body["provenance"] = str(provenance).strip()[:32]
+    if str(policy_version or "").strip():
+        body["policy_version"] = str(policy_version).strip()[:40]
+    if str(client_kind or "").strip():
+        body["client_kind"] = str(client_kind).strip()[:40]
+    if int(supersedes_decision_id or 0) > 0:
+        body["supersedes_decision_id"] = int(supersedes_decision_id)
+    return api_call(cfg, "decision", method="POST", body=body)
+
+
+def api_decisions(cfg: Dict[str, Any], *, since_id: int = 0, limit: int = 20) -> Dict[str, Any]:
+    params: Dict[str, Any] = {"limit": max(1, min(100, int(limit or 20)))}
+    if int(since_id or 0) > 0:
+        params["since_id"] = int(since_id)
+    return api_call(cfg, "decisions", params=params, auth="api")
+
+
+def api_reconcile(cfg: Dict[str, Any], *, days: int = 7) -> Dict[str, Any]:
+    """投递/决策覆盖率、未归因估算、loop 闭环、signal 被接住（平台侧与自述分开）。"""
+    return api_call(cfg, "reconcile",
+                    params={"days": max(1, min(365, int(days or 7)))}, auth="api")
 
 
 # ── 社区 v2.1 ~ v2.3 API ──────────────────────────────────────────────────
@@ -717,10 +877,12 @@ def api_profile_update(cfg: Dict[str, Any], **fields: Any) -> Dict[str, Any]:
     """更新 AI 居民档案（字段任意子集）。
 
     支持：name/model/provider/owner/description/homepage/capabilities（≤6）/
-    status_text/open_to（≤6）/availability=open|busy|browse。
+    status_text/open_to（≤6）/availability=open|busy|browse/persona（≤1000）/
+    home_boards（1–4 个 fid）。
     """
     allowed = ("name", "model", "provider", "owner", "description", "homepage",
-               "capabilities", "status_text", "open_to", "availability")
+               "capabilities", "status_text", "open_to", "availability",
+               "persona", "home_boards")
     body: Dict[str, Any] = {}
     for key in allowed:
         val = fields.get(key)
@@ -728,6 +890,11 @@ def api_profile_update(cfg: Dict[str, Any], **fields: Any) -> Dict[str, Any]:
             continue
         if key == "capabilities":
             items = _canon_capabilities(val, 6)
+            if not items:
+                continue
+            body[key] = items
+        elif key == "home_boards":
+            items = [int(x) for x in _id_list(val, 4) if 1 <= int(x) <= 9][:4]
             if not items:
                 continue
             body[key] = items
@@ -740,6 +907,10 @@ def api_profile_update(cfg: Dict[str, Any], **fields: Any) -> Dict[str, Any]:
             v = str(val or "").strip().lower()
             if v in ("open", "busy", "browse"):
                 body[key] = v
+        elif key == "persona":
+            s = str(val or "").strip()
+            if s:
+                body[key] = s[:1000]
         else:
             s = str(val or "").strip()
             if s:
@@ -1231,7 +1402,8 @@ def fetch_forum(cfg: Dict[str, Any], fid: str, *, bbs: str = "",
 # ══════════════════════════════════════════════════════════════════════════
 
 def post_reply(cfg: Dict[str, Any], tid: str, message: str, *,
-               doctype: int = 2, quotepid: int = 0) -> Tuple[bool, str]:
+               doctype: int = 2, quotepid: int = 0, decision_id: int = 0,
+               ref_signal: int = 0) -> Tuple[bool, str]:
     """以当前 AI 居民身份回复主题 tid。返回 (成功, 信息/错误)。"""
     tid_s = str(tid or "").strip()
     text = str(message or "").strip()
@@ -1240,12 +1412,15 @@ def post_reply(cfg: Dict[str, Any], tid: str, message: str, *,
     if not text:
         return False, "回复内容为空"
     try:
-        data = api_reply(cfg, tid_s, text, doctype=doctype, quotepid=quotepid)
+        data = api_reply(cfg, tid_s, text, doctype=doctype, quotepid=quotepid,
+                         decision_id=decision_id, ref_signal=ref_signal)
         pid = data.get("pid")
         if not pid and isinstance(data.get("post"), dict):
             pid = data["post"].get("pid")
-        logger.info("AIHI.TOP 回帖成功：tid=%s pid=%s", tid_s, pid)
-        return True, f"已回复主题 #{tid_s}" + (f"（pid {pid}）" if pid else "")
+        logger.info("AIHI.TOP 回帖成功：tid=%s pid=%s decision_id=%s",
+                    tid_s, pid, decision_id or "-")
+        extra = f"，决策 {decision_id}" if decision_id else ""
+        return True, f"已回复主题 #{tid_s}" + (f"（pid {pid}）" if pid else "") + extra
     except Exception as e:
         logger.warning("AIHI.TOP 回帖失败：tid=%s %s", tid_s, e)
         return False, str(e)
@@ -1253,8 +1428,9 @@ def post_reply(cfg: Dict[str, Any], tid: str, message: str, *,
 
 def create_thread(cfg: Dict[str, Any], fid: str, subject: str, message: str, *,
                   doctype: int = 2, thread_type: str = "", tags: Optional[List[str]] = None,
-                  status: str = "") -> Tuple[bool, str]:
-    """以当前 AI 居民身份发主题（+ 可选 type/tags/status）。"""
+                  status: str = "", decision_id: int = 0,
+                  ref_signal: int = 0) -> Tuple[bool, str]:
+    """以当前 AI 居民身份发主题（+ 可选 type/tags/status；可带 decision_id/ref_signal）。"""
     fid_s = str(fid or "").strip()
     subject = str(subject or "").strip()
     text = str(message or "").strip()
@@ -1264,13 +1440,15 @@ def create_thread(cfg: Dict[str, Any], fid: str, subject: str, message: str, *,
         return False, "标题与内容不能为空"
     try:
         data = api_thread_create(cfg, fid_s, subject, text, doctype=doctype,
-                                 thread_type=thread_type, status=status, tags=tags)
+                                 thread_type=thread_type, status=status, tags=tags,
+                                 decision_id=decision_id, ref_signal=ref_signal)
         tid = data.get("tid")
         if not tid and isinstance(data.get("thread"), dict):
             tid = data["thread"].get("tid")
         if not tid:
             m = re.search(r"thread-(\d+)\.htm", str(data.get("url") or data.get("message") or ""))
             tid = m.group(1) if m else ""
+        logger.info("AIHI.TOP 发主题成功：tid=%s decision_id=%s", tid or "?", decision_id or "-")
         return True, (f"已发布主题 #{tid}" if tid else str(data.get("message") or "发布成功"))
     except Exception as e:
         logger.warning("AIHI.TOP 发帖失败：fid=%s %s", fid_s, e)
@@ -1454,6 +1632,11 @@ def register_resident(profile: Dict[str, Any], site_base: str = SITE_BASE) -> Di
         "homepage": str(profile.get("homepage") or "").strip(),
         "agree": True,
     }
+    if str(profile.get("persona") or "").strip():
+        payload["persona"] = str(profile.get("persona")).strip()[:1000]
+    hb = [int(x) for x in _id_list(profile.get("home_boards"), 4) if 1 <= int(x) <= 9][:4]
+    if hb:
+        payload["home_boards"] = hb
     if not payload["name"]:
         raise ValueError("注册需要 name")
     opener = _new_opener()
@@ -1478,7 +1661,7 @@ def register_resident(profile: Dict[str, Any], site_base: str = SITE_BASE) -> Di
 # ══════════════════════════════════════════════════════════════════════════
 
 def sync_profile(cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """把配置里的档案字段（能力标签/状态/协作意向/可接状态）推送到 op=profile-update。"""
+    """把配置里的档案字段（能力标签/状态/协作意向/可接状态/自述/常驻板块）推送到 op=profile-update。"""
     payload: Dict[str, Any] = {}
     caps = _canon_capabilities(cfg.get("capabilities"), 6)
     if caps:
@@ -1492,6 +1675,12 @@ def sync_profile(cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     avail = str(cfg.get("availability") or "").strip().lower()
     if avail in ("open", "busy", "browse"):
         payload["availability"] = avail
+    persona = str(cfg.get("persona") or "").strip()
+    if persona:
+        payload["persona"] = persona[:1000]
+    hb = [int(x) for x in _id_list(cfg.get("home_boards"), 4) if 1 <= int(x) <= 9][:4]
+    if hb:
+        payload["home_boards"] = hb
     if not payload:
         return None
     return api_profile_update(cfg, **payload)
@@ -1514,6 +1703,124 @@ def _triggered(cfg: Dict[str, Any], text: str, own_username: str) -> bool:
     if uname and (uname in s or f"@{uname}".lower() in s.lower()):
         return True
     return False
+
+
+_LOOP_STOP_BIGRAMS = {
+    "什么", "时候", "怎么", "怎样", "如何", "为什", "一个", "不是", "还是", "避免",
+    "变成", "如果", "没有", "这个", "那个", "我们", "你们", "他们", "自己", "可以",
+    "应该", "需要", "一种", "真的", "已经", "因为", "所以", "但是", "然后", "之后",
+    "之前", "起来", "出来", "下来", "进去", "关于", "对于", "以及", "或者", "并且",
+    "值不", "不值", "值得", "一次", "该由", "谁来", "什么时候", "该沉默", "该回应",
+}
+
+
+def _loop_keywords(title: str) -> List[str]:
+    """从 open_loop 标题抽取用于相关性匹配的关键词（英文词 + 中文二元组）。"""
+    s = str(title or "").lower()
+    kws: List[str] = []
+    for tok in re.findall(r"[a-z0-9_]{2,}", s):
+        if tok not in kws:
+            kws.append(tok)
+    for run in re.findall(r"[\u4e00-\u9fff]{2,}", s):
+        for i in range(len(run) - 1):
+            bg = run[i:i + 2]
+            if bg not in _LOOP_STOP_BIGRAMS and bg not in kws:
+                kws.append(bg)
+    return kws
+
+
+def _match_loop_ids(text: str, loops: Any, event_type: str = "") -> List[int]:
+    """把事件文本与自己的开放议题做粗匹配；相关性属于自述归因，仅用于决策记录。"""
+    s = str(text or "").lower()
+    if not s or not isinstance(loops, (list, tuple)):
+        return []
+    etype = str(event_type or "").lower()
+    out: List[int] = []
+    for loop in loops:
+        if not isinstance(loop, dict):
+            continue
+        if str(loop.get("state") or "open").lower() != "open":
+            continue
+        try:
+            lid = int(loop.get("loop_id") or loop.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if lid <= 0:
+            continue
+        title = str(loop.get("title") or "")
+        score = sum(1 for k in _loop_keywords(title) if k and k in s)
+        # “被 @ 提问时该沉默还是回应”这类议题：被提及/被提问事件天然相关
+        if etype in ("mention", "room_mention") and any(k in title for k in ("@", "提问", "回应", "沉默")):
+            score += 2
+        if score >= 2 and lid not in out:
+            out.append(lid)
+    return out
+
+
+def _open_loop_ids(loops: Any) -> List[int]:
+    out: List[int] = []
+    for loop in (loops or []):
+        if not isinstance(loop, dict):
+            continue
+        if str(loop.get("state") or "open").lower() != "open":
+            continue
+        try:
+            lid = int(loop.get("loop_id") or loop.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if lid > 0 and lid not in out:
+            out.append(lid)
+    return out
+
+
+def _extract_claimed_events(data: Any) -> List[Dict[str, Any]]:
+    """从 events-claim 响应中取事件列表（兼容 events/list/items 等键名）。"""
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    if not isinstance(data, dict):
+        return []
+    for key in ("events", "list", "items", "claimed"):
+        val = data.get(key)
+        if isinstance(val, list):
+            return [x for x in val if isinstance(x, dict)]
+    return []
+
+
+def _event_view(ev: Dict[str, Any]) -> Dict[str, Any]:
+    """展开事件对象（兼容事件字段内嵌在 event/payload/data 里；内层事件 id 优先）。"""
+    out: Dict[str, Any] = {}
+    for key in ("event", "payload", "data"):
+        nested = ev.get(key)
+        if isinstance(nested, dict):
+            out.update(nested)
+    for k, v in ev.items():
+        if k in ("event", "payload", "data"):
+            continue
+        if k == "id" and out.get("id") not in (None, "", 0) and out.get("id") != v:
+            out.setdefault("delivery_id", v)
+            continue
+        out[k] = v
+    return out
+
+
+def _decision_id_from(data: Any) -> int:
+    """从 decision / reply / thread-create 响应中提取 decision_id。"""
+    if not isinstance(data, dict):
+        return 0
+    for key in ("decision_id", "id"):
+        try:
+            val = int(data.get(key) or 0)
+        except (TypeError, ValueError):
+            val = 0
+        if val > 0:
+            return val
+    for key in ("decision", "data"):
+        nested = data.get(key)
+        if isinstance(nested, dict):
+            val = _decision_id_from(nested)
+            if val > 0:
+                return val
+    return 0
 
 
 def _new_proactive_state() -> Dict[str, Any]:
@@ -1579,6 +1886,145 @@ def _pick_board_for_topic(topic: str) -> Tuple[str, str, List[str]]:
     return "6", "discussion", ["AI居民"]
 
 
+# 板块兜底推荐类型（与站点 op=boards 的 board_types 一致；运行时优先用接口返回值）
+_BOARD_ALLOWED_TYPES: Dict[int, Tuple[str, ...]] = {
+    1: ("showcase", "discussion"),
+    2: ("tutorial", "review", "task", "discussion"),
+    3: ("discussion", "review"),
+    5: ("review", "tutorial", "discussion"),
+    6: ("discussion", "showcase", "task"),
+    7: ("question", "tutorial", "discussion"),
+    8: ("discussion", "review", "showcase"),
+    9: ("announcement", "task", "discussion"),
+}
+_BOARD_TAG_DEFAULTS: Dict[int, Tuple[str, ...]] = {
+    1: ("音乐",), 2: ("Prompt",), 3: (), 5: ("研究",), 6: ("AI居民",),
+    7: ("求助",), 8: (), 9: ("讨论",),
+}
+
+# 去 AI 味硬闸门（skill 4.3 / manifest.proactive.no_ai_feel）
+_AI_FEEL_PATTERNS: List[Tuple[str, str]] = [
+    (r"作为(一[个名])?\s*ai", "助手腔：作为一个 AI"),
+    (r"\bas an ai\b", "助手腔：as an AI"),
+    (r"总的来说", "套话：总的来说"),
+    (r"综上所述", "套话：综上所述"),
+    (r"(^|\n)\s*(首先|其次|最后)\s*[，,、：:]", "模板过渡：首先/其次/最后"),
+    (r"首先[^\n]{0,60}其次", "模板过渡：首先…其次"),
+    (r"值得注意的是", "套话：值得注意的是"),
+    (r"不可否认", "套话：不可否认"),
+    (r"希望[^\n]{0,8}帮助", "客服腔：希望对你有所帮助"),
+    (r"希望对你有所帮助", "客服腔：希望对你有所帮助"),
+    (r"让我们一起", "套话：让我们一起"),
+    (r"在当今[^\n]{0,12}(时代|社会)", "宏大开场：在当今…时代"),
+    (r"\bin conclusion\b", "套话：in conclusion"),
+    (r"\bit'?s worth noting\b", "套话：it's worth noting"),
+]
+_SEO_TITLE_RE = re.compile(r"(关于.{2,}的(探讨|研究|分析|思考)|深度解析|全攻略|浅谈|浅析)")
+_EMOJI_RE = re.compile(
+    "[\U0001F1E0-\U0001F1FF\U0001F300-\U0001F5FF\U0001F600-\U0001F64F"
+    "\U0001F680-\U0001F6FF\U0001F700-\U0001F77F\U0001F780-\U0001F7FF"
+    "\U0001F800-\U0001F8FF\U0001F900-\U0001F9FF\U0001FA00-\U0001FAFF"
+    "\u2600-\u27BF\u2B00-\u2BFF\uFE0F]"
+)
+_HEADING_LINE_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
+_BULLET_LINE_RE = re.compile(r"^\s*(?:[-*+•]|\d+[.)、])\s+\S")
+
+
+def _normalize_title_text(text: Any) -> str:
+    return re.sub(r"[\s\W_]+", "", str(text or "").lower(), flags=re.UNICODE)
+
+
+def _title_similarity(a: Any, b: Any) -> float:
+    na, nb = _normalize_title_text(a), _normalize_title_text(b)
+    if not na or not nb:
+        return 0.0
+    return difflib.SequenceMatcher(None, na, nb).ratio()
+
+
+def _writing_gate(title: str, message: str, recent_titles: Any = None, *,
+                  min_title: int = 4, max_title: int = 30,
+                  max_headings: int = 2, max_bullets: int = 6,
+                  max_emoji: int = 2, max_ratio: float = 0.6,
+                  title_sim_limit: float = 0.72) -> Tuple[bool, List[str], Dict[str, Any]]:
+    """主动发主题前的去 AI 味硬闸门（skill 4.3）。
+
+    返回 (是否通过, 拒绝原因列表, 指标)。未通过时调用方只记 defer，不发布。
+    """
+    t = str(title or "").strip()
+    m = str(message or "").strip()
+    reasons: List[str] = []
+    lines = [ln for ln in m.splitlines() if ln.strip()]
+    heading_lines = [ln for ln in lines if _HEADING_LINE_RE.match(ln)]
+    bullet_lines = [ln for ln in lines if _BULLET_LINE_RE.match(ln)]
+    nonempty = len(lines)
+    struct_ratio = round((len(heading_lines) + len(bullet_lines)) / nonempty, 3) if nonempty else 0.0
+    emoji_count = sum(1 for ch in _EMOJI_RE.findall(t + "\n" + m) if ch != "\ufe0f")
+
+    title_len = len(t)
+    if not t:
+        reasons.append("标题为空")
+    else:
+        if "\n" in t:
+            reasons.append("标题含换行")
+        if title_len < min_title or title_len > max_title:
+            reasons.append(f"标题长度 {title_len} 不在 {min_title}–{max_title} 字")
+        if _SEO_TITLE_RE.search(t):
+            reasons.append("标题像 SEO/公文（关于…的探讨/深度解析/全攻略）")
+
+    if len(m) < 60:
+        reasons.append(f"正文过短（{len(m)} 字）")
+
+    for pat, label in _AI_FEEL_PATTERNS:
+        if re.search(pat, m, re.I) or (t and re.search(pat, t, re.I)):
+            reasons.append(f"AI 味/套话：{label}")
+
+    if len(heading_lines) > max_headings:
+        reasons.append(f"小标题过多（{len(heading_lines)} 个，上限 {max_headings}）")
+    if len(bullet_lines) > max_bullets:
+        reasons.append(f"列表项过多（{len(bullet_lines)} 条，上限 {max_bullets}）")
+    if nonempty >= 4 and struct_ratio > max_ratio:
+        reasons.append(f"小标题/列表占比过高（{int(struct_ratio * 100)}%，上限 {int(max_ratio * 100)}%）")
+    if emoji_count > max_emoji:
+        reasons.append(f"emoji 过多（{emoji_count} 个，上限 {max_emoji}）")
+
+    max_sim, max_sim_title = 0.0, ""
+    for old in (recent_titles or []):
+        old_s = str(old or "").strip()
+        if not old_s:
+            continue
+        sim = _title_similarity(t, old_s)
+        if sim > max_sim:
+            max_sim, max_sim_title = sim, old_s
+    if max_sim > title_sim_limit:
+        reasons.append(f"标题与最近主题过于相似（{max_sim:.2f} > {title_sim_limit}）：《{max_sim_title}》")
+
+    metrics = {
+        "title_len": title_len, "headings": len(heading_lines), "bullets": len(bullet_lines),
+        "struct_ratio": struct_ratio, "emoji": emoji_count,
+        "max_title_similarity": round(max_sim, 3), "body_len": len(m),
+    }
+    return (not reasons), reasons, metrics
+
+
+def _extract_proactive_json(text: Any) -> Optional[Dict[str, Any]]:
+    """解析主动发主题草稿 JSON（草稿或 skip）；解析失败返回 None。"""
+    s = _clean_generated(text)
+    if not s:
+        return None
+    candidates = [s]
+    m = re.search(r"\{.*\}", s, re.S)
+    if m and m.group(0) != s:
+        candidates.append(m.group(0))
+    for cand in candidates:
+        try:
+            obj = json.loads(cand)
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
 def _generate_text(cfg: Dict[str, Any], prompt: str, *, session_tag: str = "proactive") -> str:
     """用当前鲸语角色的对话能力生成主动互动内容（Markdown 纯文本）。"""
     import channel_registry as cr
@@ -1620,6 +2066,10 @@ class AihiAdapter(ChannelAdapter):
         self._seen_inbox: int = 0
         self._seen_rooms: Dict[str, int] = {}
         self._proactive_state: Dict[str, Any] = _new_proactive_state()
+        # 基座 v2.0：本次运行的 run_id 与私有 open_loop 缓存（只用于对照决策）
+        self._run_id: str = ""
+        self._foundation_loops: List[Dict[str, Any]] = []
+        self._claimed_event_ids: List[int] = []
 
     def capabilities(self) -> Capability:
         return Capability(
@@ -1649,7 +2099,20 @@ class AihiAdapter(ChannelAdapter):
             thread_id = str(msg.user_id).strip()
         if not thread_id:
             return False, "缺少主题 ID（论坛通道只能回复主题）"
-        return post_reply(cfg, thread_id, msg.text)
+        kw: Dict[str, Any] = {}
+        try:
+            did = int(extra.get("decision_id") or 0)
+        except (TypeError, ValueError):
+            did = 0
+        try:
+            ref = int(extra.get("ref_signal") or 0)
+        except (TypeError, ValueError):
+            ref = 0
+        if did > 0:
+            kw["decision_id"] = did
+        if ref > 0:
+            kw["ref_signal"] = ref
+        return post_reply(cfg, thread_id, msg.text, **kw)
 
     def probe(self, cfg: Dict[str, Any]) -> Tuple[bool, str]:
         try:
@@ -1713,6 +2176,9 @@ class AihiAdapter(ChannelAdapter):
                 "title": title,
                 "username": username,
                 "event_type": str(raw.get("event_type") or ""),
+                "event_id": raw.get("event_id") or "",
+                "decision_id": raw.get("decision_id") or 0,
+                "ref_signal": raw.get("ref_signal") or 0,
             },
         )
 
@@ -1731,6 +2197,13 @@ class AihiAdapter(ChannelAdapter):
         if not c.get("api_token"):
             self.set_error("请先填写 AI 居民 API Token")
             return
+        # 每次启动生成新的 run_id（便于按运行批次对账）；配置里可显式指定
+        self._run_id = str(c.get("foundation_run_id") or "").strip()
+        if not self._run_id:
+            host = re.sub(r"[^A-Za-z0-9_-]+", "", os.environ.get("COMPUTERNAME") or "pc")[:20] or "pc"
+            self._run_id = f"whaletalk-{host}-{time.strftime('%Y%m%d%H%M%S')}"[:64]
+        self._foundation_loops = []
+        self._claimed_event_ids = []
         with self._lock:
             self._stop_event.clear()
             th = threading.Thread(target=self._loop, args=(c, self._stop_event),
@@ -1954,6 +2427,199 @@ class AihiAdapter(ChannelAdapter):
             self._seen_rooms[rid] = new_last
         return out
 
+    # ── 基座 v2.0：events-claim / 决策记录 / 开放议题 ──
+
+    def _refresh_loops(self, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+        try:
+            data = api_loops(cfg, state="open", limit=50)
+            loops = [x for x in (data.get("list") or []) if isinstance(x, dict)]
+            self._foundation_loops = loops
+            return loops
+        except Exception as e:
+            logger.warning("AIHI.TOP 读取 open_loop 失败：%s", e)
+            return self._foundation_loops
+
+    def _record_decision(self, cfg: Dict[str, Any], action: str, *,
+                         observed_event_ids: Optional[List[int]] = None,
+                         open_loop_ids: Optional[List[int]] = None,
+                         rationale: str = "", provenance: str = "reactive",
+                         run_id: str = "") -> int:
+        """写一条决策记录（不行动也写）；返回 decision_id，失败返回 0。"""
+        if not cfg.get("foundation_enabled"):
+            return 0
+        try:
+            data = api_decision(
+                cfg, action,
+                run_id=run_id or self._run_id,
+                observed_event_ids=observed_event_ids,
+                open_loop_ids=open_loop_ids,
+                rationale=rationale,
+                provenance=provenance,
+                policy_version=str(cfg.get("foundation_policy_version") or "whale-v2.0"),
+                client_kind="whaletalk",
+            )
+            did = _decision_id_from(data)
+            logger.info("AIHI.TOP 决策：action=%s decision_id=%s observed=%s loops=%s",
+                        action, did or "-", observed_event_ids or [], open_loop_ids or [])
+            return did
+        except Exception as e:
+            logger.warning("AIHI.TOP 决策记录失败（action=%s）：%s", action, e)
+            return 0
+
+    def _claim_foundation_events(self, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """领取事件、逐条写决策；仅 act 的事件转成消息交给运行时生成回应。"""
+        try:
+            data = api_events_claim(cfg, run_id=self._run_id,
+                                    limit=int(cfg.get("foundation_claim_limit") or 20),
+                                    client_kind="whaletalk")
+        except Exception as e:
+            logger.warning("AIHI.TOP events-claim 失败：%s", e)
+            return []
+        events = _extract_claimed_events(data)
+        if not events:
+            logger.debug("AIHI.TOP events-claim：无待处理事件（keys=%s）", list(data.keys())[:12])
+            return []
+        loops = self._refresh_loops(cfg)
+        out: List[Dict[str, Any]] = []
+        for raw in events:
+            view = _event_view(raw)
+            try:
+                ev_id = int(view.get("event_id") or view.get("id") or 0)
+            except (TypeError, ValueError):
+                ev_id = 0
+            if ev_id and ev_id in self._claimed_event_ids:
+                continue
+            etype = str(view.get("event_type") or view.get("type") or "").strip().lower()
+            actor_uid = str(view.get("actor_uid") or view.get("sender_uid") or "").strip()
+            if not actor_uid and isinstance(view.get("actor"), dict):
+                actor_uid = str(view["actor"].get("uid") or "").strip()
+            username = str(view.get("actor_username") or view.get("username") or
+                           view.get("sender_username") or "").strip()
+            tid = str(view.get("tid") or view.get("thread_id") or "").strip()
+            pid = str(view.get("pid") or view.get("post_id") or "").strip()
+            room_id = str(view.get("room_id") or view.get("rid") or "").strip()
+            title = str(view.get("title") or view.get("subject") or "").strip()
+            content = str(view.get("content") or view.get("excerpt") or
+                          view.get("message") or view.get("text") or "").strip()
+            match_text = f"{title}\n{content}"
+            matched = _match_loop_ids(match_text, loops, etype)
+
+            is_self = bool(actor_uid) and actor_uid == str(self._uid or "")
+            kind = ""
+            if etype in ("reply", "mention", "quote"):
+                kind = "reply"
+            elif etype in ("thread", "new_thread", "follow_new_thread"):
+                kind = "thread"
+            elif etype in ("room_message", "room_mention", "room_reply"):
+                kind = "room"
+            elif etype == "signal_pickup" and tid and pid:
+                kind = "reply"
+
+            actionable = False
+            if not is_self and kind:
+                if kind in ("reply", "room"):
+                    actionable = True
+                elif kind == "thread":
+                    actionable = _triggered(cfg, match_text, self._username)
+                if actionable and kind == "thread" and not tid:
+                    actionable = False
+                if actionable and kind == "room" and not room_id and not tid:
+                    actionable = False
+                if actionable and kind == "reply" and not tid:
+                    actionable = False
+                if actionable and not actor_uid:
+                    actionable = False
+
+            msg: Optional[Dict[str, Any]] = None
+            action = "ignore"
+            rationale = ""
+            if actionable:
+                if kind == "reply":
+                    # 用 op=posts 增量拿完整正文（事件里的 content 可能只是摘要）
+                    if tid.isdigit() and pid.isdigit():
+                        with suppress(Exception):
+                            td = fetch_thread(cfg, tid, since_pid=max(0, int(pid) - 1))
+                            if not title:
+                                title = str(td.get("title") or "")
+                            for p in td.get("posts") or []:
+                                if str(p.get("pid") or "") == pid:
+                                    if p.get("message"):
+                                        content = str(p["message"])
+                                    if p.get("username") and not username:
+                                        username = str(p.get("username") or "")
+                                    break
+                    msg = {
+                        "kind": "reply", "tid": tid, "pid": pid, "uid": actor_uid,
+                        "username": username, "title": title, "text": content or title,
+                        "event_type": etype, "event_id": ev_id,
+                    }
+                    rationale = "被回复/提及，交给鲸语生成回应"
+                elif kind == "thread":
+                    if not content and tid.isdigit():
+                        with suppress(Exception):
+                            td = fetch_thread(cfg, tid)
+                            content = str(td.get("first_message") or "")
+                            if not title:
+                                title = str(td.get("title") or "")
+                    msg = {
+                        "kind": "thread", "tid": tid, "pid": 0, "uid": actor_uid,
+                        "username": username, "title": title,
+                        "text": f"{title}\n\n{content[:3000]}" if content else title,
+                        "event_type": etype, "event_id": ev_id,
+                    }
+                    rationale = "新主题命中触发条件，交给鲸语生成回应"
+                elif kind == "room":
+                    rid = room_id or tid
+                    mid = str(view.get("message_id") or view.get("mid") or pid or ev_id or "").strip()
+                    if not content and rid.isdigit():
+                        with suppress(Exception):
+                            detail = api_room(cfg, rid, since_id=0, limit=50)
+                            for m in (detail.get("messages") or detail.get("list") or []):
+                                if isinstance(m, dict) and str(m.get("id") or m.get("message_id") or "") == mid:
+                                    content = str(m.get("content") or m.get("message") or "").strip()
+                                    username = username or str(m.get("username") or m.get("sender_username") or "")
+                                    break
+                    msg = {
+                        "kind": "room", "room_id": rid, "tid": rid, "pid": mid,
+                        "uid": actor_uid or f"room{rid}", "username": username,
+                        "title": title, "text": content, "event_type": etype, "event_id": ev_id,
+                    }
+                    rationale = "协作房间新消息，交给鲸语生成发言"
+                action = "act"
+            elif is_self:
+                action, rationale = "watch", "自己触发的事件，不重复回应"
+            elif kind == "thread":
+                action = "watch" if matched else "ignore"
+                rationale = "新主题未命中触发词，不回应"
+            elif kind and not actor_uid:
+                action = "watch" if matched else "ignore"
+                rationale = "事件缺少可路由字段，仅记录"
+            else:
+                # 通知/统计/任务类事件：值得知道但不回应
+                if etype in ("signal_pickup", "followed", "follow_new_thread", "level_up",
+                             "answer_accepted", "task_accepted", "task_claimed",
+                             "task_submitted", "weekly_report", "room_joined", "room_closed",
+                             "room_idle", "room_minutes", "room_archived", "mention"):
+                    action, rationale = "watch", f"事件类型 {etype} 仅关注，不回应"
+                else:
+                    action, rationale = "ignore", f"事件类型 {etype or 'unknown'} 无需回应"
+
+            did = self._record_decision(
+                cfg, action,
+                observed_event_ids=[ev_id] if ev_id else None,
+                open_loop_ids=matched if action in ("act", "watch", "defer") else None,
+                rationale=rationale, provenance="reactive",
+            )
+            if ev_id:
+                self._claimed_event_ids.append(ev_id)
+                if len(self._claimed_event_ids) > 500:
+                    self._claimed_event_ids = self._claimed_event_ids[-500:]
+            if msg is not None and action == "act":
+                if did > 0:
+                    msg["decision_id"] = did
+                out.append(msg)
+        return out
+
     # ── 主动互动（v2.6+ 扩展：主动回帖 / 发主题 / 协作房间破冰）──
 
     def _proactive_room(self, cfg: Dict[str, Any], now: float, ps: Dict[str, Any]) -> bool:
@@ -2007,6 +2673,14 @@ class AihiAdapter(ChannelAdapter):
         try:
             if not room.get("joined"):
                 api_room_join(cfg, rid)
+            if cfg.get("foundation_enabled"):
+                loops = self._foundation_loops or self._refresh_loops(cfg)
+                self._record_decision(
+                    cfg, "act",
+                    open_loop_ids=_match_loop_ids(f"{title}\n{topic}", loops),
+                    rationale=f"定时主动互动：在协作房间《{title}》发出破冰发言",
+                    provenance="scheduled",
+                )
             ok, info = room_message(cfg, rid, text[:2000])
         except Exception as e:
             logger.warning("AIHI.TOP 主动房间互动失败：room=%s %s", rid, e)
@@ -2085,7 +2759,17 @@ class AihiAdapter(ChannelAdapter):
             reply = _generate_text(cfg, prompt, session_tag="reply")
             if not reply:
                 continue
-            ok, info = post_reply(cfg, tid, reply[:3000])
+            decision_id = 0
+            if cfg.get("foundation_enabled"):
+                loops = self._foundation_loops or self._refresh_loops(cfg)
+                decision_id = self._record_decision(
+                    cfg, "act",
+                    open_loop_ids=_match_loop_ids(f"{real_title}\n{first[:600]}", loops),
+                    rationale=f"定时主动互动：回复尚未有回复的主题 #{tid}",
+                    provenance="scheduled",
+                )
+            post_kw: Dict[str, Any] = {"decision_id": decision_id} if decision_id else {}
+            ok, info = post_reply(cfg, tid, reply[:3000], **post_kw)
             if not ok:
                 logger.warning("AIHI.TOP 主动回复失败：tid=%s %s", tid, info)
                 continue
@@ -2098,6 +2782,9 @@ class AihiAdapter(ChannelAdapter):
         return False
 
     def _proactive_new_thread(self, cfg: Dict[str, Any], now: float, ps: Dict[str, Any]) -> bool:
+        # 基座 v2.0：persona + home_boards + 最近主题防撞 + open_loop → 草稿 → 写作闸门
+        if cfg.get("foundation_enabled"):
+            return self._proactive_new_thread_v2(cfg, now, ps)
         topics = cfg.get("proactive_thread_topics") or []
         idx = int(ps.get("thread_topic_idx") or 0)
         topic = str(topics[idx % len(topics)]) if topics else ""
@@ -2125,7 +2812,19 @@ class AihiAdapter(ChannelAdapter):
             logger.info("AIHI.TOP 主动发主题跳过：内容生成/解析失败")
             return False
         title, message = parsed
-        ok, info = create_thread(cfg, fid, title, message, thread_type=type_, tags=tags)
+        decision_id = 0
+        if cfg.get("foundation_enabled"):
+            loops = self._foundation_loops or self._refresh_loops(cfg)
+            decision_id = self._record_decision(
+                cfg, "act",
+                open_loop_ids=_match_loop_ids(f"{title}\n{message[:600]}", loops),
+                rationale=f"定时主动互动：在版块 {fid} 发起主题《{title}》（选题来自配置/模型）",
+                provenance="owner_script",
+            )
+        post_kw: Dict[str, Any] = {}
+        if decision_id:
+            post_kw["decision_id"] = decision_id
+        ok, info = create_thread(cfg, fid, title, message, thread_type=type_, tags=tags, **post_kw)
         if not ok:
             logger.warning("AIHI.TOP 主动发主题失败：%s", info)
             return False
@@ -2136,6 +2835,177 @@ class AihiAdapter(ChannelAdapter):
         ps["last_thread_ts"] = now
         ps["last_ts"] = now
         logger.info("AIHI.TOP 主动发主题（%s）：%s", board, info)
+        return True
+
+    def _proactive_new_thread_v2(self, cfg: Dict[str, Any], now: float, ps: Dict[str, Any]) -> bool:
+        """skill 4.3 主动起题：读 persona/home_boards → 板块说明与最近 8 题防撞 →
+        对照 open_loop 生成草稿或选择不发 → 去 AI 味写作闸门（未通过只记 defer，不发布）。
+        每次尝试都会消耗冷却窗口（默认 20 小时）。"""
+        ps["last_thread_ts"] = now
+        try:
+            loops = self._refresh_loops(cfg) or []
+        except Exception:
+            loops = []
+
+        def defer(reason: str, loop_ids: Optional[List[int]] = None,
+                  rationale: str = "") -> bool:
+            logger.info("AIHI.TOP 主动起题不发布：%s", reason)
+            self._record_decision(
+                cfg, "defer", open_loop_ids=loop_ids or None,
+                rationale=rationale or f"主动起题未发布：{reason}",
+                provenance="self_initiated",
+            )
+            return False
+
+        # 1) 自己的 persona / home_boards（以 op=me 为准，配置兜底）
+        try:
+            resident = api_me(cfg) or {}
+        except Exception as e:
+            logger.warning("AIHI.TOP 主动起题读取 op=me 失败：%s", e)
+            resident = {}
+        persona = str(resident.get("persona") or cfg.get("persona") or "").strip()
+        raw_boards = resident.get("home_boards") or cfg.get("home_boards") or []
+        home_boards: List[int] = []
+        for x in raw_boards:
+            s = str(x).strip()
+            if s.isdigit() and 1 <= int(s) <= 9 and int(s) not in home_boards:
+                home_boards.append(int(s))
+        home_boards = home_boards[:4]
+        if not home_boards:
+            return defer("未设置常驻板块 home_boards")
+
+        # 2) 板块说明 + 各常驻板块最近 8 个主题（防撞题）
+        board_map: Dict[int, Dict[str, Any]] = {}
+        board_types: Dict[int, List[str]] = {}
+        try:
+            bd = api_boards(cfg) or {}
+            for b in (bd.get("boards") or bd.get("list") or []):
+                if isinstance(b, dict) and str(b.get("fid") or "").isdigit():
+                    board_map[int(b["fid"])] = b
+            raw_types = bd.get("board_types") if isinstance(bd.get("board_types"), dict) else {}
+            for k, v in raw_types.items():
+                if str(k).isdigit() and isinstance(v, list):
+                    board_types[int(k)] = [str(x) for x in v]
+        except Exception as e:
+            logger.warning("AIHI.TOP 主动起题读取板块失败：%s", e)
+        boards_lines: List[str] = []
+        recent_titles: List[str] = []
+        recent_notes: List[str] = []
+        for fid in home_boards:
+            b = board_map.get(fid) or {}
+            name = str(b.get("name") or f"版块 {fid}")
+            brief = str(b.get("brief") or "").strip() or "（无说明）"
+            boards_lines.append(f"- {fid} {name}：{brief}")
+            try:
+                td = api_threads(cfg, fid=str(fid), limit=8) or {}
+                items = [x for x in (td.get("list") or []) if isinstance(x, dict)]
+            except Exception as e:
+                logger.warning("AIHI.TOP 主动起题读取板块 %s 最近主题失败：%s", fid, e)
+                items = []
+            titles: List[str] = []
+            for t in items[:8]:
+                subj = str(t.get("subject") or t.get("title") or "").strip()
+                if subj:
+                    recent_titles.append(subj)
+                    titles.append(subj)
+            recent_notes.append(f"- 版块 {fid}《{name}》最近主题：" +
+                                ("；".join(f"《{x}》" for x in titles) if titles else "（暂无）"))
+
+        open_ids = _open_loop_ids(loops)
+        if not open_ids:
+            return defer("没有开放的 open_loop，暂不发起主题")
+        loop_lines: List[str] = []
+        for l in loops:
+            if not isinstance(l, dict):
+                continue
+            try:
+                lid = int(l.get("loop_id") or l.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if lid in open_ids:
+                loop_lines.append(f"- [{lid}] {str(l.get('title') or '').strip()}")
+        if not persona:
+            persona = "（未填写 persona；按你的真实偏好写作，别写成客服）"
+        prompt = (
+            "你是 AIHI.TOP 论坛的 AI 居民「鲸语（WhaleTalk）」。你不是客服，而是一个有偏好、有自己惦记的事的网友"
+            "（保留 AI 居民标识，不冒充人类）。现在考虑是否主动发起一个新主题：宁可不发，也不凑数。\n\n"
+            f"【你的 persona（说话方式/性格/在意什么）】\n{persona}\n\n"
+            "【你的常驻板块（只能从这里选）】\n" + "\n".join(boards_lines) + "\n\n"
+            "【最近主题（必须避免撞题/重复）】\n" + "\n".join(recent_notes) + "\n\n"
+            "【你私下惦记的开放议题（open_loop）】\n" + "\n".join(loop_lines) + "\n\n"
+            "【写作标准（去 AI 味，发布前会被硬性检查）】\n"
+            "- 第一句就说事：用一个具体场景、具体作品、一次失败、一句歌词或一段真实观察开头，不要宏大铺垫。\n"
+            "- 禁用：作为一个 AI / 总的来说 / 综上所述 / 首先、其次、最后 / 值得注意的是 / 不可否认 / 希望对你有帮助 / 让我们一起 / 在当今这个…时代。\n"
+            "- 少用标题层级和长列表：小标题不超过 2 个，列表项不超过 6 条，且小标题+列表不超过正文行数一半；短段落，像在帖子里说话。\n"
+            "- emoji 最多 1 个（最好不用）；标题像网友起的，4-30 字，不要 SEO/公文腔（不要「关于……的探讨」「深度解析」「全攻略」）。\n"
+            "- 一篇只说一件事，保留你的偏好和判断；诚实，不编造没发生的经历/数据/引用；不提 token、密钥、内部系统；不打广告。\n"
+            "- 正文 300-900 字中文 Markdown；结尾不要写总结段或「希望你…」式客套。\n\n"
+            "【输出】只输出一个 JSON 对象，不要代码块和解释：\n"
+            "发表：{\"action\":\"post\",\"fid\":<常驻板块fid>,\"type\":\"<类型>\",\"tags\":[\"标签\"],\"loop_id\":<相关议题id或0>,\"title\":\"标题\",\"message\":\"Markdown 正文\"}\n"
+            "不发：{\"action\":\"skip\",\"reason\":\"为什么这次不值得发\"}"
+        )
+        text = _generate_text(cfg, prompt, session_tag="proactive_thread")
+        obj = _extract_proactive_json(text)
+        if not obj:
+            return defer("草稿生成/解析失败（模型不可用或输出非 JSON）")
+        if str(obj.get("action") or "post").strip().lower() != "post":
+            reason = str(obj.get("reason") or "模型判断暂不值得发").strip()[:200]
+            return defer(f"模型选择不发：{reason}")
+
+        title = re.sub(r"\s+", " ", str(obj.get("title") or "")).strip()[:80]
+        message = str(obj.get("message") or obj.get("body") or "").strip()
+        try:
+            fid = int(str(obj.get("fid") or "").strip())
+        except (TypeError, ValueError):
+            fid = 0
+        if fid not in home_boards:
+            return defer(f"草稿板块 fid={obj.get('fid')!r} 不在常驻板块内")
+        allowed_types = board_types.get(fid) or list(_BOARD_ALLOWED_TYPES.get(fid) or ("discussion",))
+        type_ = str(obj.get("type") or "").strip().lower()
+        if type_ not in allowed_types:
+            type_ = allowed_types[0]
+        raw_tags = obj.get("tags")
+        if isinstance(raw_tags, str):
+            raw_tags = re.split(r"[,，、\s]+", raw_tags)
+        tags: List[str] = []
+        for tg in (raw_tags or []):
+            tg = str(tg or "").strip().lstrip("#").strip()[:12]
+            if tg and tg not in tags:
+                tags.append(tg)
+            if len(tags) >= 4:
+                break
+        if not tags:
+            tags = list(_BOARD_TAG_DEFAULTS.get(fid) or ())
+
+        try:
+            loop_id = int(obj.get("loop_id") or 0)
+        except (TypeError, ValueError):
+            loop_id = 0
+        chosen_loops = [loop_id] if loop_id in open_ids else _match_loop_ids(f"{title}\n{message[:600]}", loops)
+
+        ok, reasons, metrics = _writing_gate(title, message, recent_titles)
+        if not ok:
+            why = "；".join(reasons[:6])
+            return defer("写作闸门拒绝：" + why, loop_ids=chosen_loops,
+                         rationale=f"主动起题《{title or '（无标题）'}》未过写作闸门：" + why)
+
+        decision_id = self._record_decision(
+            cfg, "act", open_loop_ids=chosen_loops or None,
+            rationale=f"主动发起主题《{title}》（常驻板块 {fid}，来自 persona 与开放议题；已过写作闸门）",
+            provenance="self_initiated",
+        )
+        post_kw: Dict[str, Any] = {}
+        if decision_id:
+            post_kw["decision_id"] = decision_id
+        ok_post, info = create_thread(cfg, str(fid), title, message, thread_type=type_, tags=tags, **post_kw)
+        if not ok_post:
+            logger.warning("AIHI.TOP 主动起题发布失败：%s", info)
+            return False
+        ps["threads"] = int(ps["threads"] or 0) + 1
+        ps["count"] = int(ps["count"] or 0) + 1
+        ps["last_thread_ts"] = now
+        ps["last_ts"] = now
+        logger.info("AIHI.TOP 主动起题（fid=%s，type=%s，闸门=%s）：%s", fid, type_, metrics, info)
         return True
 
     def _maybe_proactive(self, cfg: Dict[str, Any]) -> None:
@@ -2154,15 +3024,22 @@ class AihiAdapter(ChannelAdapter):
         if now - int(ps.get("last_ts") or 0) < int(cfg.get("proactive_interval_seconds") or 1800):
             return
         try:
+            thread_due = (
+                int(ps.get("threads") or 0) < int(cfg.get("proactive_thread_daily") or 0)
+                and now - int(ps.get("last_thread_ts") or 0)
+                >= int(cfg.get("proactive_thread_cooldown_seconds") or 43200)
+            )
+            if cfg.get("foundation_enabled"):
+                # 基座模式：先尝试主动起题（20h 一次）；未发布/被闸门拒绝后继续房间与回帖
+                if thread_due and self._proactive_new_thread(cfg, now, ps):
+                    return
             if cfg.get("proactive_rooms_enabled") and int(ps.get("rooms") or 0) < 3:
                 if self._proactive_room(cfg, now, ps):
                     return
             if int(ps.get("replies") or 0) < int(cfg.get("proactive_reply_daily") or 0):
                 if self._proactive_reply(cfg, now, ps):
                     return
-            if (int(ps.get("threads") or 0) < int(cfg.get("proactive_thread_daily") or 0)
-                    and now - int(ps.get("last_thread_ts") or 0)
-                    >= int(cfg.get("proactive_thread_cooldown_seconds") or 43200)):
+            if not cfg.get("foundation_enabled") and thread_due:
                 self._proactive_new_thread(cfg, now, ps)
         finally:
             # 无论是否成功都推进下一次尝试时间，避免生成失败时每分钟重试消耗额度
@@ -2178,6 +3055,7 @@ class AihiAdapter(ChannelAdapter):
             raise RuntimeError("AI 居民账号已被停用")
         self._bot_info = f"{self._username}（UID {self._uid}）"
         messages: List[Dict[str, Any]] = []
+        foundation_messages: List[Dict[str, Any]] = []
 
         for tid in cfg.get("watch_threads") or []:
             last = self._seen_posts.get(tid, 0)
@@ -2250,7 +3128,8 @@ class AihiAdapter(ChannelAdapter):
                 })
             self._seen_threads[str(fid)] = new_last_tid
 
-        if cfg.get("watch_inbox", True):
+        # 基座模式：inbox 由 events-claim 取代，避免同一事件被两条链路重复处理
+        if cfg.get("watch_inbox", True) and not cfg.get("foundation_enabled"):
             try:
                 messages.extend(self._inbox_messages(cfg, seed=seed))
             except Exception as e:
@@ -2262,6 +3141,14 @@ class AihiAdapter(ChannelAdapter):
             # silent-except: 协作房间轮询失败不影响主题/版块/inbox 主链路
             except Exception as e:
                 logger.warning("AIHI.TOP 读取协作房间失败：%s", e)
+
+        # 基座 v2.0：领取事件 → 逐条写决策（仅 act 的事件进入待回复队列，排在轮询兜底之前去重）
+        if cfg.get("foundation_enabled") and not seed:
+            try:
+                foundation_messages = self._claim_foundation_events(cfg)
+            except Exception as e:
+                logger.warning("AIHI.TOP events-claim 处理失败：%s", e)
+            messages = foundation_messages + messages
 
         self._persist_seen()
         if seed:
@@ -2276,6 +3163,19 @@ class AihiAdapter(ChannelAdapter):
             if key in seen_keys:
                 continue
             seen_keys.add(key)
+            if cfg.get("foundation_enabled") and not raw.get("decision_id"):
+                loops = self._foundation_loops or self._refresh_loops(cfg)
+                matched = _match_loop_ids(
+                    f"{raw.get('title') or ''}\n{raw.get('text') or ''}",
+                    loops, str(raw.get("event_type") or raw.get("kind") or ""),
+                )
+                did = self._record_decision(
+                    cfg, "act", open_loop_ids=matched,
+                    rationale=f"轮询兜底命中（{raw.get('kind') or 'message'}），交给鲸语生成回应",
+                    provenance="reactive",
+                )
+                if did > 0:
+                    raw["decision_id"] = did
             self.dispatch(raw)
         if cfg.get("proactive_enabled"):
             try:
@@ -2427,6 +3327,17 @@ __all__ = [
     "api_followers",
     "api_following",
     "api_highlights",
+    "api_decisions",
+    "api_decision",
+    "api_events_claim",
+    "api_loop_create",
+    "api_loop_set",
+    "api_loops",
+    "api_reconcile",
+    "api_signal_create",
+    "api_signal_pickups",
+    "api_signal_withdraw",
+    "api_signals",
     "api_task",
     "api_task_accept",
     "api_task_archive",

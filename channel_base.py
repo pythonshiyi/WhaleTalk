@@ -667,12 +667,19 @@ class ChannelRuntime:
     def _send(self, adapter: ChannelAdapter, uid: str, text: str,
               cfg: Dict[str, Any], inbound: InboundMessage) -> None:
         cap = int(cfg.get("max_reply_chars") or 1200)
+        extra: Dict[str, Any] = {}
+        if inbound.extra:
+            if inbound.extra.get("decision_id"):
+                extra["decision_id"] = inbound.extra.get("decision_id")
+            if inbound.extra.get("ref_signal"):
+                extra["ref_signal"] = inbound.extra.get("ref_signal")
         for chunk in split_reply(text, cap):
             out = OutboundMessage(
                 user_id=uid,
                 text=chunk,
                 group_id=inbound.group_id or "",
                 reply_to=inbound.message_id or "",
+                extra=dict(extra),
             )
             try:
                 ok, err = adapter.send(out, cfg)
