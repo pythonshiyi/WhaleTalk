@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>公众号排版与发布</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand"><span class="logo">📝</span><b>公众号排版与发布</b><span class="hint">把写好的文章排好版、存草稿、确认后发布</span></div>
+    <div class="top-actions">
+      <span id="connTag" class="tag">检查中…</span>
+      <button id="btnConn" class="btn ghost" type="button">测试连接</button>
+      <button id="btnLogs" class="btn ghost" type="button">日志</button>
+      <button id="btnSettings" class="btn ghost" type="button">⚙ 设置</button>
+      <button id="btnNew" class="btn primary" type="button">＋ 新文章</button>
+    </div>
+  </header>
+
+  <div class="main">
+    <aside class="sidebar">
+      <div class="side-tabs">
+        <button class="side-tab active" data-tab="mine" type="button">本地文章</button>
+        <button class="side-tab" data-tab="drafts" type="button">草稿箱</button>
+        <button class="side-tab" data-tab="published" type="button">已发布</button>
+      </div>
+      <div id="paneMine" class="side-pane">
+        <div class="side-tools">
+          <input id="searchInput" class="input search" placeholder="搜索标题/摘要…">
+          <button id="btnImport" class="btn tiny" type="button">导入</button>
+          <input id="importFile" type="hidden">
+        </div>
+        <div id="filterChips" class="chips">
+          <button class="chip active" data-filter="" type="button">全部</button>
+          <button class="chip" data-filter="local" type="button">仅本地</button>
+          <button class="chip" data-filter="wechat_draft" type="button">已存草稿</button>
+          <button class="chip" data-filter="published" type="button">已发布</button>
+        </div>
+        <div class="side-head"><span class="hint">文章列表</span><span id="countTag" class="hint">0 篇</span></div>
+        <div id="articleList" class="article-list"></div>
+      </div>
+      <div id="paneDrafts" class="side-pane hidden">
+        <div class="side-head"><span class="hint">公众号草稿箱</span><span id="draftCount" class="hint"></span>
+          <button id="btnDraftRefresh" class="btn tiny" type="button">刷新</button></div>
+        <div id="draftList" class="article-list"></div>
+      </div>
+      <div id="panePublished" class="side-pane hidden">
+        <div class="side-head"><span class="hint">已发布</span><span id="pubCount" class="hint"></span>
+          <button id="btnPubRefresh" class="btn tiny" type="button">刷新</button></div>
+        <div id="publishedList" class="article-list"></div>
+      </div>
+    </aside>
+
+    <section class="editor">
+      <div class="editor-empty" id="emptyState">
+        <h2>选择或新建一篇文章</h2>
+        <p>把已经写好的 Markdown 文章粘进来 / 导入 / 交给鲸语对话传入，这里只负责排版、保存、草稿与发布。</p>
+      </div>
+
+      <div id="editorBody" class="editor-body hidden">
+        <div class="editor-head">
+          <div class="title-row">
+            <input id="titleInput" class="input title-input" placeholder="文章标题（≤64 字）">
+            <span id="statusBadge" class="badge">仅本地</span>
+            <span id="articleMeta" class="hint"></span>
+            <button id="btnDelete" class="btn danger tiny" type="button">删除</button>
+          </div>
+          <textarea id="digestInput" class="input digest-input" rows="2" placeholder="摘要（≤120 字；留空时按设置自动截取正文）"></textarea>
+        </div>
+
+        <div class="toolbar">
+          <label class="field-inline">作者 <input id="authorInput" class="input sm" placeholder="作者"></label>
+          <label class="field-inline">主题 <select id="themeSelect" class="input sm"></select></label>
+          <span class="sep"></span>
+          <button id="btnSave" class="btn" type="button">💾 保存</button>
+          <button id="btnPreview" class="btn" type="button">⟳ 刷新预览</button>
+          <button id="btnCopy" class="btn" type="button">📋 复制 HTML</button>
+          <button id="btnCover" class="btn" type="button">🖼 封面</button>
+          <button id="btnCheck" class="btn" type="button">✅ 体检</button>
+          <span class="sep"></span>
+          <button id="viewSplit" class="btn tiny view-btn active" type="button">分栏</button>
+          <button id="viewEdit" class="btn tiny view-btn" type="button">编辑</button>
+          <button id="viewPreview" class="btn tiny view-btn" type="button">预览</button>
+          <span class="sep"></span>
+          <button id="btnDraft" class="btn primary" type="button">📥 存草稿</button>
+          <button id="btnPublish" class="btn warn" type="button">🚀 发布</button>
+          <button id="btnExport" class="btn" type="button">导出</button>
+        </div>
+
+        <div class="work" id="workArea">
+          <div class="pane editor-pane" id="editorPane">
+            <div class="pane-head"><span>Markdown 正文</span>
+              <span class="hint">Tab 缩进 · Ctrl+S 保存</span></div>
+            <div class="format-bar" id="formatBar">
+              <button class="fmt-btn" data-md="h2" type="button" title="二级标题">H2</button>
+              <button class="fmt-btn" data-md="h3" type="button" title="三级标题">H3</button>
+              <span class="fmt-sep"></span>
+              <button class="fmt-btn" data-md="bold" type="button" title="加粗"><b>B</b></button>
+              <button class="fmt-btn" data-md="italic" type="button" title="斜体"><i>I</i></button>
+              <button class="fmt-btn" data-md="del" type="button" title="删除线"><s>S</s></button>
+              <button class="fmt-btn" data-md="inline-code" type="button" title="行内代码">&lt;/&gt;</button>
+              <span class="fmt-sep"></span>
+              <button class="fmt-btn" data-md="quote" type="button" title="引用">❝ 引用</button>
+              <button class="fmt-btn" data-md="code-block" type="button" title="代码块">▤ 代码块</button>
+              <button class="fmt-btn" data-md="callout" type="button" title="提示块">💡 提示块</button>
+              <span class="fmt-sep"></span>
+              <button class="fmt-btn" data-md="ul" type="button" title="无序列表">• 列表</button>
+              <button class="fmt-btn" data-md="ol" type="button" title="有序列表">1. 列表</button>
+              <button class="fmt-btn" data-md="link" type="button" title="链接">🔗 链接</button>
+              <button class="fmt-btn" data-md="table" type="button" title="表格">▦ 表格</button>
+              <button class="fmt-btn" data-md="hr" type="button" title="分割线">— 分割线</button>
+              <span class="fmt-sep"></span>
+              <button id="btnInsertImg" class="fmt-btn" type="button" title="插入工作区图片">🖼 图片</button>
+            </div>
+            <textarea id="contentInput" class="input content-input" spellcheck="false" placeholder="在这里粘贴 Markdown 正文……支持标题 / 列表 / 引用 / 代码块 / 表格 / 图片 / 链接 / callout"></textarea>
+          </div>
+          <div class="pane preview-pane" id="previewPane">
+            <div class="pane-head"><span>手机预览 · 375px · 与草稿/发布同一份 HTML</span>
+              <button id="btnCoverView" class="btn tiny hidden" type="button">查看封面</button></div>
+            <div class="phone-wrap">
+              <div class="phone-shell">
+                <div class="phone-status"><span>9:41</span><span class="phone-notch"></span><span>5G ▮▮▮</span></div>
+                <div class="phone-nav"><span>‹</span><b>公众号</b><span>···</span></div>
+                <iframe id="previewFrame" class="phone-frame" title="公众号手机预览" sandbox=""></iframe>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="statusbar">
+          <span id="charCount" class="hint">正文 0 字 · HTML 0 字符</span>
+          <span id="syncTag" class="hint"></span>
+          <span id="inspector" class="hint grow"></span>
+        </div>
+        <div id="warningsBox" class="warnings hidden"></div>
+        <div id="coverBox" class="cover-box hidden"><img id="coverImg" alt="封面预览"></div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- 设置 -->
+<div id="settingsModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head"><h2>设置</h2><button class="x" data-close="settingsModal" type="button">✕</button></div>
+    <div class="modal-body">
+      <div class="section-title">公众号凭据</div>
+      <label>AppID<input id="sAppid" class="input" autocomplete="off"></label>
+      <label>AppSecret<input id="sSecret" class="input" type="password" autocomplete="off" placeholder="已保存（留空不修改）"></label>
+      <label>默认作者<input id="sAuthor" class="input"></label>
+      <div class="section-title">排版与保存</div>
+      <label>默认主题<select id="sTheme" class="input"></select></label>
+      <div class="row2">
+        <label>摘要上限（≤120）<input id="sDigestMax" class="input" type="number" min="10" max="120"></label>
+        <label>历史版本保留数<input id="sVersionKeep" class="input" type="number" min="1" max="50"></label>
+      </div>
+      <label class="chk"><input id="sAutoDigest" type="checkbox"> 摘要为空时自动截取正文</label>
+      <label class="chk"><input id="sOpenComment" type="checkbox"> 允许评论</label>
+      <label class="chk"><input id="sOnlyFans" type="checkbox"> 仅粉丝可评论</label>
+      <div class="section-title">图片与封面</div>
+      <label class="chk"><input id="sAutoUpload" type="checkbox"> 存草稿/发布前自动上传正文本地图片</label>
+      <div class="row2">
+        <label>正文图片上限（MB，微信接口通常 ≤1）<input id="sImgMax" class="input" type="number" min="1" max="10"></label>
+        <label>封面短句上限<input id="sCoverMax" class="input" type="number" min="2" max="40"></label>
+      </div>
+      <label class="chk"><input id="sAutoCover" type="checkbox"> 没有封面时自动生成 900×383 模板封面</label>
+      <label>导出目录（留空 = 工作区 wechat_pub_exports/）<input id="sExportDir" class="input" placeholder="wechat_pub_exports"></label>
+      <div id="connResult" class="conn"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="btnConn2" class="btn" type="button">测试连接</button>
+      <button id="btnSaveSettings" class="btn primary" type="button">保存设置</button>
+    </div>
+  </div>
+</div>
+
+<!-- 通用确认 -->
+<div id="confirmModal" class="modal hidden">
+  <div class="modal-card small">
+    <div class="modal-head"><h2 id="confirmTitle">确认</h2><button class="x" data-close="confirmModal" type="button">✕</button></div>
+    <div class="modal-body"><p id="confirmText" class="confirm-text"></p></div>
+    <div class="modal-foot">
+      <button id="btnConfirmNo" class="btn" type="button">取消</button>
+      <button id="btnConfirmYes" class="btn danger" type="button">确认</button>
+    </div>
+  </div>
+</div>
+
+<!-- 日志 -->
+<div id="logsModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head"><h2>运行日志</h2><button class="x" data-close="logsModal" type="button">✕</button></div>
+    <div class="modal-body"><div id="logsBody" class="logs"></div></div>
+  </div>
+</div>
+
+<!-- 封面弹窗 -->
+<div id="coverModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head"><h2>封面（900×383）</h2><button class="x" data-close="coverModal" type="button">✕</button></div>
+    <div class="modal-body">
+      <div id="coverPreviewWrap" class="cover-preview-wrap"><img id="coverPreviewImg" alt="封面"></div>
+      <label>封面短句（模板生成用）<input id="coverTextInput" class="input" placeholder="留空用标题"></label>
+      <label>本地封面图片路径（工作区内，可选；上传后自动裁成 900×383）<input id="coverPathInput" class="input" placeholder="例如 covers/my-cover.png"></label>
+    </div>
+    <div class="modal-foot">
+      <button id="btnCoverMake" class="btn primary" type="button">生成/应用封面</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>

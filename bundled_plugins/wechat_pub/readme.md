@@ -1,0 +1,122 @@
+# 公众号排版与发布（wechat_pub）v3.1 · 鲸语自带插件
+
+鲸语内置插件（`bundled_plugins/wechat_pub`，随主仓库分发，只可停用不可卸载）的「AI 编辑辅助」：接收**已经写好的文章**，以编辑器方式完成 Markdown 编辑 → 确定性排版 → 本地保存/版本 → 图片与封面 → 公众号草稿箱 → 发布前体检 → 用户确认后发布。
+
+> v3.0 起不再生成文章，也不做联网调研 / AI 审稿 / 润色改写 / 选题库 / 定时写作。写作交给鲸语对话里的模型，插件只做模型不擅长且不该反复消耗上下文的确定性工作。
+
+## 功能
+
+- **文章接入**：对话传入 `title + content`（Markdown）、读取工作区 `.md / .txt / .html / .json`（支持 YAML front matter）、界面粘贴/导入、按 `article_id` 继续编辑；标题可从首个 `#` 标题/文件名推断；摘要为空时按设置自动截取正文。
+- **排版引擎（纯确定性）**：Markdown → 公众号内联样式 HTML，不使用 `<style>` / class / JS / 外链 CSS；支持标题、段落、列表、引用、代码块、表格、分割线、图片（含图注）、链接、脚注、`> [!NOTE/TIP/WARNING/IMPORTANT/CAUTION]` callout；自动清理 script/iframe/事件属性/危险 URL。
+- **5 套内置主题**：`minimal` 极简黑白、`magazine` 杂志排版、`warm` 暖纸、`tech` 科技蓝、`green` 清新绿；`list_themes` 可查。
+- **编辑器体验**：Markdown 格式工具栏（标题/加粗/斜体/删除线/行内代码/引用/代码块/提示块/列表/链接/表格/分割线/插入图片）、分栏/编辑/预览视图、Tab 缩进、Ctrl+S 保存；左编辑右 375px 手机预览；一键复制富文本 HTML（个人订阅号无接口权限时的降级路径）。
+- **预览保真**：手机 iframe 外壳仅模拟公众号文章页（标题 + 作者 + `#js_content`），预览/草稿/发布/导出全部使用同一份内联 HTML；未上传本地图片在预览中临时内嵌 data URL，存草稿/发布时自动上传并替换为微信 URL，视觉一致不漂移。
+- **图片 / 封面**：正文本地图片按文件哈希缓存上传（`media/uploadimg`），批量上传、失败逐项回报；封面支持本地图片裁成 900×383 或内置模板生成，上传为永久素材 `thumb_media_id`。
+- **本地保存与版本**：保存自动快照旧版本（保留数量可配），可列出/恢复；`status` 为 `local / wechat_draft / publishing / published / failed / removed`；本地改稿后标记 `dirty`（提示草稿箱为旧版）。
+- **草稿箱同步**：`create_draft` 新建草稿（`draft/add`）；已有草稿再次保存自动走 `draft/update`，不重复建草稿；`media_id` 失效（40007）自动降级新建。
+- **发布前体检（确定性）**：标题 ≤64、摘要 ≤120、正文 HTML ≤20000 字符、正文非空/标题非空、本地图片存在且允许上传、封面存在/可自动生成、清理不兼容标签提示、外链图片提示；只检查平台限制与产物完整性，不做写作评价。
+- **发布**：`publish` 必须显式 `confirm=true`，否则只返回体检结果、不调用微信接口；确认后按需同步最新内容到草稿，再 `freepublish/submit`，`publish_status` 刷新并回写 `publish_id / article_id / article_url / 状态`。
+- **草稿箱 / 已发布管理**：列表（自动关联本地文章）、删除；素材计数。
+- **导入导出**：导出 `.md`（带 front matter）+ `.html`（当前主题）+ `.json` 备份；导入 `.md / .txt / .html / .json`。
+- **可观测**：`ctx.log` + 运行日志缓冲（最近 200 条）。
+
+## 配置（config_schema 或界面「设置」）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `appid` / `appsecret` | 空 | 公众号 AppID / AppSecret（本地保存，不回显） |
+| `author` | 空 | 草稿默认作者 |
+| `default_theme` | `minimal` | 默认排版主题：minimal / magazine / warm / tech / green |
+| `open_comment` | `true` | 草稿是否允许评论 |
+| `only_fans_can_comment` | `false` | 是否仅粉丝可评论 |
+| `auto_digest` | `true` | 摘要为空时自动截取正文前 N 字 |
+| `digest_max` | `120` | 摘要字数上限（≤120） |
+| `auto_upload_images` | `true` | 存草稿/发布前自动上传正文本地图片 |
+| `upload_image_max_mb` | `1` | 正文图片大小上限（公众号 `media/uploadimg` 通常 ≤1MB） |
+| `auto_cover` | `true` | 无封面时自动生成 900×383 模板封面 |
+| `cover_text_max` | `14` | 模板封面短句建议长度 |
+| `version_keep` | `10` | 每篇保留最近版本数 |
+| `export_dir` | 空 | 导出目录；留空 = 工作区 `wechat_pub_exports/` |
+
+v2 旧配置键（字数/受众/文风/风格卡/审稿/调研/定时写作等）读取时忽略；首次升级会把旧 `settings.json` 备份为 `settings.v2.bak.json`。
+
+## 触发器
+
+| 类型 | 命令 / ID | action | 说明 |
+|---|---|---|---|
+| command | `wechat_pub` | `overview` | 状态摘要 |
+| command | `wechat_status` | `status_report` | 统计 + 最近日志 |
+| capability | `p_wechat_pub` | `capability_pub` | 对话入口：已写好的文章 → 排版/保存/草稿/发布 |
+
+> v3.0 移除定时写作（`scheduled_write`）与 Webhook 写作（`webhook_write`）触发器。旧动作 `start_write / research_topic / ai_titles / ai_digest / ai_polish / ai_rewrite / ai_continue / scheduled_write / webhook_write / capability_write / import_topics` 仍注册但只返回明确的废弃提示。
+
+## 对话能力 `p_wechat_pub`
+
+参数：`action` + 文章内容。`action`：
+
+- `format_preview`：只排版预览，返回 `html / outline / warnings / errors / passed`
+- `save_article`：保存本地文章，返回 `article_id`
+- `save_draft`：排版并存入/更新公众号草稿箱（已有草稿自动 `draft/update`）
+- `update_draft`：更新已有草稿
+- `publish`：发布前体检；`confirm=true` 才真正提交发布
+- `status`：查看文章状态与发布前体检（`refresh=true` 时刷新 publish 状态）
+- `list_articles / draft_list / publish_list`
+
+典型调用：
+
+```json
+{"action": "save_draft", "title": "文章标题", "content": "Markdown 正文", "theme": "warm"}
+{"action": "publish", "article_id": "261227...", "confirm": true}
+```
+
+## 动作（@plugin.action）
+
+| 动作 | 参数 | 说明 |
+|---|---|---|
+| `get_settings` / `save_settings` | 见上表 | 读写设置 |
+| `list_themes` | — | 内置主题列表 |
+| `check_connection` | — | 取 token + `draft/count` |
+| `list_articles` / `get_article` / `save_article` / `delete_article` | id / title / content_md / path / theme / digest / author... | 本地文章 CRUD（保存自动快照） |
+| `list_versions` / `restore_version` | id / id,file | 版本列表 / 恢复 |
+| `record_metrics` | id + reads/likes/... | 记录发布后效果指标（可选） |
+| `make_cover` | id, cover_text? / cover_path? | 模板封面或本地图片 → 900×383 封面 |
+| `upload_image` / `upload_images` | path / paths[] | 正文图片上传（带哈希缓存） |
+| `get_html` | id 或 title+content+theme | Markdown → 主题 HTML，返回 outline/warnings |
+| `check_article` | id 或 inline；for_publish? | 发布前确定性体检 |
+| `create_draft` | id 或 inline；force_new? | 新建/更新草稿（有 media_id 默认 update） |
+| `update_draft` | id | 强制按最新内容更新已有草稿 |
+| `publish` | id, confirm=true | 体检 → 同步草稿 → `freepublish/submit` |
+| `publish_status` | id | `freepublish/get` 并回写状态 |
+| `draft_list` / `draft_delete` | offset,count / media_id | 草稿箱管理 |
+| `publish_list` / `publish_delete` | offset,count / article_id,index | 已发布管理 |
+| `material_count` | — | 素材计数 |
+| `export_article` / `import_article` | id / path | 导出 .md+.html+.json / 导入 |
+| `overview` / `status_report` / `logs` | limit | 观测 |
+| `capability_pub` | 见上 | 对话能力执行体 |
+
+## 权限
+
+```json
+"permissions": {"tools": [], "secrets": [], "net": true, "files": ["workspace"], "ai": false}
+```
+
+- 出网仅 `https://api.weixin.qq.com`（代码写死 `WX_API`，不接受用户传入 URL）。
+- 不调用任何 host 工具，不调用任何 AI（`ai: false`）。
+
+## 排错
+
+| 错误 | 含义 / 处理 |
+|---|---|
+| 40164 | 本机 IP 不在公众号 IP 白名单 → 公众号后台 → 设置与开发 → 基本配置 → IP 白名单 |
+| 48001 | 该公众号无此接口权限（个人订阅号）→ 用「复制 HTML」手动粘贴 |
+| 40013 / 40125 | AppID / AppSecret 错误 |
+| 45002 | 正文超 2 万字符上限 |
+| 40007 | media_id 失效 → 自动降级重新创建草稿 |
+| 40009 / 40005 | 图片过大/格式不支持（正文图 ≤1MB，封面 ≤2MB，PNG/JPG） |
+
+## 测试
+
+```
+cd data/workspace/plugins/wechat_pub
+python -m pytest tests/test_wechat_pub.py -q
+```

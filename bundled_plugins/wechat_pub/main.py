@@ -1,0 +1,2079 @@
+# -*- coding: utf-8 -*-
+"""公众号编辑器与发布助手 v3.1（wechat_pub）。
+
+定位：接收已经写好的文章 → 确定性 Markdown→公众号内联样式 HTML 排版 → 本地保存/版本
+→ 图片与封面 → 公众号草稿箱（新增/更新/列表/删除）→ 发布前体检 → 用户确认后发布。
+不生成文章、不做联网调研、不做 AI 审稿/润色/改写。
+
+数据：data/settings.json、data/articles/*.json、data/covers/*.png、
+      data/image_cache.json、data/run_log.json、data/token_cache.json
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import html as html_mod
+import json
+import os
+import re
+import sys
+import threading
+import time
+import uuid
+from datetime import datetime
+
+import requests
+
+try:
+    from whale_plugin import Plugin
+except ImportError:  # 独立运行/测试时向上找项目根（whale_plugin.py 所在目录）
+    _here = os.path.dirname(os.path.abspath(__file__))
+    _cand = _here
+    for _ in range(6):
+        if os.path.exists(os.path.join(_cand, "whale_plugin.py")):
+            sys.path.insert(0, _cand)
+            break
+        _cand = os.path.dirname(_cand)
+    from whale_plugin import Plugin
+
+_PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+if _PLUGIN_DIR not in sys.path:
+    sys.path.insert(0, _PLUGIN_DIR)
+import render as render_mod  # noqa: E402
+
+plugin = Plugin()
+
+DATA_DIR = plugin.data_dir
+ARTICLE_DIR = os.path.join(DATA_DIR, "articles")
+COVER_DIR = os.path.join(DATA_DIR, "covers")
+SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
+SETTINGS_BACKUP = os.path.join(DATA_DIR, "settings.v2.bak.json")
+TOKEN_FILE = os.path.join(DATA_DIR, "token_cache.json")
+LOG_FILE = os.path.join(DATA_DIR, "run_log.json")
+IMAGE_CACHE_FILE = os.path.join(DATA_DIR, "image_cache.json")
+
+WX_API = "https://api.weixin.qq.com"
+MAX_HTML_CHARS = 20000
+MAX_TITLE_CHARS = 64
+MAX_DIGEST_CHARS = 120
+VERSION = "3.1.0"
+
+_IO_LOCK = threading.RLock()
+_LOG_LOCK = threading.Lock()
+_RUN_LOG: list = []
+_RUN_LOG_MAX = 200
+
+DEFAULT_SETTINGS = {
+    "appid": "",
+    "appsecret": "",
+    "author": "",
+    "default_theme": render_mod.DEFAULT_THEME,
+    "open_comment": True,
+    "only_fans_can_comment": False,
+    "auto_digest": True,
+    "digest_max": 120,
+    "auto_upload_images": True,
+    "upload_image_max_mb": 1,
+    "auto_cover": True,
+    "cover_text_max": 14,
+    "version_keep": 10,
+    "export_dir": "",
+}
+
+_LEGACY_KEYS = {
+    "chars", "audience", "tone", "ai_disclosure", "auto_draft", "auto_publish",
+    "schedule_enabled", "auto_topic", "char_options", "audience_options",
+    "tone_presets", "categories", "ai_disclosure_text", "style_guide",
+    "style_examples", "review_enabled", "quality_threshold", "research_enabled",
+    "research_max_results", "research_fetch_pages", "research_brief_chars",
+    "research_recency", "sections", "category", "chars_min", "chars_max",
+    "title_min", "title_max", "cover_text_max_v2",
+}
+
+STATUS_LABEL = {
+    "local": "仅本地",
+    "wechat_draft": "已存草稿",
+    "publishing": "发布中",
+    "published": "已发布",
+    "failed": "发布失败",
+    "removed": "已移除",
+    # 旧状态兼容标签
+    "written": "仅本地",
+    "drafted": "已存草稿",
+}
+
+PUB_STATUS = {
+    0: ("published", "发布成功"),
+    1: ("publishing", "发布中"),
+    2: ("failed", "原创校验失败"),
+    3: ("failed", "常规失败"),
+    4: ("failed", "平台审核不通过"),
+    5: ("removed", "发布成功后已被删除"),
+    6: ("failed", "发布成功后已被系统封禁"),
+}
+
+WX_HINTS = {
+    -1: "微信系统繁忙，稍后重试",
+    -100: "还没配置 AppID / AppSecret，请先到「设置」填写",
+    -101: "没有拿到 access_token，请检查 AppID / AppSecret",
+    40001: "access_token 无效：请检查 AppSecret 是否正确",
+    40013: "AppID 无效：请检查公众号后台 → 设置与开发 → 基本配置",
+    40125: "AppSecret 无效：请到公众号后台重新生成并复制",
+    40164: "当前 IP 不在公众号 IP 白名单内：公众号后台 → 设置与开发 → 基本配置 → IP 白名单，把本机出口 IP 加进去",
+    42001: "access_token 已过期，请重试",
+    48001: "该公众号没有这个接口权限：草稿箱/发布接口需要已认证的公众号（个人订阅号不可用，可改用「复制 HTML」手动粘贴）",
+    45009: "接口调用次数已超限，请明天再试",
+    45002: "正文太长：公众号正文限制 2 万字符以内",
+    45004: "摘要或标题过长",
+    40007: "media_id 无效（草稿或素材可能已失效，将自动重新创建草稿）",
+    40009: "图片大小超限（封面需 ≤ 2MB；正文图需 ≤ 1MB）",
+    40005: "图片格式不支持（请用 PNG / JPG）",
+    53404: "公众号被限制发布：可能需要完成认证或存在违规记录",
+}
+
+
+class WxError(Exception):
+    def __init__(self, code, msg):
+        self.code = int(code)
+        self.msg = str(msg or "")
+        super().__init__("%s: %s" % (self.code, self.msg))
+
+
+def _now():
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _load_json(path, default=None):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _save_json(path, data):
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = path + ".tmp.%s" % uuid.uuid4().hex[:6]
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def _init_log():
+    global _RUN_LOG
+    d = _load_json(LOG_FILE, [])
+    _RUN_LOG = d if isinstance(d, list) else []
+
+
+def _log(ctx, msg, level="info"):
+    entry = {"at": time.time(), "time": _now(), "level": level, "msg": str(msg)[:500]}
+    with _LOG_LOCK:
+        _RUN_LOG.append(entry)
+        del _RUN_LOG[:-_RUN_LOG_MAX]
+        with contextlib.suppress(OSError):
+            _save_json(LOG_FILE, _RUN_LOG)
+    with contextlib.suppress(Exception):
+        if ctx is not None and hasattr(ctx, "log"):
+            ctx.log(str(msg)[:500])
+
+
+def _mask_secret(s):
+    s = str(s or "")
+    if not s:
+        return ""
+    if len(s) <= 4:
+        return "*" * len(s)
+    return "*" * max(4, len(s) - 4) + s[-4:]
+
+
+def _int_setting(v, default, lo, hi):
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        n = int(default)
+    return max(lo, min(hi, n))
+
+
+def _bool(v, default=False):
+    if v is None:
+        return default
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _plain(text):
+    return render_mod.plain_text_of(text)
+
+
+def _clip(text, n, label=""):
+    s = str(text or "")
+    if len(s) > n:
+        raise ValueError("%s过长（%d > %d 字符）" % (label or "内容", len(s), n))
+    return s
+
+
+# ───────────────────────── 设置 ─────────────────────────
+
+def _migrate_settings_file():
+    """v2 设置备份一次，v3 只保留新配置键。"""
+    raw = _load_json(SETTINGS_FILE, None)
+    if not isinstance(raw, dict):
+        return
+    if any(k in raw for k in _LEGACY_KEYS) and not os.path.exists(SETTINGS_BACKUP):
+        with contextlib.suppress(OSError):
+            _save_json(SETTINGS_BACKUP, raw)
+
+
+def _load_settings():
+    out = dict(DEFAULT_SETTINGS)
+    cfg = plugin.config if isinstance(plugin.config, dict) else {}
+    for k in DEFAULT_SETTINGS:
+        if k in cfg and cfg[k] not in (None, ""):
+            out[k] = cfg[k]
+    saved = _load_json(SETTINGS_FILE, {})
+    if isinstance(saved, dict):
+        for k in DEFAULT_SETTINGS:
+            if k in saved and saved[k] not in (None, ""):
+                out[k] = saved[k]
+    _migrate_settings_file()
+    out["appid"] = str(out.get("appid") or "").strip()
+    out["appsecret"] = str(out.get("appsecret") or "").strip()
+    out["author"] = str(out.get("author") or "").strip()[:16]
+    tid = str(out.get("default_theme") or render_mod.DEFAULT_THEME).strip().lower()
+    out["default_theme"] = tid if tid in render_mod.THEMES else render_mod.DEFAULT_THEME
+    out["open_comment"] = bool(out.get("open_comment", True))
+    out["only_fans_can_comment"] = bool(out.get("only_fans_can_comment", False))
+    out["auto_digest"] = bool(out.get("auto_digest", True))
+    out["digest_max"] = _int_setting(out.get("digest_max"), 120, 10, MAX_DIGEST_CHARS)
+    out["auto_upload_images"] = bool(out.get("auto_upload_images", True))
+    out["upload_image_max_mb"] = _int_setting(out.get("upload_image_max_mb"), 1, 1, 10)
+    out["auto_cover"] = bool(out.get("auto_cover", True))
+    out["cover_text_max"] = _int_setting(out.get("cover_text_max"), 14, 2, 40)
+    out["version_keep"] = _int_setting(out.get("version_keep"), 10, 1, 50)
+    out["export_dir"] = str(out.get("export_dir") or "").strip()[:240]
+    return out
+
+
+# ───────────────────────── 文章存取 ─────────────────────────
+
+def _article_path(aid):
+    aid = re.sub(r"[^A-Za-z0-9_-]", "", str(aid or ""))
+    if not aid:
+        return ""
+    return os.path.join(ARTICLE_DIR, aid + ".json")
+
+
+def _normalize_article(a):
+    if not isinstance(a, dict):
+        return None
+    aid = str(a.get("id") or "").strip()
+    if not aid:
+        return None
+    a["id"] = aid
+    if "content_md" not in a:
+        a["content_md"] = a.get("content") or ""
+    elif not a.get("content"):
+        a["content"] = a.get("content_md") or ""
+    else:
+        # 双写字段以 content_md 为准
+        a["content"] = a.get("content_md") or ""
+    if not a.get("content_md") and a.get("content"):
+        a["content_md"] = a["content"]
+    a.setdefault("title", "")
+    a.setdefault("digest", "")
+    a.setdefault("author", "")
+    a.setdefault("theme", render_mod.DEFAULT_THEME)
+    if a.get("theme") not in render_mod.THEMES:
+        a["theme"] = render_mod.DEFAULT_THEME
+    a.setdefault("cover_path", "")
+    a.setdefault("cover_text", "")
+    a.setdefault("cover_hash", "")
+    a.setdefault("thumb_media_id", "")
+    a.setdefault("cover_uploaded", False)
+    a.setdefault("images", [])
+    if not isinstance(a.get("images"), list):
+        a["images"] = []
+    a.setdefault("media_id", "")
+    a.setdefault("publish_id", "")
+    a.setdefault("article_id", "")
+    a.setdefault("article_url", "")
+    a.setdefault("publish_message", "")
+    a.setdefault("draft_updated_at", "")
+    a.setdefault("published_at", "")
+    a.setdefault("created_at", _now())
+    a.setdefault("updated_at", a.get("created_at") or _now())
+    a.setdefault("history", [])
+    if not isinstance(a.get("history"), list):
+        a["history"] = []
+    a.setdefault("metrics", {})
+    a.setdefault("dirty", False)
+    a.setdefault("content_html", "")
+    a.setdefault("content_source_url", "")
+    # 兼容旧状态
+    st = str(a.get("status") or "").strip()
+    if st == "written":
+        st = "local"
+    elif st == "drafted":
+        st = "wechat_draft"
+    if not st:
+        if a.get("publish_id") or a.get("article_url"):
+            st = "published"
+        elif a.get("media_id"):
+            st = "wechat_draft"
+        else:
+            st = "local"
+    a["status"] = st
+    for old in ("quality", "research", "topic", "category", "audience", "chars", "topic_id"):
+        a.pop(old, None)
+    return a
+
+
+def _load_article(aid):
+    p = _article_path(aid)
+    if not p:
+        return None
+    d = _load_json(p, None)
+    return _normalize_article(d)
+
+
+def _article_snapshot(a):
+    return {k: a.get(k) for k in ("title", "digest", "content_md", "theme", "author", "cover_text", "cover_path")}
+
+
+def _save_article_version(art, old, keep=10):
+    """内容/元信息有变化时保存旧版本快照，保留最近 keep 份。"""
+    if not isinstance(old, dict) or not art.get("id"):
+        return
+    if _article_snapshot(old) == _article_snapshot(art):
+        return
+    vdir = os.path.join(ARTICLE_DIR, "versions", str(art["id"]))
+    try:
+        os.makedirs(vdir, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        _save_json(os.path.join(vdir, stamp + ".json"),
+                   {"at": _now(), "id": art["id"], "snapshot": _article_snapshot(old)})
+        files = sorted(f for f in os.listdir(vdir) if f.endswith(".json"))
+        for fn in files[:-max(1, int(keep or 10))]:
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(vdir, fn))
+    except OSError:
+        pass
+
+
+def _save_article(art, settings=None):
+    s = settings or _load_settings()
+    _normalize_article(art)
+    with _IO_LOCK:
+        old = _load_article(art.get("id"))
+        if old is not None:
+            _save_article_version(art, old, s.get("version_keep", 10))
+            changed_sync = any(
+                old.get(k) != art.get(k)
+                for k in ("title", "digest", "content_md", "theme", "author", "cover_text", "cover_path")
+            )
+            if old.get("media_id") and changed_sync:
+                art["dirty"] = True
+            # 旧封面被替换（如 cover_path 变化）时 thumb 需重传
+            if old.get("cover_path") and old.get("cover_path") != art.get("cover_path"):
+                art["thumb_media_id"] = ""
+                art["cover_uploaded"] = False
+        art["content"] = art.get("content_md") or ""
+        # 保存时缓存与草稿/发布完全同一份 HTML（同一渲染器 + 同一主题），预览不另算一套
+        try:
+            _r = render_mod.render_article(art, settings=s)
+            if _r.get("ok"):
+                art["content_html"] = _r.get("html") or ""
+        except Exception:  # silent-except: 缓存 HTML 失败不影响保存正文
+            pass
+        art["updated_at"] = _now()
+        _save_json(_article_path(art["id"]), art)
+    return art
+
+
+def _add_history(art, action_text, detail=""):
+    h = art.setdefault("history", [])
+    h.append({"at": _now(), "action": action_text, "detail": str(detail)[:200]})
+    if len(h) > 50:
+        del h[:-50]
+
+
+def _new_article(fields, settings=None):
+    s = settings or _load_settings()
+    fields = fields if isinstance(fields, dict) else {}
+    content = fields.get("content_md")
+    if content is None:
+        content = fields.get("content") or ""
+    title = str(fields.get("title") or "").strip()[:80]
+    digest = str(fields.get("digest") or "").strip()[:MAX_DIGEST_CHARS]
+    if not digest and s.get("auto_digest"):
+        digest = _plain(content)[: int(s.get("digest_max") or MAX_DIGEST_CHARS)]
+    theme = str(fields.get("theme") or s.get("default_theme") or render_mod.DEFAULT_THEME).strip().lower()
+    if theme not in render_mod.THEMES:
+        theme = s.get("default_theme") or render_mod.DEFAULT_THEME
+    now = _now()
+    return _normalize_article({
+        "id": datetime.now().strftime("%y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:4],
+        "title": title,
+        "digest": digest,
+        "author": str(fields.get("author") or "").strip()[:20],
+        "content_md": content,
+        "content": content,
+        "theme": theme,
+        "cover_text": str(fields.get("cover_text") or "").strip()[:40],
+        "cover_path": str(fields.get("cover_path") or ""),
+        "content_source_url": str(fields.get("content_source_url") or "").strip()[:200],
+        "status": "local",
+        "created_at": now,
+        "updated_at": now,
+    })
+
+
+def _article_brief(a):
+    st = a.get("status") or "local"
+    return {
+        "id": a.get("id"),
+        "title": a.get("title") or "",
+        "digest": a.get("digest") or "",
+        "author": a.get("author") or "",
+        "theme": a.get("theme") or render_mod.DEFAULT_THEME,
+        "status": st,
+        "status_label": STATUS_LABEL.get(st, st),
+        "dirty": bool(a.get("dirty")),
+        "has_media": bool(a.get("media_id")),
+        "has_cover": bool(a.get("cover_path") and os.path.exists(a.get("cover_path") or "")) or bool(a.get("thumb_media_id")),
+        "media_id": a.get("media_id") or "",
+        "publish_id": a.get("publish_id") or "",
+        "article_url": a.get("article_url") or "",
+        "chars": len(_plain(a.get("content_md") or "")),
+        "created_at": a.get("created_at") or "",
+        "updated_at": a.get("updated_at") or "",
+    }
+
+
+def _article_full(a, settings=None):
+    s = settings or _load_settings()
+    out = dict(a)
+    out["content"] = a.get("content_md") or ""
+    out["content_md"] = a.get("content_md") or ""
+    st = a.get("status") or "local"
+    out["status_label"] = STATUS_LABEL.get(st, st)
+    out["has_cover"] = bool(a.get("cover_path") and os.path.exists(a.get("cover_path") or "")) or bool(a.get("thumb_media_id"))
+    out["cover_data_url"] = _data_url(a.get("cover_path") or "") if a.get("cover_path") and os.path.exists(a.get("cover_path") or "") else ""
+    out["stats"] = _quick_stats(a, s)
+    return out
+
+
+def _list_articles_sorted():
+    items = []
+    try:
+        for fn in os.listdir(ARTICLE_DIR):
+            if not fn.endswith(".json"):
+                continue
+            d = _normalize_article(_load_json(os.path.join(ARTICLE_DIR, fn), None))
+            if d:
+                items.append(d)
+    except OSError:
+        return []
+    items.sort(key=lambda x: x.get("updated_at") or x.get("created_at") or "", reverse=True)
+    return items
+
+
+def _list_articles():
+    return [_article_brief(a) for a in _list_articles_sorted()[:200]]
+
+
+# ───────────────────────── 解析 Markdown / 文件接入 ─────────────────────────
+
+def _parse_front_matter(raw):
+    text = str(raw or "")
+    meta = {}
+    if text.lstrip("\ufeff").startswith("---"):
+        lines = text.lstrip("\ufeff").splitlines()
+        if lines and lines[0].strip() == "---":
+            end = None
+            for i in range(1, min(len(lines), 80)):
+                if lines[i].strip() == "---":
+                    end = i
+                    break
+            if end is not None:
+                for ln in lines[1:end]:
+                    if ":" in ln:
+                        k, v = ln.split(":", 1)
+                        k = k.strip().lower()
+                        v = v.strip().strip('"').strip("'")
+                        if k:
+                            meta[k] = v
+                text = "\n".join(lines[end + 1:])
+    return meta, text
+
+
+def _parse_markdown_source(raw, filename="", settings=None):
+    """普通 Markdown/文本 → {title, digest, author, theme, content_md}。"""
+    s = settings or _load_settings()
+    meta, body = _parse_front_matter(raw)
+    body = body.strip("\n")
+    title = str(meta.get("title") or "").strip()
+    m = re.match(r"^\s*#\s+(.+?)\s*#*\s*(?:\n+|$)", body)
+    if m:
+        heading = m.group(1).strip()
+        if not title:
+            title = heading
+        if heading.strip().lower() == title.strip().lower():
+            body = body[m.end():].lstrip("\n")
+    if not title and filename:
+        title = os.path.splitext(os.path.basename(filename))[0]
+    digest = str(meta.get("digest") or meta.get("description") or "").strip()[:MAX_DIGEST_CHARS]
+    if not digest and s.get("auto_digest"):
+        digest = _plain(body)[: int(s.get("digest_max") or MAX_DIGEST_CHARS)]
+    theme = str(meta.get("theme") or "").strip().lower()
+    if theme not in render_mod.THEMES:
+        theme = ""
+    author = str(meta.get("author") or "").strip()[:20]
+    return {"title": title[:80], "digest": digest, "author": author, "theme": theme,
+            "content_md": body}
+
+
+def _read_text_file(full):
+    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            with open(full, "r", encoding=enc) as f:
+                return f.read()
+        except UnicodeDecodeError:
+            continue
+    with open(full, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def _fields_from_args(args, s):
+    """从 action 参数提取文章字段（不落盘）。"""
+    fields = {}
+    path = str(args.get("path") or "").strip()
+    raw = ""
+    if path:
+        full = _safe_ws_path(path)
+        if not full or not os.path.isfile(full):
+            raise ValueError("文件不存在，或不在工作区内：%s" % path)
+        if os.path.splitext(full)[1].lower() not in (".md", ".markdown", ".txt", ".html", ".htm"):
+            raise ValueError("仅支持 .md / .txt / .html 文件")
+        raw = _read_text_file(full)
+        parsed = _parse_markdown_source(raw, os.path.basename(full), s)
+        fields.update(parsed)
+    content = args.get("content_md")
+    if content is None:
+        content = args.get("content")
+    if content is not None and not path:
+        fields["content_md"] = str(content)
+        # 没有显式标题时从正文首个 # 标题/首行推断
+        if not str(args.get("title") or "").strip():
+            body = str(content)
+            m = re.match(r"^\s*#\s+(.+?)\s*#*\s*(?:\n+|$)", body)
+            if m:
+                fields["title"] = m.group(1).strip()[:80]
+                fields["content_md"] = body[m.end():].lstrip("\n")
+            else:
+                first = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
+                if first:
+                    fields["title"] = re.sub(r"^[#>*\-\s]+", "", first)[:80]
+    if path and content is not None:
+        fields["content_md"] = str(content)
+    for k in ("title", "digest", "author", "theme", "cover_text", "cover_path", "content_source_url"):
+        if args.get(k) is not None:
+            v = str(args.get(k) or "").strip()
+            if k == "theme":
+                v = v.lower()
+            fields[k] = v
+    if not fields.get("content_md") and content is not None:
+        fields["content_md"] = str(content)
+    if not fields.get("title") and fields.get("content_md"):
+        m = re.match(r"^\s*#\s+(.+?)\s*#*\s*(?:\n+|$)", fields["content_md"])
+        if m:
+            fields["title"] = m.group(1).strip()[:80]
+            fields["content_md"] = fields["content_md"][m.end():].lstrip("\n")
+        else:
+            first = next((ln.strip() for ln in fields["content_md"].splitlines() if ln.strip()), "")
+            if first:
+                fields["title"] = re.sub(r"^[#>*\-\s]+", "", first)[:80]
+    if "digest" not in fields and fields.get("content_md") is None and "content" in args:
+        fields["digest"] = str(args.get("digest") or "")
+    if not fields.get("digest") and s.get("auto_digest") and fields.get("content_md"):
+        fields["digest"] = _plain(fields["content_md"])[: int(s.get("digest_max") or MAX_DIGEST_CHARS)]
+    return fields
+
+
+def _apply_article_overrides(art, args, s):
+    """预览/体检时：id 对应文章 + 当前编辑器内存内容覆盖（不落盘，不污染已保存文章）。"""
+    out = dict(art)
+    for key in ("content_md", "content"):
+        if args.get(key) is not None:
+            out["content_md"] = str(args.get(key) or "")
+            out["content"] = out["content_md"]
+            break
+    for key in ("title", "digest", "author", "theme", "cover_text", "cover_path", "content_source_url"):
+        if args.get(key) is not None:
+            v = str(args.get(key) or "").strip()
+            if key == "theme":
+                v = v.lower()
+            out[key] = v
+    if out.get("theme") not in render_mod.THEMES:
+        out["theme"] = s.get("default_theme") or render_mod.DEFAULT_THEME
+    if not out.get("digest") and s.get("auto_digest"):
+        out["digest"] = _plain(out.get("content_md") or "")[: int(s.get("digest_max") or MAX_DIGEST_CHARS)]
+    return out
+
+
+def _resolve_article_args(args, s, *, require_existing=False):
+    """args.id → 加载已有文章；否则从 title/content/path 构造临时文章（不保存）。"""
+    aid = str(args.get("id") or args.get("article_id") or "").strip()
+    if aid:
+        art = _load_article(aid)
+        if not art:
+            raise ValueError("文章不存在：%s" % aid)
+        return _apply_article_overrides(art, args, s)
+    if require_existing:
+        raise ValueError("缺少文章 id")
+    fields = _fields_from_args(args, s)
+    if not str(fields.get("title") or "").strip():
+        raise ValueError("缺少标题：请传 title，或让正文首行是 # 标题，或传 path")
+    if not str(fields.get("content_md") or "").strip():
+        raise ValueError("缺少正文：请传 content（Markdown）或 path")
+    art = _new_article(fields, s)
+    art["_draft_inline"] = True
+    return art
+
+
+# ───────────────────────── 微信官方接口 ─────────────────────────
+
+def _request_retry(fn, retries=2):
+    last = None
+    for i in range(retries + 1):
+        try:
+            return fn()
+        except (requests.ConnectionError, requests.Timeout) as e:
+            last = e
+            if i < retries:
+                time.sleep(0.8 * (i + 1))
+    raise last
+
+
+def _get_token(force=False):
+    s = _load_settings()
+    appid, secret = s["appid"], s["appsecret"]
+    if not appid or not secret:
+        raise WxError(-100, "尚未配置公众号 AppID / AppSecret")
+    cache = _load_json(TOKEN_FILE, {}) or {}
+    now = time.time()
+    if (not force and cache.get("appid") == appid and cache.get("token")
+            and float(cache.get("expires_at") or 0) - now > 300):
+        return cache["token"]
+    r = _request_retry(lambda: requests.get(WX_API + "/cgi-bin/token", params={
+        "grant_type": "client_credential", "appid": appid, "secret": secret}, timeout=20))
+    try:
+        data = r.json()
+    except ValueError:
+        raise WxError(-998, "获取 access_token 时微信返回了非 JSON 响应") from None
+    if int(data.get("errcode") or 0):
+        raise WxError(int(data.get("errcode") or -1), str(data.get("errmsg") or ""))
+    token = str(data.get("access_token") or "")
+    if not token:
+        raise WxError(-101, "未拿到 access_token")
+    _save_json(TOKEN_FILE, {"appid": appid, "token": token,
+                            "expires_at": now + int(data.get("expires_in") or 7200)})
+    return token
+
+
+def _wx_call(path, method="POST", params=None, body=None, files=None, timeout=40):
+    def _send(tk):
+        q = dict(params or {})
+        q["access_token"] = tk
+        url = WX_API + path
+        if method == "GET":
+            r = _request_retry(lambda: requests.get(url, params=q, timeout=timeout))
+        elif files is not None:
+            r = _request_retry(lambda: requests.post(url, params=q, files=files, timeout=timeout))
+        else:
+            payload = json.dumps(body or {}, ensure_ascii=False).encode("utf-8")
+            headers = {"Content-Type": "application/json; charset=utf-8"}
+            r = _request_retry(
+                lambda: requests.post(url, params=q, data=payload, headers=headers, timeout=timeout))
+        try:
+            return r.json()
+        except ValueError:
+            raise WxError(-999, "微信接口返回非 JSON：" + r.text[:150]) from None
+
+    data = _send(_get_token())
+    code = int(data.get("errcode") or 0)
+    if code in (40001, 42001):
+        with contextlib.suppress(OSError):
+            os.remove(TOKEN_FILE)
+        data = _send(_get_token(force=True))
+        code = int(data.get("errcode") or 0)
+    if code:
+        raise WxError(code, str(data.get("errmsg") or ""))
+    return data
+
+
+def _wx_err_result(e):
+    code = int(getattr(e, "code", -1))
+    out = {"ok": False, "code": code,
+           "error": "微信接口错误 %s：%s" % (code, getattr(e, "msg", str(e)))}
+    hint = WX_HINTS.get(code, "")
+    if hint:
+        out["hint"] = hint
+        out["error"] += "（" + hint + "）"
+    return out
+
+
+def _draft_list(offset=0, count=20):
+    data = _wx_call("/cgi-bin/draft/batchget",
+                    body={"offset": int(offset), "count": int(count), "no_content": 1})
+    items = data.get("item") or []
+    out = []
+    for it in items:
+        c = it.get("content") or {}
+        news = c.get("news_item") or []
+        first = news[0] if news else {}
+        out.append({
+            "media_id": str(it.get("media_id") or ""),
+            "title": str(first.get("title") or ""),
+            "digest": str(first.get("digest") or ""),
+            "update_time": it.get("update_time") or c.get("update_time") or 0,
+            "url": str(first.get("url") or ""),
+        })
+    return {"total_count": int(data.get("total_count") or len(out)), "items": out}
+
+
+def _publish_list(offset=0, count=20):
+    data = _wx_call("/cgi-bin/freepublish/batchget",
+                    body={"offset": int(offset), "count": int(count), "no_content": 1})
+    items = data.get("item") or []
+    out = []
+    for it in items:
+        c = it.get("content") or {}
+        news = c.get("news_item") or []
+        first = news[0] if news else {}
+        out.append({
+            "article_id": str(it.get("article_id") or ""),
+            "title": str(first.get("title") or ""),
+            "url": str(first.get("url") or first.get("article_url") or ""),
+            "update_time": it.get("update_time") or 0,
+            "publish_status": it.get("publish_status"),
+            "idx": int(it.get("idx") or 1),
+        })
+    return {"total_count": int(data.get("total_count") or len(out)), "items": out}
+
+
+def _upload_image_raw(path, max_mb=1):
+    if not path or not os.path.exists(path):
+        raise WxError(-202, "图片文件不存在")
+    if os.path.getsize(path) > int(max_mb) * 1024 * 1024:
+        raise WxError(-203, "正文图片需小于 %dMB（请先压缩）" % int(max_mb))
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".gif", ".bmp"):
+        raise WxError(-205, "不支持的图片格式：%s（请用 PNG/JPG/GIF）" % ext)
+    with open(path, "rb") as f:
+        raw = f.read()
+    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else ("image/gif" if ext == ".gif" else "image/png")
+    data = _wx_call("/cgi-bin/media/uploadimg",
+                    files={"media": (os.path.basename(path), raw, mime)}, timeout=60)
+    url = str(data.get("url") or "")
+    if not url:
+        raise WxError(-204, "上传图片后没有拿到 url")
+    return url
+
+
+def _file_sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _resolve_local_image(src):
+    """本地图片路径（相对工作区或工作区内的绝对路径）→ 绝对路径或空串。"""
+    s = str(src or "").strip()
+    if not s or s.lower().startswith(("http://", "https://", "data:", "//")):
+        return ""
+    s = s.split("?", 1)[0].split("#", 1)[0]
+    return _safe_ws_path(s)
+
+
+def _upload_image(path, max_mb=1, use_cache=True):
+    if not path or not os.path.exists(path):
+        raise WxError(-202, "图片文件不存在")
+    sha = _file_sha(path)
+    cache = _load_json(IMAGE_CACHE_FILE, {}) if use_cache else {}
+    if not isinstance(cache, dict):
+        cache = {}
+    hit = cache.get(sha)
+    if isinstance(hit, dict) and hit.get("url"):
+        return hit["url"]
+    url = _upload_image_raw(path, max_mb=max_mb)
+    cache[sha] = {"url": url, "name": os.path.basename(path), "at": _now()}
+    with contextlib.suppress(OSError):
+        _save_json(IMAGE_CACHE_FILE, cache)
+    return url
+
+
+# ───────────────────────── 封面（PIL 模板） ─────────────────────────
+
+_FONT_FILES = [
+    r"C:\Windows\Fonts\msyhbd.ttc",
+    r"C:\Windows\Fonts\msyh.ttc",
+    r"C:\Windows\Fonts\simhei.ttf",
+    r"C:\Windows\Fonts\simsun.ttc",
+    "/System/Library/Fonts/PingFang.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+]
+
+_PALETTES = [
+    ((15, 32, 67), (37, 99, 235)),
+    ((24, 22, 52), (124, 58, 237)),
+    ((6, 40, 46), (13, 148, 136)),
+    ((44, 20, 30), (219, 39, 119)),
+    ((30, 30, 30), (245, 158, 11)),
+]
+
+
+def _font(size):
+    from PIL import ImageFont
+    for p in _FONT_FILES:
+        if os.path.exists(p):
+            try:
+                return ImageFont.truetype(p, size)
+            except Exception:  # noqa: BLE001
+                continue
+    try:
+        return ImageFont.load_default()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _wrap_lines(draw, text, font, max_w, max_lines=2):
+    text = str(text or "").strip()
+    lines, cur = [], ""
+    for ch in text:
+        if ch == "\n":
+            lines.append(cur)
+            cur = ""
+            continue
+        if cur and draw.textlength(cur + ch, font=font) > max_w:
+            lines.append(cur)
+            cur = ch
+        else:
+            cur += ch
+    if cur:
+        lines.append(cur)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1][:-1] + "…"
+    return lines
+
+
+def _make_cover(art, settings):
+    from PIL import Image, ImageDraw
+    W, H = 900, 383
+    seed = str(art.get("id") or art.get("title") or "")
+    h = int(hashlib.md5(seed.encode("utf-8")).hexdigest()[:8], 16)
+    c1, c2 = _PALETTES[h % len(_PALETTES)]
+    img = Image.new("RGB", (W, H), c1)
+    d = ImageDraw.Draw(img)
+    for y in range(H):
+        t = y / float(H - 1)
+        d.line([(0, y), (W, y)], fill=(int(c1[0] + (c2[0] - c1[0]) * t),
+                                        int(c1[1] + (c2[1] - c1[1]) * t),
+                                        int(c1[2] + (c2[2] - c1[2]) * t)))
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    od = ImageDraw.Draw(ov)
+    od.ellipse([W - 260, -120, W + 120, 260], fill=(255, 255, 255, 24))
+    od.ellipse([-140, H - 220, 200, H + 60], fill=(255, 255, 255, 18))
+    img = Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
+    d = ImageDraw.Draw(img)
+    text = str(art.get("cover_text") or art.get("title") or "未命名").strip()
+    n = len(text)
+    size = 62 if n <= 12 else (52 if n <= 20 else (44 if n <= 30 else 38))
+    font = _font(size)
+    lines = _wrap_lines(d, text, font, W - 140, 2) if font is not None else [text[:20]]
+    line_h = int(size * 1.35)
+    y0 = (H - line_h * len(lines)) // 2 - 12
+    for i, ln in enumerate(lines):
+        try:
+            w = d.textlength(ln, font=font)
+        except Exception:  # noqa: BLE001
+            w = size * len(ln)
+        d.text(((W - w) / 2, y0 + i * line_h), ln, font=font, fill=(255, 255, 255))
+    foot = str(settings.get("author") or "公众号").strip() or "公众号"
+    ff = _font(22)
+    if ff is not None:
+        try:
+            fw = d.textlength(foot, font=ff)
+            d.text(((W - fw) / 2, H - 52), foot, font=ff, fill=(214, 228, 255))
+        except Exception:  # noqa: BLE001
+            pass
+    os.makedirs(COVER_DIR, exist_ok=True)
+    path = os.path.join(COVER_DIR, "%s.png" % art["id"])
+    img.save(path, "PNG")
+    return path
+
+
+def _import_cover_image(art, src_path):
+    """本地图片 → 公众号封面尺寸 900×383（等比裁切居中）。"""
+    from PIL import Image
+    img = Image.open(src_path).convert("RGB")
+    W, H = 900, 383
+    sw, sh = img.size
+    scale = max(W / float(sw), H / float(sh))
+    nw, nh = max(1, int(sw * scale)), max(1, int(sh * scale))
+    img = img.resize((nw, nh))
+    left = (nw - W) // 2
+    top = (nh - H) // 2
+    img = img.crop((left, top, left + W, top + H))
+    os.makedirs(COVER_DIR, exist_ok=True)
+    path = os.path.join(COVER_DIR, "%s.png" % art["id"])
+    img.save(path, "PNG")
+    return path
+
+
+def _ensure_cover(art, settings, cover_path="", cover_text=None):
+    if cover_text is not None:
+        art["cover_text"] = str(cover_text or "").strip()[:40]
+    src = str(cover_path or "").strip()
+    if src:
+        full = _safe_ws_path(src)
+        if not full or not os.path.isfile(full):
+            raise ValueError("封面图片不存在，或不在工作区内：%s" % src)
+        art["cover_path"] = _import_cover_image(art, full)
+        art["thumb_media_id"] = ""
+        art["cover_uploaded"] = False
+        return art["cover_path"]
+    p = art.get("cover_path") or ""
+    if p and os.path.exists(p):
+        return p
+    if not settings.get("auto_cover", True):
+        return ""
+    p = _make_cover(art, settings)
+    art["cover_path"] = p
+    art["cover_uploaded"] = False
+    art["thumb_media_id"] = ""
+    return p
+
+
+def _data_url(path):
+    if not path or not os.path.exists(path):
+        return ""
+    ext = os.path.splitext(path)[1].lower()
+    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
+    try:
+        with open(path, "rb") as f:
+            b = f.read()
+    except OSError:
+        return ""
+    if len(b) > 4 * 1024 * 1024:
+        return ""
+    return "data:%s;base64,%s" % (mime, base64.b64encode(b).decode("ascii"))
+
+
+def _upload_cover_file(path):
+    if not path or not os.path.exists(path):
+        raise WxError(-200, "封面文件不存在，请先生成或上传封面")
+    if os.path.getsize(path) > 2 * 1024 * 1024:
+        raise WxError(40009, "封面图片超过 2MB 上限")
+    with open(path, "rb") as f:
+        raw = f.read()
+    ext = os.path.splitext(path)[1].lower()
+    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
+    data = _wx_call("/cgi-bin/material/add_material", params={"type": "image"},
+                    files={"media": (os.path.basename(path), raw, mime)}, timeout=60)
+    mid = str(data.get("media_id") or "")
+    if not mid:
+        raise WxError(-201, "上传封面后没有拿到 media_id")
+    return mid
+
+
+def _ensure_thumb(art, settings):
+    p = _ensure_cover(art, settings)
+    if not p or not os.path.exists(p):
+        raise WxError(-200, "没有封面：请上传封面图或开启「自动生成封面」")
+    sha = _file_sha(p)
+    if art.get("thumb_media_id") and art.get("cover_hash") == sha:
+        return p, art["thumb_media_id"]
+    mid = _upload_cover_file(p)
+    art["thumb_media_id"] = mid
+    art["cover_hash"] = sha
+    art["cover_uploaded"] = True
+    return p, mid
+
+
+# ───────────────────────── 排版 / 体检 ─────────────────────────
+
+def _md_to_html(md, theme=None, settings=None):
+    """兼容旧测试/调用：只返回 HTML 字符串。"""
+    res = render_mod.render_article({"content_md": md, "title": ""}, theme=theme, settings=settings)
+    return res.get("html") or ""
+
+
+def _article_html(art, settings, theme=None):
+    res = render_mod.render_article(art, theme=theme or art.get("theme"), settings=settings)
+    return res.get("html") or ""
+
+
+def _quick_stats(art, settings=None):
+    content = art.get("content_md") or art.get("content") or ""
+    rendered = render_mod.render_article(art, settings=settings)
+    return {
+        "chars": int(rendered.get("chars") or 0),
+        "html_chars": int(rendered.get("html_chars") or 0),
+        "outline_count": len(rendered.get("outline") or []),
+        "image_count": len(render_mod.local_image_srcs(content)),
+        "title_len": len(str(art.get("title") or "")),
+        "digest_len": len(str(art.get("digest") or "")),
+    }
+
+
+def _image_data_uri(path, max_bytes=4 * 1024 * 1024):
+    if not path or not os.path.isfile(path):
+        return ""
+    try:
+        if os.path.getsize(path) > max_bytes:
+            return ""
+        with open(path, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return ""
+    ext = os.path.splitext(path)[1].lower()
+    mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp"}.get(ext, "image/png")
+    return "data:%s;base64,%s" % (mime, base64.b64encode(raw).decode("ascii"))
+
+
+def _preview_html_with_local_images(html, content_md, s=None):
+    """仅用于手机预览：把尚未上传的本地图片临时内嵌为 data URL，排版与最终 HTML 完全同一份。"""
+    out = str(html or "")
+    for src in render_mod.local_image_srcs(content_md):
+        full = _resolve_local_image(src)
+        uri = _image_data_uri(full)
+        if not uri:
+            continue
+        for needle in {src, html_mod.escape(src, quote=True)}:
+            out = out.replace('src="%s"' % needle, 'src="%s"' % uri)
+    return out
+
+
+def _preflight(art, s, *, for_publish=False):
+    """确定性发布前体检（不调 AI、不调微信）。"""
+    rendered = render_mod.render_article(art, settings=s)
+    if not rendered.get("ok"):
+        return {"ok": False, "errors": [rendered.get("error") or "排版失败"], "warnings": [],
+                "stats": {}, "outline": [], "theme": rendered.get("theme") or s.get("default_theme"),
+                "html_chars": 0}
+    title = str(art.get("title") or "").strip()
+    digest = str(art.get("digest") or "").strip()
+    content = str(art.get("content_md") or art.get("content") or "")
+    html = rendered.get("html") or ""
+    errors, warnings = [], []
+    if not title:
+        errors.append("标题不能为空")
+    if len(title) > MAX_TITLE_CHARS:
+        errors.append("标题超过公众号 %d 字上限（当前 %d 字）" % (MAX_TITLE_CHARS, len(title)))
+    if not content.strip():
+        errors.append("正文不能为空")
+    if len(html) > MAX_HTML_CHARS:
+        errors.append("正文 HTML 长度 %d 超过公众号 %d 字符上限（请精简正文或减少长链接/装饰）" % (len(html), MAX_HTML_CHARS))
+    if len(digest) > MAX_DIGEST_CHARS:
+        errors.append("摘要超过公众号 %d 字上限（当前 %d 字）" % (MAX_DIGEST_CHARS, len(digest)))
+    if not digest:
+        warnings.append("摘要为空：建议填写，或在设置开启「摘要为空时自动截取正文」")
+    has_cover = bool((art.get("cover_path") and os.path.exists(art.get("cover_path") or "")) or art.get("thumb_media_id"))
+    if not has_cover:
+        if s.get("auto_cover", True):
+            warnings.append("尚未生成封面：存草稿/发布时会自动生成 900×383 模板封面")
+        else:
+            (errors if for_publish else warnings).append("没有封面：请上传封面图或开启「自动生成封面」")
+    # 正文图片
+    for src in render_mod.local_image_srcs(content):
+        full = _resolve_local_image(src)
+        if not full or not os.path.isfile(full):
+            errors.append("正文图片不存在或不在工作区内：%s" % src)
+        elif not s.get("auto_upload_images", True):
+            errors.append("正文含本地图片但已关闭自动上传：%s" % src)
+        else:
+            warnings.append("本地图片将在存草稿/发布时自动上传：%s" % os.path.basename(src))
+    for m in re.finditer(r"!\[[^\]]*\]\((https?://[^)\s]+)", content):
+        warnings.append("外链图片可能无法在公众号显示，建议下载到工作区后使用本地图片：%s" % m.group(1)[:80])
+    warnings.extend(rendered.get("warnings") or [])
+    stats = {
+        "title_len": len(title), "digest_len": len(digest),
+        "chars": int(rendered.get("chars") or 0), "html_chars": len(html),
+        "outline_count": len(rendered.get("outline") or []),
+        "image_count": len(render_mod.local_image_srcs(content)),
+    }
+    return {
+        "ok": not errors, "errors": errors, "warnings": warnings, "stats": stats,
+        "outline": rendered.get("outline") or [], "theme": rendered.get("theme"),
+        "theme_name": rendered.get("theme_name"), "html_chars": len(html),
+        "rendered": rendered,
+    }
+
+
+def _public_preflight(pf):
+    return {k: v for k, v in (pf or {}).items() if k != "rendered"}
+
+
+# ───────────────────────── 图片上传 / 草稿 / 发布 ─────────────────────────
+
+def _prepare_article_images(ctx, art, s):
+    content = art.get("content_md") or ""
+    srcs = render_mod.local_image_srcs(content)
+    if not srcs:
+        return {"ok": True, "uploaded": 0, "errors": []}
+    if not s.get("auto_upload_images", True):
+        return {"ok": False, "error": "正文含本地图片但已关闭自动上传：%s" % srcs[0]}
+    errors, uploaded, mapping = [], 0, {}
+    max_mb = int(s.get("upload_image_max_mb") or 1)
+    for src in srcs:
+        full = _resolve_local_image(src)
+        if not full or not os.path.isfile(full):
+            errors.append("%s（文件不存在或不在工作区）" % src)
+            continue
+        try:
+            url = _upload_image(full, max_mb=max_mb)
+        except WxError as e:
+            errors.append("%s（%s）" % (src, getattr(e, "msg", str(e))))
+            continue
+        except Exception as e:  # noqa: BLE001
+            errors.append("%s（%s: %s）" % (src, type(e).__name__, e))
+            continue
+        mapping[src] = url
+        uploaded += 1
+    if errors:
+        return {"ok": False, "error": "正文图片上传失败：" + "；".join(errors[:4]), "errors": errors}
+    new_content = content
+    images = art.setdefault("images", [])
+    for src, url in mapping.items():
+        new_content = new_content.replace(src, url)
+        entry = {"src": src, "wechat_url": url, "name": os.path.basename(src), "uploaded_at": _now()}
+        images[:] = [x for x in images if isinstance(x, dict) and x.get("src") != src]
+        images.append(entry)
+    art["content_md"] = new_content
+    art["content"] = new_content
+    if mapping:
+        _log(ctx, "正文图片已上传 %d 张" % uploaded)
+    return {"ok": True, "uploaded": uploaded, "errors": []}
+
+
+def _article_payload(art, s, html, thumb_media_id):
+    return {
+        "title": str(art.get("title") or "未命名")[:MAX_TITLE_CHARS],
+        "author": str(art.get("author") or s.get("author") or "")[:16],
+        "digest": str(art.get("digest") or "")[:MAX_DIGEST_CHARS],
+        "content": html,
+        "content_source_url": str(art.get("content_source_url") or "")[:200],
+        "thumb_media_id": thumb_media_id,
+        "need_open_comment": 1 if s.get("open_comment", True) else 0,
+        "only_fans_can_comment": 1 if s.get("only_fans_can_comment", False) else 0,
+    }
+
+
+def _do_create_draft(ctx, art, s, force_new=False):
+    """新建或更新公众号草稿：自动上传正文图 → 封面 → draft/add / draft/update。"""
+    try:
+        if not str(art.get("title") or "").strip():
+            return {"ok": False, "error": "标题不能为空"}
+        if not str(art.get("content_md") or art.get("content") or "").strip():
+            return {"ok": False, "error": "正文不能为空"}
+        if not art.get("digest") and s.get("auto_digest"):
+            art["digest"] = _plain(art.get("content_md") or "")[: int(s.get("digest_max") or MAX_DIGEST_CHARS)]
+        pf = _preflight(art, s, for_publish=False)
+        hard_errors = [e for e in pf["errors"] if not e.startswith("没有封面")]
+        if hard_errors:
+            return {"ok": False, "error": "；".join(hard_errors), "preflight": _public_preflight(pf)}
+        up = _prepare_article_images(ctx, art, s)
+        if not up.get("ok"):
+            return {"ok": False, "error": up.get("error") or "正文图片上传失败"}
+        rendered = render_mod.render_article(art, settings=s)
+        if not rendered.get("ok"):
+            return {"ok": False, "error": rendered.get("error") or "排版失败"}
+        html = rendered.get("html") or ""
+        if len(html) > MAX_HTML_CHARS:
+            return {"ok": False, "error": "正文 HTML 长度 %d 超过公众号 2 万字符上限，请精简正文" % len(html)}
+        try:
+            _p, thumb = _ensure_thumb(art, s)
+        except WxError as e:
+            return _wx_err_result(e)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        art["content_html"] = html
+        payload = _article_payload(art, s, html, thumb)
+        old_mid = str(art.get("media_id") or "")
+        updated = False
+        if old_mid and not force_new:
+            try:
+                _wx_call("/cgi-bin/draft/update",
+                         body={"media_id": old_mid, "index": 0, "articles": payload})
+                updated = True
+                art["media_id"] = old_mid
+                _add_history(art, "更新草稿箱", "media_id=" + old_mid)
+                _log(ctx, "更新草稿箱：%s → %s" % (art.get("title"), old_mid))
+            except WxError as e:
+                if int(getattr(e, "code", 0)) == 40007:
+                    art["media_id"] = ""
+                    art["publish_message"] = "草稿 media_id 已失效，已重新创建草稿"
+                    old_mid = ""
+                else:
+                    raise
+        if not updated:
+            data = _wx_call("/cgi-bin/draft/add", body={"articles": [payload]})
+            mid = str(data.get("media_id") or "")
+            if not mid:
+                return {"ok": False, "error": "draft/add 未返回 media_id"}
+            art["media_id"] = mid
+            _add_history(art, "存入草稿箱", "media_id=" + mid)
+            _log(ctx, "存入草稿箱：%s → %s" % (art.get("title"), mid))
+        art["status"] = "wechat_draft"
+        art["dirty"] = False
+        art["draft_updated_at"] = _now()
+        if not art.get("_draft_inline"):
+            _save_article(art, s)
+        else:
+            _save_article(art, s)
+            art.pop("_draft_inline", None)
+        return {"ok": True, "media_id": art["media_id"], "updated": bool(updated),
+                "created": not updated, "article": _article_full(art, s),
+                "html_chars": len(html)}
+    except WxError as e:
+        return _wx_err_result(e)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _do_publish(ctx, art, s, confirm=False):
+    pf = _preflight(art, s, for_publish=True)
+    if not confirm:
+        return {"ok": False, "needs_confirm": True,
+                "error": "正式发布必须显式传 confirm=true（当前仅返回发布前体检结果）",
+                "preflight": _public_preflight(pf)}
+    if not pf.get("ok"):
+        return {"ok": False, "error": "发布前体检未通过：" + "；".join(pf.get("errors") or []),
+                "preflight": _public_preflight(pf)}
+    if not art.get("media_id") or art.get("dirty") or not art.get("thumb_media_id"):
+        dr = _do_create_draft(ctx, art, s)
+        if not dr.get("ok"):
+            return {"ok": False, "error": "同步草稿失败：" + str(dr.get("error") or ""), "draft": dr}
+    if not art.get("media_id"):
+        return {"ok": False, "error": "还没有存入草稿箱：请先存草稿"}
+    try:
+        data = _wx_call("/cgi-bin/freepublish/submit", body={"media_id": art["media_id"]})
+        art["publish_id"] = str(data.get("publish_id") or "")
+        art["status"] = "publishing"
+        art["publish_message"] = "已提交发布，等待微信处理"
+        _add_history(art, "提交发布", "publish_id=" + art["publish_id"])
+        _save_article(art, s)
+        _log(ctx, "提交发布：%s → %s" % (art.get("title"), art["publish_id"]))
+        return {"ok": True, "publish_id": art["publish_id"], "article": _article_full(art, s)}
+    except WxError as e:
+        return _wx_err_result(e)
+
+
+def _workspace_dir():
+    for k in ("WHALETALK_WORKSPACE_DIR", "WHALETALK_WORKSPACE"):
+        v = os.environ.get(k)
+        if v and os.path.isdir(v):
+            return os.path.abspath(v)
+    cand = os.path.join(os.path.dirname(os.path.dirname(DATA_DIR)), "workspace")
+    if os.path.isdir(cand):
+        return os.path.abspath(cand)
+    return os.path.abspath(DATA_DIR)
+
+
+def _export_dir(settings=None):
+    s = settings or _load_settings()
+    custom = str(s.get("export_dir") or "").strip()
+    if custom:
+        return custom if os.path.isabs(custom) else os.path.join(_workspace_dir(), custom)
+    return os.path.join(_workspace_dir(), "wechat_pub_exports")
+
+
+def _safe_ws_path(p):
+    if not p:
+        return ""
+    base = _workspace_dir()
+    full = os.path.abspath(p if os.path.isabs(p) else os.path.join(base, p))
+    if full == base or full.startswith(base + os.sep):
+        return full
+    return ""
+
+
+def _guard(fn):
+    def wrapper(ctx, args):
+        try:
+            return fn(ctx, args if isinstance(args, dict) else {})
+        except WxError as e:
+            return _wx_err_result(e)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        except Exception as e:  # noqa: BLE001 - 动作级兜底：不让单个异常打崩 worker
+            with contextlib.suppress(Exception):
+                _log(ctx, "动作 %s 异常：%s: %s" % (getattr(ctx, "action", "?"), type(e).__name__, e), "error")
+            return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+    wrapper.__name__ = getattr(fn, "__name__", "action")
+    return wrapper
+
+
+# ───────────────────────── actions：配置 / 主题 ─────────────────────────
+
+@plugin.action("get_settings")
+@_guard
+def action_get_settings(ctx, args):
+    s = _load_settings()
+    pub = dict(s)
+    pub["appsecret"] = _mask_secret(s["appsecret"])
+    return {"ok": True, "settings": pub, "has_appsecret": bool(s["appsecret"]),
+            "theme_id": s["default_theme"]}
+
+
+@plugin.action("save_settings")
+@_guard
+def action_save_settings(ctx, args):
+    cur = _load_settings()
+    before = (cur["appid"], cur["appsecret"])
+    for key in ("appid", "author", "export_dir"):
+        if key in args and args.get(key) is not None:
+            cur[key] = str(args.get(key) or "").strip()
+    if "appsecret" in args:
+        sec = str(args.get("appsecret") or "").strip()
+        if sec and "*" not in sec:
+            cur["appsecret"] = sec
+    if "default_theme" in args:
+        tid = str(args.get("default_theme") or "").strip().lower()
+        if tid in render_mod.THEMES:
+            cur["default_theme"] = tid
+    for key in ("open_comment", "only_fans_can_comment", "auto_digest",
+                "auto_upload_images", "auto_cover"):
+        if key in args:
+            cur[key] = _bool(args.get(key), bool(cur.get(key)))
+    for key in ("digest_max", "upload_image_max_mb", "cover_text_max", "version_keep"):
+        if key in args and args.get(key) not in (None, ""):
+            cur[key] = args.get(key)
+    cur = _load_settings_from_dict(cur)
+    with contextlib.suppress(OSError):
+        os.makedirs(DATA_DIR, exist_ok=True)
+    _save_json(SETTINGS_FILE, {k: cur.get(k) for k in DEFAULT_SETTINGS})
+    cur = _load_settings()
+    if (cur["appid"], cur["appsecret"]) != before:
+        with contextlib.suppress(OSError):
+            os.remove(TOKEN_FILE)
+    _log(ctx, "设置已保存")
+    pub = dict(cur)
+    pub["appsecret"] = _mask_secret(cur["appsecret"])
+    return {"ok": True, "settings": pub, "has_appsecret": bool(cur["appsecret"])}
+
+
+def _load_settings_from_dict(d):
+    out = dict(DEFAULT_SETTINGS)
+    out.update(d or {})
+    tid = str(out.get("default_theme") or render_mod.DEFAULT_THEME).strip().lower()
+    out["default_theme"] = tid if tid in render_mod.THEMES else render_mod.DEFAULT_THEME
+    out["digest_max"] = _int_setting(out.get("digest_max"), 120, 10, MAX_DIGEST_CHARS)
+    out["upload_image_max_mb"] = _int_setting(out.get("upload_image_max_mb"), 1, 1, 10)
+    out["cover_text_max"] = _int_setting(out.get("cover_text_max"), 14, 2, 40)
+    out["version_keep"] = _int_setting(out.get("version_keep"), 10, 1, 50)
+    for k in ("open_comment", "only_fans_can_comment", "auto_digest", "auto_upload_images", "auto_cover"):
+        out[k] = bool(out.get(k))
+    return out
+
+
+@plugin.action("check_connection")
+@_guard
+def action_check_connection(ctx, args):
+    try:
+        _get_token(force=True)
+        data = _wx_call("/cgi-bin/draft/count", method="GET")
+        cnt = data.get("total_count", data.get("count", 0))
+        try:
+            cnt = int(cnt)
+        except (TypeError, ValueError):
+            cnt = 0
+        _log(ctx, "连接测试成功：草稿 %d 篇" % cnt)
+        return {"ok": True, "draft_count": cnt, "message": "连接成功，草稿箱现有 %d 篇草稿" % cnt}
+    except WxError as e:
+        return _wx_err_result(e)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "网络请求失败：%s: %s" % (type(e).__name__, e),
+                "hint": "检查本机网络或代理设置"}
+
+
+@plugin.action("list_themes")
+@_guard
+def action_list_themes(ctx, args):
+    s = _load_settings()
+    return {"ok": True, "themes": render_mod.THEME_META, "default": s["default_theme"]}
+
+
+# ───────────────────────── actions：文章 ─────────────────────────
+
+@plugin.action("list_articles")
+@_guard
+def action_list_articles(ctx, args):
+    items = _list_articles()
+    kw = str(args.get("keyword") or "").strip().lower()
+    st = str(args.get("status") or "").strip().lower()
+    if kw:
+        items = [x for x in items if kw in (x.get("title") or "").lower() or kw in (x.get("digest") or "").lower()]
+    if st:
+        items = [x for x in items if x.get("status") == st]
+    return {"ok": True, "articles": items, "count": len(items)}
+
+
+@plugin.action("get_article")
+@_guard
+def action_get_article(ctx, args):
+    art = _load_article(args.get("id"))
+    if not art:
+        return {"ok": False, "error": "文章不存在"}
+    s = _load_settings()
+    return {"ok": True, "article": _article_full(art, s)}
+
+
+@plugin.action("save_article")
+@_guard
+def action_save_article(ctx, args):
+    s = _load_settings()
+    aid = str(args.get("id") or "").strip()
+    art = _load_article(aid) if aid else None
+    is_new = art is None
+    if is_new:
+        fields = _fields_from_args(args, s)
+        title = str(fields.get("title") or "").strip()
+        content = str(fields.get("content_md") or "")
+        if not title:
+            return {"ok": False, "error": "缺少标题：请传 title，或让正文首行是 # 标题，或传 path"}
+        if not content.strip():
+            return {"ok": False, "error": "缺少正文：请传 content（Markdown）或 path"}
+        art = _new_article(fields, s)
+        _add_history(art, "创建文章", fields.get("path") or "inline")
+    else:
+        if "path" in args and str(args.get("path") or "").strip():
+            fields = _fields_from_args({"path": args.get("path")}, s)
+            for k in ("title", "content_md", "digest", "author", "theme"):
+                if fields.get(k):
+                    art[k] = fields[k]
+        for src_key, dst in (("content_md", "content_md"), ("content", "content_md")):
+            if src_key in args and args.get(src_key) is not None:
+                art[dst] = str(args.get(src_key) or "")
+        # 去掉与标题重复的首个 # 标题
+        title_now = str(args.get("title") if args.get("title") is not None else art.get("title") or "").strip()
+        if title_now and art.get("content_md"):
+            art["content_md"] = render_mod.strip_leading_title(art["content_md"], title_now)
+        for key in ("title", "digest", "author", "cover_text", "cover_path", "content_source_url"):
+            if key in args and args.get(key) is not None:
+                art[key] = str(args.get(key) or "").strip()
+        if "theme" in args and args.get("theme") is not None:
+            tid = str(args.get("theme") or "").strip().lower()
+            if tid and tid not in render_mod.THEMES:
+                return {"ok": False, "error": "未知主题：%s（可用：%s）" % (tid, "、".join(render_mod.THEMES))}
+            art["theme"] = tid or s["default_theme"]
+    if not str(art.get("title") or "").strip():
+        return {"ok": False, "error": "标题不能为空"}
+    art["title"] = str(art.get("title") or "").strip()[:80]
+    art["digest"] = str(art.get("digest") or "").strip()[:MAX_DIGEST_CHARS]
+    if not art["digest"] and s.get("auto_digest"):
+        art["digest"] = _plain(art.get("content_md") or "")[: int(s.get("digest_max") or MAX_DIGEST_CHARS)]
+    if art.get("theme") not in render_mod.THEMES:
+        art["theme"] = s["default_theme"]
+    _save_article(art, s)
+    _log(ctx, ("新建" if is_new else "保存") + "文章：%s（%s）" % (art["title"], art["id"]))
+    return {"ok": True, "is_new": is_new, "article": _article_full(art, s)}
+
+
+@plugin.action("delete_article")
+@_guard
+def action_delete_article(ctx, args):
+    aid = str(args.get("id") or "").strip()
+    p = _article_path(aid)
+    if not p or not os.path.exists(p):
+        return {"ok": False, "error": "文章不存在"}
+    try:
+        os.remove(p)
+    except OSError as e:
+        return {"ok": False, "error": str(e)}
+    cp = os.path.join(COVER_DIR, aid + ".png")
+    if os.path.exists(cp):
+        with contextlib.suppress(OSError):
+            os.remove(cp)
+    _log(ctx, "删除文章：%s" % aid)
+    return {"ok": True}
+
+
+@plugin.action("list_versions")
+@_guard
+def action_list_versions(ctx, args):
+    art = _load_article(args.get("id"))
+    if not art:
+        return {"ok": False, "error": "文章不存在"}
+    s = _load_settings()
+    vdir = os.path.join(ARTICLE_DIR, "versions", art["id"])
+    out = []
+    if os.path.isdir(vdir):
+        for fn in sorted([f for f in os.listdir(vdir) if f.endswith(".json")], reverse=True)[: int(s.get("version_keep") or 10)]:
+            d = _load_json(os.path.join(vdir, fn), {}) or {}
+            snap = d.get("snapshot") or {}
+            out.append({"file": fn, "at": d.get("at") or "", "title": snap.get("title") or "",
+                        "theme": snap.get("theme") or "",
+                        "chars": len(_plain(snap.get("content_md") or ""))})
+    return {"ok": True, "versions": out}
+
+
+@plugin.action("restore_version")
+@_guard
+def action_restore_version(ctx, args):
+    art = _load_article(args.get("id"))
+    fn = os.path.basename(str(args.get("file") or ""))
+    if not art or not fn.endswith(".json"):
+        return {"ok": False, "error": "参数不合法"}
+    d = _load_json(os.path.join(ARTICLE_DIR, "versions", art["id"], fn), None)
+    snap = d.get("snapshot") if isinstance(d, dict) else None
+    if not isinstance(snap, dict):
+        return {"ok": False, "error": "版本不存在"}
+    for k in ("title", "digest", "content_md", "theme", "author", "cover_text", "cover_path"):
+        if k in snap and snap[k] is not None:
+            art[k] = snap[k]
+    if art.get("theme") not in render_mod.THEMES:
+        art["theme"] = _load_settings()["default_theme"]
+    _add_history(art, "恢复历史版本", fn)
+    _save_article(art)
+    _log(ctx, "恢复历史版本：%s → %s" % (art.get("id"), fn))
+    return {"ok": True, "article": _article_full(art)}
+
+
+@plugin.action("record_metrics")
+@_guard
+def action_record_metrics(ctx, args):
+    art = _load_article(args.get("id"))
+    if not art:
+        return {"ok": False, "error": "文章不存在"}
+    m = {}
+    for k in ("reads", "likes", "wow", "shares", "follows", "opens", "finish_rate"):
+        if k in args and args.get(k) not in (None, ""):
+            try:
+                m[k] = float(args.get(k))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "%s 需为数字" % k}
+    if not m:
+        return {"ok": False, "error": "至少提供一个指标（reads/likes/wow/shares/follows/opens/finish_rate）"}
+    art.setdefault("metrics", {}).update(m)
+    art["metrics"].update({"recorded_at": _now()})
+    _save_article(art)
+    return {"ok": True, "metrics": art["metrics"]}
+
+
+# ───────────────────────── actions：排版 / 预览 / 体检 ─────────────────────────
+
+@plugin.action("get_html")
+@_guard
+def action_get_html(ctx, args):
+    s = _load_settings()
+    art = _resolve_article_args(args, s) if (args.get("id") or args.get("content") is not None or args.get("content_md") is not None or args.get("path")) else {
+        "title": args.get("title") or "", "digest": args.get("digest") or "",
+        "content_md": args.get("content") or args.get("content_md") or "", "theme": args.get("theme") or s["default_theme"]}
+    theme = str(args.get("theme") or "").strip().lower() or None
+    if theme and theme not in render_mod.THEMES:
+        return {"ok": False, "error": "未知主题：%s" % theme}
+    if art.get("theme") not in render_mod.THEMES:
+        art["theme"] = theme or s.get("default_theme") or render_mod.DEFAULT_THEME
+    res = render_mod.render_article(art, theme=theme, settings=s)
+    if not res.get("ok"):
+        return {"ok": False, "error": res.get("error") or "排版失败"}
+    html = res.get("html") or ""
+    return {"ok": True, "html": html,
+            "preview_html": _preview_html_with_local_images(html, art.get("content_md") or "", s),
+            "title": art.get("title") or "", "author": str(art.get("author") or s.get("author") or ""),
+            "digest": art.get("digest") or "",
+            "theme": res.get("theme"), "theme_name": res.get("theme_name"),
+            "outline": res.get("outline") or [], "plain_text": res.get("plain_text") or "",
+            "warnings": res.get("warnings") or [], "chars": res.get("chars") or 0,
+            "html_chars": len(html)}
+
+
+@plugin.action("check_article")
+@_guard
+def action_check_article(ctx, args):
+    s = _load_settings()
+    art = _resolve_article_args(args, s)
+    pf = _preflight(art, s, for_publish=_bool(args.get("for_publish"), False))
+    out = _public_preflight(pf)
+    out.update({"ok": True, "passed": bool(pf.get("ok")), "preflight_ok": bool(pf.get("ok"))})
+    return out
+
+
+# ───────────────────────── actions：封面 / 图片 ─────────────────────────
+
+@plugin.action("make_cover")
+@_guard
+def action_make_cover(ctx, args):
+    s = _load_settings()
+    aid = str(args.get("id") or "").strip()
+    art = _load_article(aid) if aid else None
+    cover_path = str(args.get("cover_path") or "").strip()
+    if art is None:
+        if not aid:
+            return {"ok": False, "error": "文章不存在，请先保存"}
+        return {"ok": False, "error": "文章不存在，请先保存"}
+    try:
+        p = _ensure_cover(art, s, cover_path=cover_path,
+                          cover_text=args.get("cover_text") if "cover_text" in args else None)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    if not p:
+        return {"ok": False, "error": "没有生成封面（请检查封面图或开启自动封面）"}
+    art["thumb_media_id"] = ""
+    art["cover_uploaded"] = False
+    art["cover_hash"] = ""
+    _add_history(art, "更新封面", os.path.basename(p))
+    _save_article(art, s)
+    return {"ok": True, "cover_data_url": _data_url(p), "article": _article_full(art, s)}
+
+
+@plugin.action("upload_image")
+@_guard
+def action_upload_image(ctx, args):
+    s = _load_settings()
+    path = str(args.get("path") or "").strip()
+    full = _safe_ws_path(path)
+    if not full or not os.path.exists(full):
+        return {"ok": False, "error": "图片不存在，或不在工作区内：" + path}
+    url = _upload_image(full, max_mb=int(s.get("upload_image_max_mb") or 1))
+    _log(ctx, "上传正文图片：%s" % os.path.basename(full))
+    return {"ok": True, "url": url, "markdown": "![](%s)" % url}
+
+
+@plugin.action("upload_images")
+@_guard
+def action_upload_images(ctx, args):
+    s = _load_settings()
+    raw = args.get("paths") or args.get("path") or []
+    if isinstance(raw, str):
+        raw = [x.strip() for x in re.split(r"[\n,，]+", raw) if x.strip()]
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return {"ok": False, "error": "paths 必须是非空数组"}
+    results, failed = [], 0
+    for p in raw[:50]:
+        full = _safe_ws_path(str(p or "").strip())
+        if not full or not os.path.isfile(full):
+            failed += 1
+            results.append({"path": str(p), "ok": False, "error": "文件不存在或不在工作区内"})
+            continue
+        try:
+            url = _upload_image(full, max_mb=int(s.get("upload_image_max_mb") or 1))
+            results.append({"path": str(p), "ok": True, "url": url, "markdown": "![](%s)" % url})
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            results.append({"path": str(p), "ok": False, "error": getattr(e, "msg", str(e))})
+    _log(ctx, "批量上传图片：成功 %d，失败 %d" % (len(results) - failed, failed))
+    return {"ok": failed == 0, "results": results, "failed": failed,
+            "error": ("%d 张图片上传失败" % failed) if failed else ""}
+
+
+# ───────────────────────── actions：草稿 / 发布 ─────────────────────────
+
+@plugin.action("create_draft")
+@_guard
+def action_create_draft(ctx, args):
+    s = _load_settings()
+    art = _resolve_article_args(args, s)
+    if args.get("id") is None and args.get("article_id") is None:
+        # 内联内容：先落本地文章再存草稿
+        _save_article(art, s)
+    return _do_create_draft(ctx, art, s, force_new=_bool(args.get("force_new"), False))
+
+
+@plugin.action("update_draft")
+@_guard
+def action_update_draft(ctx, args):
+    s = _load_settings()
+    art = _load_article(args.get("id"))
+    if not art:
+        return {"ok": False, "error": "文章不存在"}
+    if not art.get("media_id"):
+        return {"ok": False, "error": "这篇文章还没有草稿，请先用 create_draft 新建草稿"}
+    return _do_create_draft(ctx, art, s, force_new=False)
+
+
+@plugin.action("publish")
+@_guard
+def action_publish(ctx, args):
+    s = _load_settings()
+    art = _load_article(args.get("id"))
+    if not art:
+        return {"ok": False, "error": "文章不存在"}
+    confirm = args.get("confirm") is True or str(args.get("confirm") or "").strip().lower() in ("1", "true", "yes")
+    return _do_publish(ctx, art, s, confirm=confirm)
+
+
+@plugin.action("publish_status")
+@_guard
+def action_publish_status(ctx, args):
+    art = _load_article(args.get("id"))
+    if not art:
+        return {"ok": False, "error": "文章不存在"}
+    if not art.get("publish_id"):
+        return {"ok": True, "article": _article_full(art), "note": "尚未提交发布"}
+    try:
+        data = _wx_call("/cgi-bin/freepublish/get", body={"publish_id": art["publish_id"]})
+        try:
+            st = int(data.get("publish_status"))
+        except (TypeError, ValueError):
+            st = -1
+        status, msg = PUB_STATUS.get(st, ("publishing", "发布状态 %s" % st))
+        art["status"] = status
+        art["publish_message"] = msg
+        detail = data.get("article_detail") or {}
+        items = detail.get("item") if isinstance(detail, dict) else None
+        if isinstance(items, list) and items:
+            url = items[0].get("article_url") or ""
+            if url:
+                art["article_url"] = url
+            aid = items[0].get("article_id") or ""
+            if aid:
+                art["article_id"] = str(aid)
+        if status == "published" and not art.get("published_at"):
+            art["published_at"] = _now()
+        _add_history(art, "刷新发布状态", "%s %s" % (st, msg))
+        _save_article(art)
+        return {"ok": True, "status": status, "status_label": STATUS_LABEL.get(status, status),
+                "message": msg, "article": _article_full(art)}
+    except WxError as e:
+        return _wx_err_result(e)
+
+
+@plugin.action("draft_list")
+@_guard
+def action_draft_list(ctx, args):
+    try:
+        offset = int(args.get("offset") or 0)
+        count = int(args.get("count") or 20)
+    except (TypeError, ValueError):
+        offset, count = 0, 20
+    data = _draft_list(offset, count)
+    by_media = {a.get("media_id"): a.get("id") for a in _list_articles_sorted() if a.get("media_id")}
+    for it in data["items"]:
+        it["local_id"] = by_media.get(it.get("media_id") or "", "")
+    return {"ok": True, "total_count": data["total_count"], "items": data["items"]}
+
+
+@plugin.action("draft_delete")
+@_guard
+def action_draft_delete(ctx, args):
+    mid = str(args.get("media_id") or "").strip()
+    if not mid:
+        return {"ok": False, "error": "media_id 必填"}
+    _wx_call("/cgi-bin/draft/delete", body={"media_id": mid})
+    for a in _list_articles_sorted():
+        if a.get("media_id") == mid:
+            a["media_id"] = ""
+            a["status"] = "local" if a.get("status") == "wechat_draft" else a.get("status")
+            _save_article(a)
+            break
+    _log(ctx, "删除草稿：%s" % mid)
+    return {"ok": True}
+
+
+@plugin.action("publish_list")
+@_guard
+def action_publish_list(ctx, args):
+    try:
+        offset = int(args.get("offset") or 0)
+        count = int(args.get("count") or 20)
+    except (TypeError, ValueError):
+        offset, count = 0, 20
+    data = _publish_list(offset, count)
+    by_url = {a.get("article_url"): a.get("id") for a in _list_articles_sorted() if a.get("article_url")}
+    for it in data["items"]:
+        it["local_id"] = by_url.get(it.get("url") or "", "")
+    return {"ok": True, "total_count": data["total_count"], "items": data["items"]}
+
+
+@plugin.action("publish_delete")
+@_guard
+def action_publish_delete(ctx, args):
+    article_id = str(args.get("article_id") or "").strip()
+    if not article_id:
+        return {"ok": False, "error": "article_id 必填"}
+    try:
+        idx = int(args.get("index") or 1)
+    except (TypeError, ValueError):
+        idx = 1
+    _wx_call("/cgi-bin/freepublish/delete", body={"article_id": article_id, "index": idx})
+    _log(ctx, "删除已发布文章：%s" % article_id)
+    return {"ok": True}
+
+
+@plugin.action("material_count")
+@_guard
+def action_material_count(ctx, args):
+    data = _wx_call("/cgi-bin/material/get_materialcount", method="GET")
+    out = {}
+    for k in ("image_count", "voice_count", "video_count", "news_count"):
+        try:
+            out[k] = int(data.get(k) or 0)
+        except (TypeError, ValueError):
+            out[k] = 0
+    return {"ok": True, "counts": out}
+
+
+# ───────────────────────── actions：导出 / 导入 ─────────────────────────
+
+@plugin.action("export_article")
+@_guard
+def action_export_article(ctx, args):
+    art = _load_article(args.get("id"))
+    if not art:
+        return {"ok": False, "error": "文章不存在"}
+    s = _load_settings()
+    d = _export_dir(s)
+    os.makedirs(d, exist_ok=True)
+    safe = re.sub(r'[\\/:*?"<>|]', "_", art.get("title") or "article")[:40] or "article"
+    md_path = os.path.join(d, safe + ".md")
+    html_path = os.path.join(d, safe + ".html")
+    json_path = os.path.join(d, safe + ".json")
+    md = ("---\ntitle: %s\ndigest: %s\nauthor: %s\ntheme: %s\n---\n\n%s\n"
+          % (art.get("title") or "", art.get("digest") or "", art.get("author") or "",
+             art.get("theme") or "", art.get("content_md") or ""))
+    html = ("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>%s</title>"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<style>body{max-width:680px;margin:0 auto;padding:28px 20px;background:#fff;}"
+            "img{height:auto;}</style></head><body>%s</body></html>"
+            % (html_mod.escape(art.get("title") or ""), _article_html(art, s)))
+    with open(md_path, "w", encoding="utf-8") as f:
+        f.write(md)
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(html)
+    _save_json(json_path, art)
+    _log(ctx, "导出文章：%s" % md_path)
+    return {"ok": True, "md_path": md_path, "html_path": html_path, "json_path": json_path}
+
+
+@plugin.action("import_article")
+@_guard
+def action_import_article(ctx, args):
+    s = _load_settings()
+    path = str(args.get("path") or "").strip()
+    full = _safe_ws_path(path)
+    if not full or not os.path.exists(full):
+        return {"ok": False, "error": "文件不存在，或不在工作区内：" + path}
+    ext = os.path.splitext(full)[1].lower()
+    raw = _read_text_file(full)
+    if ext == ".json":
+        data = _load_json(full, None)
+        if not isinstance(data, dict):
+            return {"ok": False, "error": "JSON 文章文件解析失败"}
+        fields = {k: data.get(k) for k in ("title", "digest", "author", "theme", "cover_text", "content_source_url") if data.get(k) is not None}
+        fields["content_md"] = data.get("content_md") if data.get("content_md") is not None else data.get("content") or ""
+        if not str(fields.get("title") or "").strip():
+            fields["title"] = os.path.splitext(os.path.basename(full))[0]
+        art = _new_article(fields, s)
+    elif ext in (".html", ".htm"):
+        title = ""
+        m = re.search(r"<title[^>]*>(.*?)</title>", raw, re.I | re.S)
+        if m:
+            title = re.sub(r"\s+", " ", html_mod.unescape(re.sub(r"<[^>]+>", "", m.group(1)))).strip()
+        if not title:
+            m = re.search(r"<h1[^>]*>(.*?)</h1>", raw, re.I | re.S)
+            if m:
+                title = re.sub(r"\s+", " ", html_mod.unescape(re.sub(r"<[^>]+>", "", m.group(1)))).strip()
+        title = title or os.path.splitext(os.path.basename(full))[0]
+        art = _new_article({"title": title[:80], "content_md": raw, "digest": _plain(raw)[: int(s.get("digest_max") or 120)]}, s)
+    else:
+        parsed = _parse_markdown_source(raw, os.path.basename(full), s)
+        if not parsed.get("title"):
+            parsed["title"] = os.path.splitext(os.path.basename(full))[0]
+        art = _new_article(parsed, s)
+    _add_history(art, "导入文件", os.path.basename(full))
+    _save_article(art, s)
+    _log(ctx, "导入文章：%s" % os.path.basename(full))
+    return {"ok": True, "article": _article_full(art, s)}
+
+
+# ───────────────────────── actions：观测 ─────────────────────────
+
+@plugin.action("logs")
+@_guard
+def action_logs(ctx, args):
+    try:
+        n = int(args.get("limit") or 100)
+    except (TypeError, ValueError):
+        n = 100
+    n = max(1, min(_RUN_LOG_MAX, n))
+    return {"ok": True, "logs": list(_RUN_LOG[-n:])}
+
+
+@plugin.action("overview")
+@_guard
+def action_overview(ctx, args):
+    s = _load_settings()
+    arts = _list_articles_sorted()
+    counts = {}
+    for a in arts:
+        counts[a.get("status") or "local"] = counts.get(a.get("status") or "local", 0) + 1
+    return {"ok": True, "version": VERSION, "configured": bool(s.get("appid") and s.get("appsecret")),
+            "articles": len(arts), "by_status": counts, "default_theme": s.get("default_theme"),
+            "themes": [t["id"] for t in render_mod.THEME_META],
+            "service": "公众号排版与发布助手（不写作）"}
+
+
+@plugin.action("status_report")
+@_guard
+def action_status_report(ctx, args):
+    ov = action_overview(ctx, {})
+    n = 20
+    try:
+        n = max(1, min(100, int(args.get("limit") or 20)))
+    except (TypeError, ValueError):
+        n = 20
+    return {"ok": True, "overview": ov, "recent_logs": list(_RUN_LOG[-n:]),
+            "log_count": len(_RUN_LOG)}
+
+
+# ───────────────────────── actions：对话能力（capability_pub） ─────────────────────────
+
+@plugin.action("capability_pub")
+@_guard
+def action_capability_pub(ctx, args):
+    """对话里的一站式入口：已写好的文章 → 排版/保存/草稿/发布。"""
+    s = _load_settings()
+    act = str(args.get("action") or "save_draft").strip().lower()
+    if act in ("format_preview", "format", "preview", "render"):
+        art = _resolve_article_args(args, s) if (args.get("id") or args.get("article_id") or args.get("content") is not None or args.get("content_md") is not None or args.get("path")) else None
+        if art is None:
+            return {"ok": False, "error": "format_preview 需要 content/content_md/path 或 article_id"}
+        theme = str(args.get("theme") or "").strip().lower() or None
+        if theme and theme not in render_mod.THEMES:
+            return {"ok": False, "error": "未知主题：%s（可用：%s）" % (theme, "、".join(render_mod.THEMES))}
+        res = render_mod.render_article(art, theme=theme, settings=s)
+        if not res.get("ok"):
+            return {"ok": False, "error": res.get("error") or "排版失败"}
+        pf = _preflight({**art, "theme": res.get("theme")}, s, for_publish=False)
+        return {"ok": True, "action": act, "theme": res.get("theme"),
+                "theme_name": res.get("theme_name"), "html": res.get("html"),
+                "preview_html": _preview_html_with_local_images(res.get("html") or "", art.get("content_md") or "", s),
+                "html_chars": res.get("html_chars"), "chars": res.get("chars"),
+                "outline": res.get("outline") or [], "warnings": pf.get("warnings") or [],
+                "errors": pf.get("errors") or [], "passed": pf.get("ok"),
+                "preview_path": ""}
+    if act in ("save_article", "save", "save_local"):
+        r = action_save_article(ctx, args)
+        if not r.get("ok"):
+            return r
+        a = r["article"]
+        return {"ok": True, "action": "save_article", "article_id": a["id"], "title": a["title"],
+                "status": a["status"], "theme": a["theme"], "stats": a.get("stats") or {},
+                "message": "已保存本地文章《%s》（id=%s，主题=%s）" % (a["title"], a["id"], a["theme"])}
+    if act in ("save_draft", "draft", "create_draft", "update_draft"):
+        art = _resolve_article_args(args, s)
+        inline_new = not (args.get("id") or args.get("article_id"))
+        if inline_new:
+            _save_article(art, s)
+            r = _do_create_draft(ctx, art, s, force_new=_bool(args.get("force_new"), False))
+        else:
+            if act == "update_draft" and not art.get("media_id"):
+                return {"ok": False, "error": "这篇文章还没有草稿，请先用 save_draft 新建"}
+            r = _do_create_draft(ctx, art, s, force_new=_bool(args.get("force_new"), False))
+        if not r.get("ok"):
+            return r
+        a = r["article"]
+        pf = _preflight(_load_article(a["id"]) or art, s, for_publish=False)
+        return {"ok": True, "action": "save_draft", "article_id": a["id"], "title": a["title"],
+                "media_id": r.get("media_id") or a.get("media_id"), "updated": bool(r.get("updated")),
+                "created": bool(r.get("created")), "status": a.get("status"), "theme": a.get("theme"),
+                "html_chars": r.get("html_chars"), "warnings": pf.get("warnings") or [],
+                "message": ("已更新公众号草稿" if r.get("updated") else "已存入公众号草稿箱")
+                + "《%s》（media_id=%s）" % (a["title"], r.get("media_id") or a.get("media_id"))}
+    if act == "publish":
+        aid = str(args.get("id") or args.get("article_id") or "").strip()
+        if not aid:
+            art = _resolve_article_args(args, s)
+            _save_article(art, s)
+            aid = art["id"]
+        else:
+            art = _load_article(aid)
+            if not art:
+                return {"ok": False, "error": "文章不存在"}
+        confirm = args.get("confirm") is True or args.get("publish") is True or str(args.get("confirm") or "").strip().lower() in ("1", "true", "yes")
+        r = _do_publish(ctx, art, s, confirm=confirm)
+        if not r.get("ok"):
+            return r
+        a = r["article"]
+        return {"ok": True, "action": "publish", "article_id": aid, "publish_id": r.get("publish_id"),
+                "status": a.get("status"), "theme": a.get("theme"),
+                "message": "已提交发布《%s》（publish_id=%s），稍后用 status 刷新状态" % (a.get("title"), r.get("publish_id"))}
+    if act == "status":
+        aid = str(args.get("id") or args.get("article_id") or "").strip()
+        art = _load_article(aid)
+        if not art:
+            return {"ok": False, "error": "文章不存在"}
+        if args.get("refresh") and art.get("publish_id"):
+            r = action_publish_status(ctx, {"id": aid})
+            if r.get("ok"):
+                art = _load_article(aid)
+        pf = _preflight(art, s, for_publish=True)
+        a = _article_full(art, s)
+        return {"ok": True, "action": "status", "article_id": aid, "title": a["title"],
+                "status": a["status"], "status_label": a["status_label"], "dirty": a["dirty"],
+                "media_id": a["media_id"], "publish_id": a["publish_id"],
+                "article_url": a["article_url"], "theme": a["theme"],
+                "preflight": _public_preflight(pf)}
+    if act in ("list_articles", "articles", "list"):
+        r = action_list_articles(ctx, {"keyword": args.get("keyword") or "", "status": args.get("status") or ""})
+        return {"ok": True, "action": "list_articles", "articles": r.get("articles") or [],
+                "count": r.get("count") or 0}
+    if act in ("draft_list", "drafts"):
+        r = action_draft_list(ctx, {"offset": args.get("offset") or 0, "count": args.get("count") or 20})
+        return {"ok": True, "action": "draft_list", "total_count": r.get("total_count") or 0,
+                "items": r.get("items") or []}
+    if act in ("publish_list", "published"):
+        r = action_publish_list(ctx, {"offset": args.get("offset") or 0, "count": args.get("count") or 20})
+        return {"ok": True, "action": "publish_list", "total_count": r.get("total_count") or 0,
+                "items": r.get("items") or []}
+    return {"ok": False, "error": "未知 action：%s（可用：format_preview / save_article / save_draft / update_draft / publish / status / list_articles / draft_list / publish_list）" % act}
+
+
+# ───────────────────────── 已移除的写作类动作：明确报错，不静默 ─────────────────────────
+
+def _deprecated(name):
+    @plugin.action(name)
+    @_guard
+    def _gone(ctx, args, _name=name):
+        return {"ok": False, "deprecated": True,
+                "error": "v3.0 已移除写作能力（%s）：请在对话中生成文章，再用 save_article / save_draft / publish 排版、保存与发布" % _name}
+    return _gone
+
+
+for _old_action in ("start_write", "research_topic", "ai_titles", "ai_digest", "ai_polish",
+                    "ai_rewrite", "ai_continue", "scheduled_write", "webhook_write",
+                    "capability_write", "import_topics"):
+    _deprecated(_old_action)
+
+
+# ───────────────────────── 生命周期 ─────────────────────────
+
+@plugin.on_start
+def _on_start(ctx):
+    _init_log()
+    _migrate_settings_file()
+    s = _load_settings()
+    state = "已配置" if (s.get("appid") and s.get("appsecret")) else "未配置"
+    _log(ctx, "wechat_pub v%s 启动：凭证%s，默认主题=%s，本地文章 %d 篇" % (
+        VERSION, state, s.get("default_theme"), len(_list_articles())))
+
+
+@plugin.on_stop
+def _on_stop(ctx):
+    _log(ctx, "wechat_pub 停止")
+
+
+if __name__ == "__main__":
+    plugin.run()

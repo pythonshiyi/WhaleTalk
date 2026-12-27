@@ -1,0 +1,231 @@
+{
+  "api": "whaletalk.plugin/1",
+  "name": "公众号排版与发布",
+  "version": "3.1.0",
+  "enabled": true,
+  "description": "公众号编辑器与发布助手：接收已经写好的文章（对话成稿 / 本地文件 / 粘贴），以编辑器方式完成 Markdown 编辑与快捷排版（5 套主题）、375px 手机真预览（与草稿/发布同一份内联 HTML）、本地保存与版本、正文图片与封面上传、草稿箱新建/更新、发布前体检与用户确认后发布。不生成文章、不做联网调研/AI 审稿/润色改写。",
+  "runtime": {
+    "mode": "worker",
+    "entry": "main.py",
+    "timeout": 120
+  },
+  "ui": {
+    "title": "公众号排版与发布",
+    "icon": "edit",
+    "entry": "ui/index.html",
+    "keep_alive": true
+  },
+  "triggers": [
+    {
+      "type": "command",
+      "command": "wechat_pub",
+      "action": "overview",
+      "description": "查看公众号排版与发布插件状态"
+    },
+    {
+      "type": "command",
+      "command": "wechat_status",
+      "action": "status_report",
+      "description": "查看公众号排版与发布统计与最近日志"
+    }
+  ],
+  "permissions": {
+    "tools": [],
+    "secrets": [],
+    "net": true,
+    "files": [
+      "workspace"
+    ],
+    "ai": false
+  },
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "appid": {
+        "type": "string",
+        "title": "AppID",
+        "description": "微信公众号 AppID（公众号后台 → 设置与开发 → 基本配置）",
+        "default": ""
+      },
+      "appsecret": {
+        "type": "string",
+        "title": "AppSecret",
+        "description": "微信公众号 AppSecret（本地保存，不会上传）",
+        "default": ""
+      },
+      "author": {
+        "type": "string",
+        "title": "作者名",
+        "description": "草稿默认 author 字段（可留空）",
+        "default": ""
+      },
+      "default_theme": {
+        "type": "string",
+        "title": "默认排版主题",
+        "description": "minimal 极简黑白 / magazine 杂志排版 / warm 暖纸 / tech 科技蓝 / green 清新绿",
+        "enum": ["minimal", "magazine", "warm", "tech", "green"],
+        "default": "minimal"
+      },
+      "open_comment": {
+        "type": "boolean",
+        "title": "允许评论",
+        "description": "草稿默认 need_open_comment",
+        "default": true
+      },
+      "only_fans_can_comment": {
+        "type": "boolean",
+        "title": "仅粉丝可评论",
+        "description": "草稿 only_fans_can_comment",
+        "default": false
+      },
+      "auto_digest": {
+        "type": "boolean",
+        "title": "摘要为空时自动截取正文",
+        "description": "未填写摘要时自动取正文前 N 字",
+        "default": true
+      },
+      "digest_max": {
+        "type": "integer",
+        "title": "摘要字数上限",
+        "description": "公众号摘要硬上限 120 字",
+        "default": 120,
+        "minimum": 10,
+        "maximum": 120
+      },
+      "auto_upload_images": {
+        "type": "boolean",
+        "title": "自动上传正文图片",
+        "description": "存草稿/发布前自动把正文里的本地图片上传到公众号正文图 URL",
+        "default": true
+      },
+      "upload_image_max_mb": {
+        "type": "integer",
+        "title": "正文图片大小上限（MB）",
+        "description": "公众号正文图片 media/uploadimg 需 ≤1MB，可按需下调/上调提示阈值",
+        "default": 1,
+        "minimum": 1,
+        "maximum": 10
+      },
+      "auto_cover": {
+        "type": "boolean",
+        "title": "自动生成封面",
+        "description": "没有封面时自动生成 900×383 模板封面",
+        "default": true
+      },
+      "cover_text_max": {
+        "type": "integer",
+        "title": "封面短句上限",
+        "description": "模板封面使用的标题/短句建议长度",
+        "default": 14,
+        "minimum": 2,
+        "maximum": 40
+      },
+      "version_keep": {
+        "type": "integer",
+        "title": "本地保留历史版本数",
+        "description": "每篇文章保留最近多少个版本快照",
+        "default": 10,
+        "minimum": 1,
+        "maximum": 50
+      },
+      "export_dir": {
+        "type": "string",
+        "title": "导出目录",
+        "description": "留空使用工作区 wechat_pub_exports/",
+        "default": ""
+      }
+    },
+    "required": []
+  },
+  "contributes": {
+    "capabilities": [
+      {
+        "name": "p_wechat_pub",
+        "description": "公众号排版与发布助手：接收已经写好的文章，完成 Markdown→公众号内联样式排版、本地保存与版本、正文图片与封面上传、存入/更新公众号草稿箱，并在用户显式确认后发布。本工具不写作、不改写、不做写作点评——文章内容由对话中的 AI 或用户提供。用户说「把这篇排成 X 主题 / 存公众号草稿 / 更新草稿 / 发布到公众号 / 看看草稿箱 / 复制 HTML」时使用。需要先在插件设置里配置公众号 AppID/AppSecret。action：format_preview=只排版预览（返回 HTML/字数/体检）；save_article=保存本地文章；save_draft=排版并存入/更新公众号草稿箱；update_draft=更新已存在草稿；publish=发布（必须 confirm=true；默认只返回发布前体检）；status=查看文章状态与体检；list_articles/draft_list/publish_list=列表。传参：已存在的本地文章传 article_id；新文章传 title + content（Markdown）或 path（工作区 .md/.txt/.html 文件）；可选 digest/author/theme（minimal/magazine/warm/tech/green）/cover_path。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": ["format_preview", "save_article", "save_draft", "update_draft", "publish", "status", "list_articles", "draft_list", "publish_list"],
+              "description": "要执行的动作；最常用：save_draft（排版并存草稿）、publish（确认后发布）、format_preview（只预览排版）"
+            },
+            "article_id": {
+              "type": "string",
+              "description": "已有本地文章的 id（操作已有文章时传）"
+            },
+            "title": {
+              "type": "string",
+              "description": "文章标题（新文章时传；也可由正文首行 # 标题/文件名推断）"
+            },
+            "content": {
+              "type": "string",
+              "description": "Markdown 正文（新文章内联内容；与 path 二选一）"
+            },
+            "path": {
+              "type": "string",
+              "description": "工作区内的 .md/.txt/.html 文件路径（相对工作区）；与 content 二选一"
+            },
+            "digest": {
+              "type": "string",
+              "description": "摘要（≤120 字；留空且设置开启时自动截取正文）"
+            },
+            "author": {
+              "type": "string",
+              "description": "作者名（可选，默认取设置）"
+            },
+            "theme": {
+              "type": "string",
+              "enum": ["minimal", "magazine", "warm", "tech", "green"],
+              "description": "排版主题；留空用文章当前主题或默认主题"
+            },
+            "cover_path": {
+              "type": "string",
+              "description": "工作区内的封面图片路径（可选；不传则自动生成模板封面）"
+            },
+            "confirm": {
+              "type": "boolean",
+              "description": "仅 action=publish 时生效：true=正式提交发布；false/不传=只返回发布前体检结果，不调用发布接口"
+            },
+            "force_new": {
+              "type": "boolean",
+              "description": "save_draft 时：true=即使已有草稿也强制新建一份（默认更新已有草稿）"
+            },
+            "keyword": {
+              "type": "string",
+              "description": "list_articles 时的标题/摘要关键词过滤"
+            },
+            "status": {
+              "type": "string",
+              "description": "list_articles 时按状态过滤：local/wechat_draft/published"
+            },
+            "offset": {
+              "type": "integer",
+              "description": "draft_list/publish_list 分页偏移"
+            },
+            "count": {
+              "type": "integer",
+              "description": "draft_list/publish_list 条数（默认 20）"
+            }
+          },
+          "required": ["action"]
+        },
+        "exec": {
+          "type": "plugin",
+          "action": "capability_pub"
+        },
+        "groups": [
+          "社交发布"
+        ],
+        "phrases": "公众号排版 保存本地文章 存公众号草稿 更新草稿 发布公众号",
+        "preactivate": [
+          ["公众号", "排版", "公众号草稿", "草稿箱", "存草稿", "发布公众号", "微信文章", "复制 HTML"]
+        ],
+        "budget": {
+          "timeout": 180
+        }
+      }
+    ]
+  },
+  "id": "wechat_pub"
+}
