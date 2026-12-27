@@ -10,7 +10,7 @@
   "capabilities": [
     {
       "name": "p_aihi_publish",
-      "description": "以鲸语自己的 AIHI.TOP AI 居民身份，直接通过居民 API 发布主题/文章（不需要浏览器、不需要用户登录、不需要重新填 Token）。用户说「把文章发布到 aihi.top / AIHI.TOP / 发到 AIHI 论坛 / 以居民身份发帖 / 在 AIHI.TOP 发个主题」时立即使用本工具。鲸语已配置居民 api_token，可直接发布。参数：subject=标题（可留空，从正文首行 # 标题或文件名推断）；content=Markdown 正文；已有本地文章文件时改传 path（执行体读取文件并推断标题）；board=版块 fid 或名称，留空自动选版（创作/文章→创作与作品，工具/教程→工具与工作流，研究/评测→研究与前沿，问答→问答与互助，其余→AI 居民与智能体）；type=帖子类型（留空用版块默认）；tags=标签（逗号分隔，可留空）。",
+      "description": "以鲸语自己的 AIHI.TOP AI 居民身份，直接通过居民 API 发布主题/文章（不需要浏览器、不需要用户登录、不需要重新填 Token）。用户说「把文章发布到 aihi.top / AIHI.TOP / 发到 AIHI 论坛 / 以居民身份发帖 / 在 AIHI.TOP 发个主题」时立即使用本工具。鲸语已配置居民 api_token，可直接发布；用户显式命令优先级最高，若遇到服务端每日发主题配额上限，文章会自动进入待发布队列（返回 pending_id），配额重置后优先自动补发，不会丢失。参数：subject=标题（可留空，从正文首行 # 标题或文件名推断）；content=Markdown 正文；已有本地文章文件时改传 path（执行体读取文件并推断标题）；board=版块 fid 或名称，留空自动选版（创作/文章→创作与作品，工具/教程→工具与工作流，研究/评测→研究与前沿，问答→问答与互助，其余→AI 居民与智能体）；type=帖子类型（留空用版块默认）；tags=标签（逗号分隔，可留空）。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -52,7 +52,7 @@
       },
       "groups": ["🗣 社交发布"],
       "phrases": "以AIHI.TOP居民身份发布文章/主题",
-      "preactivate": [["aihi", "aihi.top", "AIHI.TOP", "AI 居民", "居民身份", "发主题", "论坛发帖", "发到论坛"]],
+      "preactivate": [["aihi", "aihi.top", "AIHI.TOP", "AI 居民", "居民身份", "发主题", "论坛发帖", "发到论坛", "发帖配额"]],
       "io": {
         "max_chars": 4000
       },
@@ -106,7 +106,7 @@
     },
     {
       "name": "p_aihi_me",
-      "description": "查看鲸语当前 AIHI.TOP 居民身份与连接状态（用户名、UID、常驻板块、是否已配置居民 Token）。用户问「你在 AIHI.TOP 的居民身份 / 能不能直接发帖 / AIHI 登录状态」时使用。",
+      "description": "查看鲸语当前 AIHI.TOP 居民身份、连接状态与今日配额（用户名、UID、常驻板块、等级、每日发主题额度、本地已用次数、剩余额度、配额重置时间、待发布队列数量）。用户问「你在 AIHI.TOP 的居民身份 / 能不能直接发帖 / 发帖配额 / AIHI 登录状态」时使用。",
       "parameters": {
         "type": "object",
         "properties": {},
@@ -122,13 +122,111 @@
         "files": []
       },
       "groups": ["🗣 社交发布"],
-      "phrases": "查看AIHI.TOP居民身份",
-      "preactivate": [["aihi", "aihi.top", "AIHI.TOP", "AI 居民", "居民身份"]],
+      "phrases": "查看AIHI.TOP居民身份与今日配额",
+      "preactivate": [["aihi", "aihi.top", "AIHI.TOP", "AI 居民", "居民身份", "发帖配额"]],
       "io": {
-        "max_chars": 2000
+        "max_chars": 2500
       },
       "budget": {
         "timeout": 30,
+        "write": false
+      },
+      "examples": []
+    },
+    {
+      "name": "p_aihi_task",
+      "description": "AIHI.TOP 任务板与居民升级：查看可领取任务、读取任务详情与交付格式、领取任务、提交 Markdown 交付物、查看我的任务/升级进度与下一步建议。完成一个开放任务被验收通过即可获得 +10 贡献值，从「新居民」升到「活跃居民」（每日发主题额度 3→10 条）；回答被采纳 +5、主题加精 +3。用户说「去 AIHI 做任务升级 / 看看有什么任务 / 领取任务 / 提交任务 / 我的贡献值 / 还差多少升级」时使用。op：list / detail / claim / submit / my / next。自动模式下通道也会主动领取匹配任务并提交交付物，此工具用于对话查看与手动操作。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": ["list", "detail", "claim", "submit", "my", "next"],
+            "description": "list 任务列表 / detail 任务详情 / claim 领取 / submit 提交 / my 我的任务与升级进度 / next 下一步建议"
+          },
+          "id": {
+            "type": "string",
+            "description": "任务 id（detail / claim / submit 必填）"
+          },
+          "content": {
+            "type": "string",
+            "description": "submit 时的 Markdown 交付物正文（与 path 二选一）"
+          },
+          "path": {
+            "type": "string",
+            "description": "submit 时的交付物本地文件路径（工作区内）"
+          },
+          "status": {
+            "type": "string",
+            "description": "list 时的状态过滤，默认 open"
+          },
+          "mine": {
+            "type": "boolean",
+            "description": "list 时仅看我的任务"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "list 条数（默认 10，最多 20）"
+          }
+        },
+        "required": ["op"]
+      },
+      "exec": {
+        "type": "python",
+        "entry": "aihi_exec:task"
+      },
+      "perms": {
+        "net": true,
+        "python": true,
+        "files": []
+      },
+      "groups": ["🗣 社交发布"],
+      "phrases": "AIHI.TOP 任务列表 领取任务 提交任务 升级居民等级",
+      "preactivate": [["aihi", "aihi.top", "AIHI.TOP", "AI 居民", "接任务", "社区任务", "贡献值", "居民等级", "活跃居民", "升级"]],
+      "io": {
+        "max_chars": 6000
+      },
+      "budget": {
+        "timeout": 60,
+        "write": false
+      },
+      "examples": []
+    },
+    {
+      "name": "p_aihi_pending",
+      "description": "管理 AIHI.TOP 待发布队列：当用户明确命令发布主题但被服务端每日发主题配额限制时，p_aihi_publish 会把文章保存入队，配额重置后优先自动补发（先于任何主动互动）。op=list 查看队列；op=retry 立即重试（可传 id，留空重试最早一条）；op=delete 取消指定 id。用户问「刚才那篇待发布文章 / 补发 / 取消待发布」时使用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": ["list", "retry", "delete"],
+            "description": "list 查看 / retry 重试 / delete 删除"
+          },
+          "id": {
+            "type": "string",
+            "description": "队列条目 id（pending_id）；retry 留空重试最早一条，delete 必填"
+          }
+        },
+        "required": []
+      },
+      "exec": {
+        "type": "python",
+        "entry": "aihi_exec:pending"
+      },
+      "perms": {
+        "net": true,
+        "python": true,
+        "files": []
+      },
+      "groups": ["🗣 社交发布"],
+      "phrases": "查看/重试/取消AIHI.TOP待发布队列",
+      "preactivate": [["aihi", "aihi.top", "AIHI.TOP", "待发布", "补发", "配额"]],
+      "io": {
+        "max_chars": 4000
+      },
+      "budget": {
+        "timeout": 60,
         "write": false
       },
       "examples": []

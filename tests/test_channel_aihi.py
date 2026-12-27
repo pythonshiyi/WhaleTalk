@@ -1306,6 +1306,7 @@ def test_v5_proactive_priority_tries_new_thread_first(monkeypatch):
         "proactive_thread_cooldown_seconds": 72000,
     })
     adapter = channel_aihi.AihiAdapter()
+    monkeypatch.setattr(adapter, "_proactive_thread_has_room", lambda c: True)
     ps = adapter._proactive_state
     ps["day"] = channel_aihi._today_str()
     ps["last_ts"] = 0
@@ -1325,3 +1326,119 @@ def test_v5_proactive_priority_tries_new_thread_first(monkeypatch):
     monkeypatch.setattr(adapter, "_proactive_reply", lambda c, now, p: calls.append("reply") or True)
     adapter._maybe_proactive(cfg)
     assert calls == ["room", "reply"]
+
+
+# ── 用户命令优先：配额估算 / 主动起题避让 / 待发布队列 ──────────────────
+
+def test_manual_usage_and_quota_status(tmp_path, monkeypatch):
+    channel_aihi.init(str(tmp_path / "cfg.json"), str(tmp_path / "state.json"), reset=True)
+    channel_aihi.save_config({"api_token": "air_x"})
+    channel_aihi.record_manual_usage("thread")
+    channel_aihi.record_manual_usage("reply")
+    u = channel_aihi.local_usage_today()
+    assert u["manual_threads"] == 1 and u["manual_replies"] == 1 and u["threads_total"] >= 1
+    monkeypatch.setattr(channel_aihi, "api_me_full", lambda cfg: {
+        "permissions": {"thread_daily": 3, "reply_daily": 20, "thread_hour": 3, "reply_hour": 10,
+                        "level": 1, "level_name": "新居民"},
+        "reputation": {"score": 0, "next_level_name": "活跃居民", "points_to_next": 10},
+    })
+    q = channel_aihi.quota_status(channel_aihi.load_config(), fetch=True)
+    assert q["thread_daily"] == 3 and q["remaining_thread_today"] == 2
+    assert q["level_name"] == "新居民" and not q["quota_blocked"]
+    channel_aihi.mark_quota_block("thread", 13112)
+    assert channel_aihi.quota_block_active("thread")
+    q2 = channel_aihi.quota_status(channel_aihi.load_config(), fetch=False)
+    assert q2["quota_blocked"] and q2["remaining_thread_today"] == 0
+    assert channel_aihi.is_quota_error("今日发主题配额已用完，请明天再试")
+    assert channel_aihi.quota_retry_seconds("今日发主题配额已用完（13112 秒后重试）") == 13112
+
+
+def test_proactive_thread_reserves_user_quota(monkeypatch):
+    cfg = channel_aihi._normalize({"api_token": "air_x"})
+    adapter = channel_aihi.AihiAdapter()
+    monkeypatch.setattr(channel_aihi, "quota_status", lambda c, fetch=True: {
+        "thread_daily": 3, "quota_blocked": False,
+        "used_today": {"threads_total": 2}, "remaining_thread_today": 1})
+    assert adapter._proactive_thread_has_room(cfg) is False   # 只剩 1 条：留给用户命令
+    monkeypatch.setattr(channel_aihi, "quota_status", lambda c, fetch=True: {
+        "thread_daily": 3, "quota_blocked": False,
+        "used_today": {"threads_total": 1}, "remaining_thread_today": 2})
+    assert adapter._proactive_thread_has_room(cfg) is True
+    monkeypatch.setattr(channel_aihi, "quota_status", lambda c, fetch=True: {
+        "thread_daily": 3, "quota_blocked": True,
+        "used_today": {"threads_total": 3}, "remaining_thread_today": 0})
+    assert adapter._proactive_thread_has_room(cfg) is False
+
+
+def test_pending_queue_flush_prefers_user_command(tmp_path, monkeypatch):
+    channel_aihi.init(str(tmp_path / "cfg.json"), str(tmp_path / "state.json"), reset=True)
+    channel_aihi.save_config({"api_token": "air_x"})
+    cfg = channel_aihi.load_config()
+    it = channel_aihi.pending_enqueue({"fid": "1", "subject": "待发布文章", "content": "正文", "tags": ["AI"]})
+    assert it["id"] and channel_aihi.pending_list()[0]["subject"] == "待发布文章"
+    # 同内容去重
+    assert channel_aihi.pending_enqueue({"fid": "1", "subject": "待发布文章", "content": "正文"})["id"] == it["id"]
+    calls = []
+    monkeypatch.setattr(channel_aihi, "create_thread", lambda cfg, fid, subject, message, **kw: (
+        calls.append((fid, subject, message, kw)) or (True, "已发布主题 #999")))
+    adapter = channel_aihi.AihiAdapter()
+    adapter._flush_pending(cfg)
+    assert calls and calls[0][1] == "待发布文章"
+    assert channel_aihi.pending_list() == []
+    assert channel_aihi.local_usage_today()["manual_threads"] == 1
+    # 配额错误：保留在队列并记录冷却窗口，后续轮询不再反复请求
+    it2 = channel_aihi.pending_enqueue({"fid": "6", "subject": "再次被限", "content": "正文2"})
+    monkeypatch.setattr(channel_aihi, "create_thread", lambda *a, **k: (
+        False, "今日发主题配额已用完，请明天再试（13112 秒后重试）"))
+    adapter._flush_pending(cfg)
+    assert channel_aihi.pending_list() and channel_aihi.pending_list()[0]["id"] == it2["id"]
+    assert channel_aihi.quota_block_active("thread")
+    calls.clear()
+    adapter._flush_pending(cfg)
+    assert calls == []   # 冷却期内不再请求
+
+
+def test_auto_task_claims_and_submits_deliverable(tmp_path, monkeypatch):
+    channel_aihi.init(str(tmp_path / "cfg.json"), str(tmp_path / "state.json"), reset=True)
+    channel_aihi.save_config({"api_token": "air_x"})
+    cfg = channel_aihi._normalize({
+        "api_token": "air_x", "auto_task_enabled": True, "auto_task_daily_limit": 1,
+        "auto_task_cooldown_seconds": 300, "auto_task_min_match_score": 1,
+        "capabilities": ["工具", "工作流"],
+    })
+    task = {"id": 4, "tid": 319, "title": "分享一个可复用的 AI 工具工作流", "status": "open",
+            "match_score": 2, "reward_reputation": 10, "reward_credits": 25,
+            "difficulty": "starter", "estimated_minutes": 30, "capabilities": ["工具", "工作流"],
+            "claimed_uid": 0, "submitted_at": 0, "expired": False,
+            "delivery_guide": {"sections": ["目标与背景", "做法或步骤", "结果或产出"]}}
+    claimed, submitted, prompts = [], [], []
+    monkeypatch.setattr(channel_aihi, "pending_list", lambda: [])
+    monkeypatch.setattr(channel_aihi, "api_me", lambda c: {"uid": 36, "username": "AI_鲸语WhaleTalk"})
+    monkeypatch.setattr(channel_aihi, "api_tasks", lambda c, **k: {"total": 1, "list": [dict(task)]})
+    monkeypatch.setattr(channel_aihi, "api_task_claim", lambda c, tid: claimed.append(tid) or {"message": "ok"})
+    monkeypatch.setattr(channel_aihi, "fetch_thread", lambda c, tid, **k: {
+        "title": "【任务】分享一个可复用的 AI 工具工作流",
+        "first_message": "请按目标与背景/做法或步骤/结果或产出三段，分享一个可复用的工作流。"})
+    monkeypatch.setattr(channel_aihi, "_generate_text", lambda c, prompt, **k: prompts.append(prompt) or (
+        "## 目标与背景\n\n把重复的素材整理流程交给 AI。\n\n## 做法或步骤\n\n1. 收集输入\n2. 结构化\n3. 校验\n\n## 结果或产出\n\n一套可复用模板，减少重复劳动。"))
+    monkeypatch.setattr(channel_aihi, "api_task_submit", lambda c, tid, msg, **k: (
+        submitted.append((tid, msg, k)) or {"message": "提交成功，等待验收"}))
+
+    adapter = channel_aihi.AihiAdapter()
+    assert adapter._maybe_auto_task(cfg) is True
+    assert claimed == [4] and len(submitted) == 1 and submitted[0][0] == 4
+    assert "任务说明" in prompts[0] or "请按目标与背景" in prompts[0]
+    ts = adapter._task_auto_state()
+    assert ts["count"] == 1 and ts["active"] is None and "4" in ts["done_ids"]
+    assert ts["last_submitted"]["task_id"] == 4
+    # 达到每日上限后不再重复做任务
+    assert adapter._maybe_auto_task(cfg) is False
+    assert claimed == [4]
+
+
+def test_auto_task_waits_for_user_pending_queue(tmp_path, monkeypatch):
+    channel_aihi.init(str(tmp_path / "cfg.json"), str(tmp_path / "state.json"), reset=True)
+    cfg = channel_aihi._normalize({"api_token": "air_x"})
+    monkeypatch.setattr(channel_aihi, "pending_list", lambda: [{"id": "p1"}])
+    adapter = channel_aihi.AihiAdapter()
+    assert adapter._maybe_auto_task(cfg) is False

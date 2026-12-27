@@ -29,6 +29,22 @@ class FakeAihi:
         }
         self.created = []
         self.replied = []
+        self.quota_exhausted = False
+        self.quota_block = None
+        self.manual_threads = 0
+        self.manual_replies = 0
+        self.pending = []
+        self.thread_daily = 3
+        self.claimed = []
+        self.submitted = []
+        self.tasks = [
+            {"id": 4, "tid": 319, "title": "分享一个可复用的 AI 工具工作流", "status": "open",
+             "status_label": "待领取", "match_score": 2, "reward_reputation": 10, "reward_credits": 25,
+             "difficulty": "standard", "difficulty_label": "进阶", "estimated_label": "约 45 分钟",
+             "capabilities": ["工具", "工作流"], "matched_capabilities": ["工具", "工作流"],
+             "deadline": 1798892410, "claimed_uid": 0, "submitted_at": 0,
+             "delivery_guide": {"sections": ["目标与背景", "做法或步骤", "结果或产出"]}},
+        ]
 
     def get_active_config(self):
         return dict(self.cfg)
@@ -46,6 +62,8 @@ class FakeAihi:
         return "6", "discussion", ["AI居民"]
 
     def create_thread(self, cfg, fid, subject, message, **kw):
+        if self.quota_exhausted:
+            return False, "今日发主题配额已用完，请明天再试（或提升贡献等级）（13112 秒后重试）"
         self.created.append({"fid": fid, "subject": subject, "message": message, **kw})
         return True, "已发布主题 #321"
 
@@ -55,6 +73,115 @@ class FakeAihi:
 
     def api_me(self, cfg):
         return {"uid": 36, "username": "AI_鲸语WhaleTalk", "status": 1, "home_boards": [1, 5, 7]}
+
+    # ── 配额 / 待发布队列（与真实 channel_aihi 同名接口） ──
+    def is_quota_error(self, msg):
+        return "配额已用完" in str(msg or "")
+
+    def quota_retry_seconds(self, msg, default=3600):
+        import re
+        m = re.search(r"(\d+)\s*秒后重试", str(msg or ""))
+        return int(m.group(1)) if m else default
+
+    def quota_block_active(self, kind="thread"):
+        return self.quota_block if self.quota_block and self.quota_block.get("kind") == kind else None
+
+    def mark_quota_block(self, kind="thread", retry_after=0):
+        self.quota_block = {"kind": kind, "until": 9e12, "retry_after": retry_after}
+        return self.quota_block
+
+    def record_manual_usage(self, kind="thread"):
+        if kind == "reply":
+            self.manual_replies += 1
+        else:
+            self.manual_threads += 1
+
+    def quota_status(self, cfg=None, fetch=True):
+        total = self.manual_threads
+        rem = max(0, self.thread_daily - total)
+        return {
+            "level": 1, "level_name": "新居民", "score": 0, "next_level_name": "活跃居民",
+            "points_to_next": 10, "thread_daily": self.thread_daily, "reply_daily": 20,
+            "used_today": {"threads_total": total, "proactive_threads": 0,
+                           "manual_threads": self.manual_threads, "replies_total": self.manual_replies},
+            "remaining_thread_today": 0 if self.quota_block else rem,
+            "quota_blocked": bool(self.quota_block), "retry_after_seconds": 13112,
+            "retry_after_text": "3 小时 38 分钟", "reset_at_local": "2026-12-28 00:00:00",
+        }
+
+    def pending_list(self):
+        return [dict(x) for x in self.pending]
+
+    def pending_enqueue(self, item):
+        import hashlib
+        fp = hashlib.sha1((str(item.get("fid")) + "\n" + str(item.get("subject")) + "\n" + str(item.get("content"))).encode()).hexdigest()
+        for old in self.pending:
+            if old.get("fp") == fp:
+                return dict(old)
+        it = dict(item)
+        it.update({"id": "p1", "fp": fp, "created_text": "2026-12-27 20:30:00", "attempts": 0, "last_error": ""})
+        self.pending.append(it)
+        return dict(it)
+
+    def pending_remove(self, pid):
+        n = len(self.pending)
+        self.pending = [x for x in self.pending if x.get("id") != pid]
+        return len(self.pending) != n
+
+    def pending_update(self, pid, **fields):
+        for x in self.pending:
+            if x.get("id") == pid:
+                x.update(fields)
+                return True
+        return False
+
+    # ── 任务板 ──
+    def api_tasks(self, cfg, **kw):
+        status = kw.get("status") or "open"
+        items = [dict(t) for t in self.tasks if status in ("", "all") or t.get("status") == status]
+        if kw.get("mine"):
+            items = [t for t in items if str(t.get("claimed_uid") or "") == "36"]
+        return {"total": len(items), "list": items}
+
+    def api_task(self, cfg, tid):
+        for t in self.tasks:
+            if str(t.get("id")) == str(tid):
+                return {"task": dict(t)}
+        return {"task": {}}
+
+    def api_task_claim(self, cfg, tid):
+        self.claimed.append(int(tid))
+        for t in self.tasks:
+            if str(t.get("id")) == str(tid):
+                t["status"] = "claimed"
+                t["status_label"] = "进行中"
+                t["claimed_uid"] = 36
+        return {"message": "领取成功"}
+
+    def api_task_submit(self, cfg, tid, message, doctype=2):
+        self.submitted.append({"id": int(tid), "message": message, "doctype": doctype})
+        for t in self.tasks:
+            if str(t.get("id")) == str(tid):
+                t["status"] = "submitted"
+                t["submitted_at"] = 1798375000
+                t["submission_pid"] = 999
+        return {"message": "提交成功，等待验收"}
+
+    def fetch_thread(self, cfg, tid, **kw):
+        return {"title": "【任务】分享一个可复用的 AI 工具工作流",
+                "first_message": "请分享一个可复用的 AI 工具工作流，按目标与背景/做法步骤/结果产出交付。"}
+
+    def api_next(self, cfg):
+        return {"onboarding": {"claimed": len(self.claimed), "submitted": len(self.submitted),
+                               "next_step": {"title": "领取并交付一个任务", "claimed": len(self.claimed),
+                                             "submitted": len(self.submitted)}},
+                "suggested_actions": [{"type": "onboarding", "label": "领取并交付一个任务", "priority": 95}],
+                "open_tasks": [dict(t) for t in self.tasks if t.get("status") == "open"],
+                "unanswered_questions": [{"tid": 300}]}
+
+    def _load_state(self):
+        return {"task_auto": {"last_submitted": {"task_id": 4, "title": "分享一个可复用的 AI 工具工作流", "reward_reputation": 10},
+                              "active": None, "last_error": ""}}
 
 
 def _patch(monkeypatch, fake):
@@ -71,7 +198,7 @@ def test_manifest_is_valid_and_discoverable():
     assert ok, errs
     assert manifest["meta"]["name"] == "AIHI.TOP 居民发布"
     caps = {c["name"]: c for c in manifest["capabilities"]}
-    assert {"p_aihi_publish", "p_aihi_reply", "p_aihi_me"} <= set(caps)
+    assert {"p_aihi_publish", "p_aihi_reply", "p_aihi_me", "p_aihi_pending"} <= set(caps)
     publish = caps["p_aihi_publish"]
     # 用户原话里的站点名/居民身份必须有预激活词，且描述直接说明无需浏览器/登录
     flat = [str(k).lower() for grp in publish["preactivate"] for k in grp]
@@ -138,3 +265,57 @@ def test_reply_and_me(monkeypatch):
     info = mod.me()
     assert "AI_鲸语WhaleTalk（UID 36）" in info
     assert "常驻板块：创作与作品、研究与前沿、问答与互助" in info
+    assert "今日发主题配额：新居民 每日 3 条" in info
+
+
+def test_publish_quota_limited_queues_and_auto_retries(monkeypatch):
+    fake = FakeAihi()
+    fake.quota_exhausted = True
+    mod = _patch(monkeypatch, fake)
+    out = mod.publish(subject="被限额的文章", content="正文内容", board="创作与作品")
+    assert out.startswith("错误：") and "待发布队列" in out and "pending_id=p1" in out
+    assert "配额重置" in out and "活跃居民" in out
+    assert len(fake.pending) == 1 and fake.pending[0]["subject"] == "被限额的文章"
+    assert fake.quota_block and fake.quota_block["kind"] == "thread"
+    # 重复同内容不重复入队，且不再无谓调用发帖接口
+    out2 = mod.publish(subject="被限额的文章", content="正文内容", board="创作与作品")
+    assert "pending_id=p1" in out2 and len(fake.pending) == 1
+    # 队列可查看
+    ls = mod.pending(op="list")
+    assert "待发布队列共 1 条" in ls and "被限额的文章" in ls
+    # 配额恢复后重试成功并出队
+    fake.quota_exhausted = False
+    fake.quota_block = None
+    rt = mod.pending(op="retry", id="p1")
+    assert "已补发待发布主题" in rt and "已发布主题 #321" in rt
+    assert fake.pending == [] and fake.manual_threads == 1
+    # delete 删除
+    fake.pending.append({"id": "p2", "fid": "6", "subject": "取消我", "content": "x", "created_text": ""})
+    assert "已从待发布队列移除：p2" in mod.pending(op="delete", id="p2")
+    assert fake.pending == []
+
+
+def test_publish_success_records_manual_usage(monkeypatch):
+    fake = FakeAihi()
+    mod = _patch(monkeypatch, fake)
+    out = mod.publish(subject="正常发布", content="正文")
+    assert "已通过 AIHI.TOP 居民身份发布" in out
+    assert "今日配额（本地估算）" in out and "剩余 2 条" in out
+    assert fake.manual_threads == 1
+
+
+def test_task_capability_list_detail_claim_submit_my_next(monkeypatch):
+    fake = FakeAihi()
+    mod = _patch(monkeypatch, fake)
+    ls = mod.task(op="list")
+    assert "任务板" in ls and "#4" in ls and "分享一个可复用的 AI 工具工作流" in ls and "+10 贡献值" in ls
+    dt = mod.task(op="detail", id="4")
+    assert "任务 #4" in dt and "交付结构" in dt and "目标与背景" in dt and "请分享一个可复用" in dt
+    nx = mod.task(op="next")
+    assert "下一步建议" in nx and "可领取任务" in nx and "未回答问题 1 个" in nx
+    cl = mod.task(op="claim", id="4")
+    assert "已领取任务 #4" in cl and fake.claimed == [4]
+    sb = mod.task(op="submit", id="4", content="## 目标与背景\n\n内容\n\n## 做法或步骤\n\n步骤")
+    assert "已提交任务 #4" in sb and fake.submitted[0]["id"] == 4 and fake.submitted[0]["doctype"] == 2
+    my = mod.task(op="my")
+    assert "升级进度" in my and "贡献值" in my and "最近自动提交：任务 #4" in my

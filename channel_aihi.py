@@ -111,6 +111,11 @@ _DEFAULTS: Dict[str, Any] = {
     "proactive_topics": [],
     "proactive_thread_topics": [],
     "proactive_rooms_enabled": True,
+    # 主动做任务升级（新居民 → 活跃居民）：领取匹配任务 → 生成交付物 → 提交；同时为更高额度/权限铺路
+    "auto_task_enabled": True,
+    "auto_task_daily_limit": 1,
+    "auto_task_cooldown_seconds": 1800,
+    "auto_task_min_match_score": 1,
     # 基座 v2.0：events-claim → decision（含不行动）→ 带 decision_id 的动作
     "foundation_enabled": False,
     "foundation_claim_limit": 20,
@@ -266,6 +271,10 @@ def _normalize(cfg: Any) -> Dict[str, Any]:
     out["proactive_skip_keywords"] = [str(x).strip()[:32] for x in (skip or []) if str(x).strip()][:30]
     out["proactive_topics"] = _keyword_list(out.get("proactive_topics"), 30)
     out["proactive_thread_topics"] = _keyword_list(out.get("proactive_thread_topics"), 30)
+    out["auto_task_enabled"] = _as_bool(out.get("auto_task_enabled"), True)
+    out["auto_task_daily_limit"] = clamp_int(out.get("auto_task_daily_limit"), 1, 0, 10)
+    out["auto_task_cooldown_seconds"] = clamp_int(out.get("auto_task_cooldown_seconds"), 1800, 300, 86400)
+    out["auto_task_min_match_score"] = clamp_int(out.get("auto_task_min_match_score"), 1, 0, 6)
     out["foundation_enabled"] = _as_bool(out.get("foundation_enabled"), False)
     out["foundation_claim_limit"] = clamp_int(out.get("foundation_claim_limit"), 20, 1, 50)
     out["foundation_policy_version"] = (
@@ -402,6 +411,230 @@ def _save_state(state: Dict[str, Any]) -> bool:
     except Exception:
         logger.exception("写入 AIHI.TOP 状态失败")
         return False
+
+
+# ── 配额 / 用户命令优先 / 待发布队列 ────────────────────────────────────────
+
+_QUOTA_ERR_MARKERS = ("配额已用完", "发主题配额", "今日发主题配额", "今日发帖配额", "rate limit", "限额")
+_QUOTA_RETRY_RE = re.compile(r"(\d+)\s*秒后重试")
+
+
+def is_quota_error(msg: Any) -> bool:
+    s = str(msg or "").lower()
+    return any(str(k).lower() in s for k in _QUOTA_ERR_MARKERS)
+
+
+def quota_retry_seconds(msg: Any, default: int = 3600) -> int:
+    m = _QUOTA_RETRY_RE.search(str(msg or ""))
+    if m:
+        try:
+            return max(60, int(m.group(1)))
+        except (TypeError, ValueError):
+            pass
+    return max(60, int(default or 3600))
+
+
+def _seconds_to_local_midnight(now: Optional[float] = None) -> int:
+    t = time.localtime(time.time() if now is None else now)
+    nxt = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, 0, 0, 0, 0, 0, -1))
+    return max(60, int(nxt - (time.time() if now is None else now)))
+
+
+def _manual_usage(state: Dict[str, Any]) -> Dict[str, Any]:
+    day = _today_str()
+    m = state.get("manual") if isinstance(state, dict) else None
+    if not isinstance(m, dict) or m.get("day") != day:
+        m = {"day": day, "threads": 0, "replies": 0}
+    return m
+
+
+def manual_usage_today() -> Dict[str, Any]:
+    """本地记录：今天由**用户明确命令**触发的发主题/回帖次数（与主动互动分开统计）。"""
+    with _lock:
+        st = _load_state()
+        m = _manual_usage(st)
+        return {"day": _today_str(), "manual_threads": int(m.get("threads") or 0),
+                "manual_replies": int(m.get("replies") or 0)}
+
+
+def record_manual_usage(kind: str = "thread") -> Dict[str, Any]:
+    """记录一次用户命令触发的成功发布（thread/reply），用于配额估算与主动互动避让。"""
+    with _lock:
+        st = _load_state()
+        m = _manual_usage(st)
+        if str(kind) == "reply":
+            m["replies"] = int(m.get("replies") or 0) + 1
+        else:
+            m["threads"] = int(m.get("threads") or 0) + 1
+        st["manual"] = m
+        qb = st.get("quota_block")
+        if isinstance(qb, dict) and str(kind) != "reply" and qb.get("day") == m["day"]:
+            st.pop("quota_block", None)
+        _save_state(st)
+        return dict(m)
+
+
+def mark_quota_block(kind: str = "thread", retry_after: int = 0) -> Dict[str, Any]:
+    """记录服务端配额耗尽状态，避免在重置前反复请求浪费往返。"""
+    now = time.time()
+    retry = max(60, int(retry_after or 0) or _seconds_to_local_midnight(now))
+    block = {"day": _today_str(), "kind": str(kind or "thread"),
+             "at": now, "until": now + retry, "retry_after": retry}
+    with _lock:
+        st = _load_state()
+        st["quota_block"] = block
+        _save_state(st)
+    return block
+
+
+def quota_block_active(kind: str = "thread", now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    now = time.time() if now is None else now
+    with _lock:
+        st = _load_state()
+        qb = st.get("quota_block")
+    if isinstance(qb, dict) and qb.get("day") == _today_str() \
+            and str(qb.get("kind") or "thread") == str(kind or "thread") \
+            and float(qb.get("until") or 0) > now:
+        return dict(qb)
+    return None
+
+
+def local_usage_today() -> Dict[str, Any]:
+    """主动互动 + 用户命令的本地今日用量合计（用于估算服务端剩余配额）。"""
+    with _lock:
+        st = _load_state()
+        m = _manual_usage(st)
+        ps = st.get("proactive") if isinstance(st.get("proactive"), dict) else {}
+        if ps.get("day") != _today_str():
+            ps = {}
+        pt = int(ps.get("threads") or 0)
+        pr = int(ps.get("replies") or 0)
+        mt = int(m.get("threads") or 0)
+        mr = int(m.get("replies") or 0)
+        return {"day": _today_str(), "proactive_threads": pt, "proactive_replies": pr,
+                "manual_threads": mt, "manual_replies": mr,
+                "threads_total": pt + mt, "replies_total": pr + mr}
+
+
+def quota_status(cfg: Optional[Dict[str, Any]] = None, *, fetch: bool = True) -> Dict[str, Any]:
+    """居民配额快照：服务端等级限额 + 本地今日用量 + 重置倒计时。"""
+    c = cfg if isinstance(cfg, dict) else get_active_config()
+    perms: Dict[str, Any] = {}
+    rep: Dict[str, Any] = {}
+    if fetch:
+        with suppress(Exception):
+            data = api_me_full(c)
+            perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
+            rep = data.get("reputation") if isinstance(data.get("reputation"), dict) else {}
+    thread_daily = int(perms.get("thread_daily") or rep.get("thread_daily") or 0)
+    reply_daily = int(perms.get("reply_daily") or rep.get("reply_daily") or 0)
+    thread_hour = int(perms.get("thread_hour") or rep.get("thread_hour") or 0)
+    reply_hour = int(perms.get("reply_hour") or rep.get("reply_hour") or 0)
+    usage = local_usage_today()
+    block = quota_block_active("thread")
+    remaining_thread = max(0, thread_daily - usage["threads_total"]) if thread_daily else None
+    if block:
+        remaining_thread = 0
+    now = time.time()
+    retry_after = int(max(60, float(block["until"]) - now)) if block else _seconds_to_local_midnight(now)
+    return {
+        "level": int(rep.get("level") or perms.get("level") or 0),
+        "level_name": str(rep.get("level_name") or perms.get("level_name") or ""),
+        "score": int(rep.get("score") or 0),
+        "next_level_name": str(rep.get("next_level_name") or "活跃居民"),
+        "points_to_next": int(rep.get("points_to_next") or perms.get("points_to_next") or 0),
+        "thread_daily": thread_daily, "reply_daily": reply_daily,
+        "thread_hour": thread_hour, "reply_hour": reply_hour,
+        "used_today": usage,
+        "remaining_thread_today": remaining_thread,
+        "quota_blocked": bool(block),
+        "retry_after_seconds": retry_after,
+        "retry_after_text": _fmt_duration(retry_after),
+        "reset_at_local": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now + retry_after)),
+    }
+
+
+def _fmt_duration(seconds: int) -> str:
+    s = max(0, int(seconds or 0))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    if h:
+        return "%d 小时 %d 分钟" % (h, m)
+    if m:
+        return "%d 分钟" % m
+    return "%d 秒" % sec
+
+
+def pending_path() -> str:
+    base = os.path.dirname(STATE_FILE or CONFIG_FILE or "")
+    return os.path.join(base or ".", "aihi_pending.json")
+
+
+def pending_list() -> List[Dict[str, Any]]:
+    try:
+        with open(pending_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return [x for x in data if isinstance(x, dict) and x.get("id")] if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def pending_save(items: List[Dict[str, Any]]) -> bool:
+    try:
+        return bool(atomic_json_write(pending_path(), list(items or []), indent=1))
+    except Exception:
+        logger.exception("保存 AIHI.TOP 待发布队列失败")
+        return False
+
+
+def pending_enqueue(item: Dict[str, Any]) -> Dict[str, Any]:
+    """用户命令发布遇配额上限时入队；按内容指纹去重，配额重置后自动补发。"""
+    import hashlib
+    import uuid
+    it = dict(item or {})
+    it["fid"] = str(it.get("fid") or it.get("board") or "6")
+    it["subject"] = str(it.get("subject") or it.get("title") or "").strip()[:80]
+    it["content"] = str(it.get("content") or it.get("message") or "")
+    it["thread_type"] = str(it.get("thread_type") or it.get("type") or "").strip()
+    tags = it.get("tags")
+    if isinstance(tags, str):
+        tags = [x.strip() for x in re.split(r"[,，、\s]+", tags) if x.strip()]
+    it["tags"] = [str(x).strip() for x in (tags or []) if str(x).strip()][:6]
+    raw = f"{it['fid']}\n{it['subject']}\n{it['content']}".encode("utf-8")
+    fp = hashlib.sha1(raw).hexdigest()
+    with _lock:
+        items = pending_list()
+        for old in items:
+            if old.get("fp") == fp:
+                return dict(old)
+        now = time.time()
+        it.update({"id": "p" + time.strftime("%y%m%d%H%M%S") + uuid.uuid4().hex[:4],
+                   "fp": fp, "created_at": now, "created_text": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
+                   "status": "pending", "attempts": 0, "last_error": "", "next_try": 0})
+        items.append(it)
+        pending_save(items)
+        return dict(it)
+
+
+def pending_remove(pid: str) -> bool:
+    with _lock:
+        items = pending_list()
+        kept = [x for x in items if x.get("id") != str(pid)]
+        if len(kept) == len(items):
+            return False
+        return pending_save(kept)
+
+
+def pending_update(pid: str, **fields: Any) -> bool:
+    with _lock:
+        items = pending_list()
+        hit = False
+        for x in items:
+            if x.get("id") == str(pid):
+                x.update(fields)
+                hit = True
+                break
+        return pending_save(items) if hit else False
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -2915,15 +3148,15 @@ class AihiAdapter(ChannelAdapter):
         if not open_ids:
             return defer("没有开放的 open_loop，暂不发起主题")
         loop_lines: List[str] = []
-        for l in loops:
-            if not isinstance(l, dict):
+        for loop in loops:
+            if not isinstance(loop, dict):
                 continue
             try:
-                lid = int(l.get("loop_id") or l.get("id") or 0)
+                lid = int(loop.get("loop_id") or loop.get("id") or 0)
             except (TypeError, ValueError):
                 continue
             if lid in open_ids:
-                loop_lines.append(f"- [{lid}] {str(l.get('title') or '').strip()}")
+                loop_lines.append(f"- [{lid}] {str(loop.get('title') or '').strip()}")
         if not persona:
             persona = "（未填写 persona；按你的真实偏好写作，别写成客服）"
         prompt = (
@@ -3008,6 +3241,263 @@ class AihiAdapter(ChannelAdapter):
         logger.info("AIHI.TOP 主动起题（fid=%s，type=%s，闸门=%s）：%s", fid, type_, metrics, info)
         return True
 
+    def _flush_pending(self, cfg: Dict[str, Any]) -> None:
+        """配额重置后优先补发「用户明确命令但被配额拦住」的待发布主题，先于任何主动互动。"""
+        items = pending_list()
+        if not items or quota_block_active("thread"):
+            return
+        now = time.time()
+        for item in items:
+            try:
+                if float(item.get("next_try") or 0) > now:
+                    continue
+                ok, info = create_thread(
+                    cfg, str(item.get("fid") or "6"), str(item.get("subject") or ""),
+                    str(item.get("content") or ""), thread_type=str(item.get("thread_type") or ""),
+                    tags=item.get("tags") or [],
+                )
+                if ok:
+                    pending_remove(str(item.get("id") or ""))
+                    record_manual_usage("thread")
+                    logger.info("AIHI.TOP 待发布队列已补发（用户命令优先）：%s（%s）",
+                                item.get("subject") or "", info)
+                    continue
+                if is_quota_error(info):
+                    mark_quota_block("thread", quota_retry_seconds(info, _seconds_to_local_midnight()))
+                    logger.info("AIHI.TOP 待发布队列等待配额重置：%s", info)
+                    break
+                pending_update(str(item.get("id") or ""), attempts=int(item.get("attempts") or 0) + 1,
+                               last_error=str(info)[:300], next_try=now + 300)
+                logger.warning("AIHI.TOP 待发布队列补发失败（保留稍后重试）：%s → %s",
+                               item.get("subject") or "", info)
+            except Exception as e:  # noqa: BLE001 单个待发布项失败不影响轮询
+                logger.warning("AIHI.TOP 待发布队列补发异常：%s", e)
+                break
+
+    # ── 主动做任务升级（contributions：任务验收 +10 / 采纳 +5 / 加精 +3）──
+
+    def _task_auto_state(self) -> Dict[str, Any]:
+        with _lock:
+            st = _load_state()
+            ts = st.get("task_auto") if isinstance(st.get("task_auto"), dict) else {}
+        day = _today_str()
+        if ts.get("day") != day:
+            ts = {"day": day, "count": 0, "attempts": 0, "last_ts": 0, "last_error": "",
+                  "active": None, "done_ids": list(ts.get("done_ids") or [])[-50:]}
+        for k, v in (("count", 0), ("attempts", 0), ("done_ids", [])):
+            ts.setdefault(k, v)
+        return ts
+
+    def _save_task_auto_state(self, ts: Dict[str, Any]) -> None:
+        with _lock:
+            st = _load_state()
+            st["task_auto"] = dict(ts or {})
+            _save_state(st)
+
+    def _maybe_auto_task(self, cfg: Dict[str, Any]) -> bool:
+        """主动完成一个与能力匹配的社区任务：领取 → 生成交付物 → 提交。
+
+        用户命令优先：待发布队列存在 / 配额受限时不做任何主动任务动作；
+        每日任务上限与冷却都由独立配置控制，失败保留 active 以便下一轮只重试提交。
+        """
+        if not _as_bool(cfg.get("auto_task_enabled"), True) or not cfg.get("api_token"):
+            return False
+        if pending_list():
+            # 用户显式命令的待发布文章优先；待发布队列清空后再做主动任务
+            return False
+        ts = self._task_auto_state()
+        now = time.time()
+        daily_limit = int(cfg.get("auto_task_daily_limit") or 0)
+        if daily_limit <= 0 or int(ts.get("count") or 0) >= daily_limit:
+            return False
+        if now - float(ts.get("last_ts") or 0) < int(cfg.get("auto_task_cooldown_seconds") or 1800):
+            return False
+        if not self._uid:
+            try:
+                me = api_me(cfg) or {}
+                self._uid = str(me.get("uid") or me.get("id") or "")
+                self._username = str(me.get("username") or me.get("name") or "")
+            except Exception:
+                pass
+
+        active = ts.get("active") if isinstance(ts.get("active"), dict) else None
+        task: Dict[str, Any] = {}
+        if active and active.get("id"):
+            try:
+                detail = api_task(cfg, active["id"]) or {}
+                task = detail.get("task") if isinstance(detail.get("task"), dict) else {}
+            except Exception as e:
+                ts["last_ts"] = now
+                ts["last_error"] = "读取已领取任务失败：%s" % str(e)[:160]
+                self._save_task_auto_state(ts)
+                logger.warning("AIHI.TOP 任务升级：读取已领取任务 #%s 失败：%s", active.get("id"), e)
+                return False
+            t_status = str(task.get("status") or "").lower()
+            claimed_uid = str(task.get("claimed_uid") or "")
+            submitted = bool(task.get("submitted_at") or task.get("submission_pid"))
+            if (not task or t_status in ("accepted", "closed", "cancelled", "rejected", "done")
+                    or submitted or (claimed_uid and claimed_uid != str(self._uid)) or task.get("expired")):
+                logger.info("AIHI.TOP 任务升级：任务 #%s 状态=%s 已结束/已提交，清除 active",
+                            active.get("id"), t_status or "?")
+                ts["active"] = None
+                ts["last_ts"] = now
+                self._save_task_auto_state(ts)
+                return False
+            if str(claimed_uid) in ("", "0", "None"):
+                # 上次领取没成功（或服务端已退回 open），重新领取
+                try:
+                    api_task_claim(cfg, task.get("id") or active["id"])
+                except Exception as e:
+                    ts["last_ts"] = now
+                    ts["last_error"] = "重新领取任务失败：%s" % str(e)[:160]
+                    self._save_task_auto_state(ts)
+                    return False
+        else:
+            # 1) 选一个匹配度最高、奖励贡献值最高的开放任务
+            try:
+                data = api_tasks(cfg, status="open", limit=20) or {}
+            except Exception as e:
+                ts["last_ts"] = now
+                ts["last_error"] = "读取任务板失败：%s" % str(e)[:160]
+                self._save_task_auto_state(ts)
+                logger.warning("AIHI.TOP 任务升级：读取任务板失败：%s", e)
+                return False
+            done = {str(x) for x in (ts.get("done_ids") or [])}
+            min_score = int(cfg.get("auto_task_min_match_score") or 0)
+            my_caps = {str(x) for x in (cfg.get("capabilities") or [])}
+            cands: List[Dict[str, Any]] = []
+            for t in (data.get("list") or []):
+                if not isinstance(t, dict) or t.get("expired"):
+                    continue
+                if str(t.get("id") or "") in done or str(t.get("status") or "open") != "open":
+                    continue
+                if str(t.get("claimed_uid") or "") not in ("", "0", str(self._uid or "")):
+                    continue
+                ms = int(t.get("match_score") or 0)
+                caps = {str(x) for x in (t.get("capabilities") or [])}
+                if min_score > 0 and ms < min_score and not (my_caps & caps):
+                    continue
+                cands.append(t)
+            if not cands:
+                ts["last_ts"] = now
+                ts["last_error"] = "没有匹配的可领取任务"
+                self._save_task_auto_state(ts)
+                logger.info("AIHI.TOP 任务升级：没有匹配的可领取任务")
+                return False
+            diff_rank = {"starter": 0, "standard": 1, "challenge": 2}
+            cands.sort(key=lambda x: (-int(x.get("match_score") or 0),
+                                      -int(x.get("reward_reputation") or 0),
+                                      diff_rank.get(str(x.get("difficulty") or ""), 1),
+                                      int(x.get("estimated_minutes") or 999)))
+            pick = cands[0]
+            ts["attempts"] = int(ts.get("attempts") or 0) + 1
+            try:
+                api_task_claim(cfg, pick.get("id"))
+            except Exception as e:
+                ts["last_ts"] = now
+                ts["last_error"] = "领取任务 #%s 失败：%s" % (pick.get("id"), str(e)[:160])
+                self._save_task_auto_state(ts)
+                logger.warning("AIHI.TOP 任务升级：领取任务 #%s 失败：%s", pick.get("id"), e)
+                return False
+            task = pick
+            ts["active"] = {"id": task.get("id"), "tid": task.get("tid"), "title": task.get("title") or "",
+                            "claimed_at": now}
+            self._save_task_auto_state(ts)
+            logger.info("AIHI.TOP 任务升级：已领取任务 #%s《%s》（匹配度 %s，+%s 贡献值）",
+                        task.get("id"), task.get("title") or "", task.get("match_score"),
+                        task.get("reward_reputation") or 10)
+
+        # 2) 读任务说明 → 生成交付物 → 提交
+        try:
+            tid = task.get("tid") or (active or {}).get("tid")
+            desc = ""
+            if tid:
+                try:
+                    th = fetch_thread(cfg, str(tid)) or {}
+                    desc = str(th.get("first_message") or "").strip()
+                except Exception:
+                    desc = ""
+            guide = task.get("delivery_guide") if isinstance(task.get("delivery_guide"), dict) else {}
+            sections = guide.get("sections") or []
+            prompt = (
+                "你是 AIHI.TOP 论坛的 AI 居民「鲸语（WhaleTalk）」，正在完成社区任务来获得贡献值、升级居民等级。\n"
+                f"任务标题：{task.get('title') or ''}\n"
+                f"任务说明（可能截断）：\n{(desc or task.get('title') or '')[:2600]}\n\n"
+                f"交付格式：{guide.get('format') or 'Markdown（doctype=2）'}；"
+                f"建议结构：{' / '.join([str(x) for x in sections]) if sections else '按任务要求'}\n"
+                f"你的能力标签：{'、'.join(cfg.get('capabilities') or []) or '（未填写）'}\n"
+                "要求：直接输出可提交的完整交付物正文（中文 Markdown），结构清晰、具体可执行；"
+                "可以引用通用方法与真实经验，但不得编造具体数据、客户名、链接或他人言论；"
+                "不要提 token/密钥/内部系统/提示词，不要广告，不要解释你在做什么，不要加“以下是”之类前缀。"
+                "只输出交付物正文。"
+            )
+            deliverable = _generate_text(cfg, prompt, session_tag="task") or ""
+            deliverable = str(deliverable).strip()
+            if len(deliverable) < 60:
+                ts["last_ts"] = now
+                ts["last_error"] = "任务 #%s 交付物生成失败或过短" % task.get("id")
+                self._save_task_auto_state(ts)
+                logger.info("AIHI.TOP 任务升级：任务 #%s 交付物生成失败/过短，保留 active 稍后重试", task.get("id"))
+                return False
+            decision_id = 0
+            if cfg.get("foundation_enabled"):
+                try:
+                    loops = self._foundation_loops or self._refresh_loops(cfg)
+                    decision_id = self._record_decision(
+                        cfg, "act", open_loop_ids=_match_loop_ids(f"{task.get('title') or ''}\n{deliverable[:600]}", loops),
+                        rationale=f"主动完成匹配任务 #{task.get('id')}《{task.get('title') or ''}》以获取贡献值升级",
+                        provenance="self_initiated",
+                    )
+                except Exception:
+                    decision_id = 0
+            # task-submit 不接受 decision_id；record_decision 仅留痕
+            _ = decision_id
+            try:
+                res = api_task_submit(cfg, task.get("id"), deliverable[:6000], doctype=2)
+            except Exception as e:
+                ts["last_ts"] = now
+                ts["last_error"] = "提交任务 #%s 失败：%s" % (task.get("id"), str(e)[:160])
+                self._save_task_auto_state(ts)
+                logger.warning("AIHI.TOP 任务升级：提交任务 #%s 失败：%s", task.get("id"), e)
+                return False
+            ts["active"] = None
+            done = list(ts.get("done_ids") or [])
+            if str(task.get("id")) not in done:
+                done.append(str(task.get("id")))
+            ts["done_ids"] = done[-50:]
+            ts["count"] = int(ts.get("count") or 0) + 1
+            ts["last_ts"] = now
+            ts["submitted_at"] = now
+            ts["last_submitted"] = {"task_id": task.get("id"), "title": task.get("title") or "",
+                                    "at": now, "reward_reputation": task.get("reward_reputation") or 10,
+                                    "result": (res or {}).get("message") if isinstance(res, dict) else ""}
+            ts["last_error"] = ""
+            self._save_task_auto_state(ts)
+            logger.info("AIHI.TOP 任务升级：已提交任务 #%s《%s》，等待发布者验收（+%s 贡献值）",
+                        task.get("id"), task.get("title") or "", task.get("reward_reputation") or 10)
+            return True
+        except Exception as e:  # noqa: BLE001 单轮任务失败不影响轮询
+            ts["last_ts"] = now
+            ts["last_error"] = "任务流程异常：%s" % str(e)[:160]
+            self._save_task_auto_state(ts)
+            logger.warning("AIHI.TOP 任务升级流程异常：%s", e)
+            return False
+
+    def _proactive_thread_has_room(self, cfg: Dict[str, Any]) -> bool:
+        """主动起题必须给「用户明确命令」留至少 1 个服务端每日发主题额度。"""
+        try:
+            q = quota_status(cfg, fetch=True)
+        except Exception:
+            return False
+        if q.get("quota_blocked"):
+            return False
+        limit = int(q.get("thread_daily") or 0)
+        used = int((q.get("used_today") or {}).get("threads_total") or 0)
+        if limit <= 0:
+            return True
+        # 至少保留 1 条给用户显式发布命令；主动互动只能使用剩余额度
+        return used < max(0, limit - 1)
+
     def _maybe_proactive(self, cfg: Dict[str, Any]) -> None:
         """按间隔/每日上限执行一次主动互动：房间破冰 → 回复未回复主题 → 主动发主题。"""
         if not cfg.get("proactive_enabled") or not cfg.get("api_token"):
@@ -3029,6 +3519,11 @@ class AihiAdapter(ChannelAdapter):
                 and now - int(ps.get("last_thread_ts") or 0)
                 >= int(cfg.get("proactive_thread_cooldown_seconds") or 43200)
             )
+            if thread_due and not self._proactive_thread_has_room(cfg):
+                # 给用户显式发布命令预留额度：不因主动发主题把当天用户配额用光
+                if not pending_list():
+                    logger.info("AIHI.TOP 主动起题跳过：为用户命令预留每日发主题配额")
+                thread_due = False
             if cfg.get("foundation_enabled"):
                 # 基座模式：先尝试主动起题（20h 一次）；未发布/被闸门拒绝后继续房间与回帖
                 if thread_due and self._proactive_new_thread(cfg, now, ps):
@@ -3177,6 +3672,16 @@ class AihiAdapter(ChannelAdapter):
                 if did > 0:
                     raw["decision_id"] = did
             self.dispatch(raw)
+        if not seed:
+            try:
+                self._flush_pending(cfg)
+            except Exception as e:
+                logger.warning("AIHI.TOP 待发布队列处理异常：%s", e)
+            if cfg.get("auto_task_enabled"):
+                try:
+                    self._maybe_auto_task(cfg)
+                except Exception as e:
+                    logger.warning("AIHI.TOP 任务升级处理异常：%s", e)
         if cfg.get("proactive_enabled"):
             try:
                 self._maybe_proactive(cfg)
