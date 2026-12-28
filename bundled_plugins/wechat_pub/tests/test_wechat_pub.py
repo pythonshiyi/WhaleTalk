@@ -727,6 +727,39 @@ def test_preflight_warns_html_external_image(m):
     assert c["ok"] and any("外链图片" in w for w in c["warnings"])
 
 
+def test_render_html_has_no_pretty_print_newlines_outside_pre(m):
+    import re
+    md = ("段落\n\n- 一\n- 二\n- 三\n\n1. 甲\n2. 乙\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n"
+          "> 引用一\n> 引用二\n\n```\na = 1\n\nb = 2\n```")
+    r = m.render_mod.render_markdown(md, "minimal")
+    h = r["html"]
+    # 外层保护壳 + 内层主题容器：公众号清空最外层 style 时主题样式仍保留
+    assert h.startswith('<section><section style="')
+    # style 里的字体名单引号必须是字面量 '（转成 &#x27; 会被公众号清空整个 style）
+    assert "&#x27;" not in h and "'Segoe UI'" in h
+    # 公众号编辑器会把列表里的换行文本节点变成空 <li>，必须从一开始就不输出块级标签间换行
+    assert h.count("<li") == 5 and "<li><section" not in h
+    assert "</li>\n" not in h and "\n<li" not in h
+    no_pre = re.sub(r"<pre.*?</pre>", "", h, flags=re.S)
+    assert "\n" not in no_pre and "\r" not in no_pre
+    # <pre> 内换行是内容，必须保留
+    assert "a = 1\n\nb = 2" in h
+    # 行内空白（不在标签间的空格）不能被误删
+    r2 = m.render_mod.render_markdown("A **B** C", "minimal")
+    assert "A " in r2["html"] and " C" in r2["html"]
+
+
+def test_legacy_draft_snapshot_does_not_false_conflict(m):
+    remote = {"items": [{"title": "正确标题", "digest": "", "content_hash": "y"}]}
+    old_art = {"draft_snapshot": {"items": [{"title": "乱码", "content_hash": "x"}]}}
+    # 旧版基线（无 v=2 / 无估算标记）在升级后首次更新不误报冲突
+    assert m._draft_remote_changed(old_art, remote) is False
+    new_art = {"draft_snapshot": m._draft_snapshot_from(remote, {}, "")}
+    assert m._draft_remote_changed(new_art, remote) is False
+    edited = {"items": [{"title": "后台改了", "digest": "", "content_hash": "z"}]}
+    assert m._draft_remote_changed(new_art, edited) is True
+
+
 def test_wrap_lines_keeps_chars_and_ellipsis(m):
     class _Draw:
         def textlength(self, text, font=None):

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""公众号编辑器与发布助手 v3.2（wechat_pub）。
+"""公众号编辑器与发布助手 v3.2.1（wechat_pub）。
 
 定位：接收已经写好的文章 → 确定性 Markdown→公众号内联样式 HTML 排版 → 本地保存/版本
 → 图片与封面 → 公众号草稿箱（新增/更新/列表/删除）→ 发布前体检 → 用户确认后发布。
@@ -57,7 +57,7 @@ WX_API = "https://api.weixin.qq.com"
 MAX_HTML_CHARS = 20000
 MAX_TITLE_CHARS = 64
 MAX_DIGEST_CHARS = 120
-VERSION = "3.2.0"
+VERSION = "3.2.1"
 
 _IO_LOCK = threading.RLock()
 _LOG_LOCK = threading.Lock()
@@ -729,6 +729,8 @@ def _get_token_locked(force=False):
     r = _request_retry(lambda: requests.get(WX_API + "/cgi-bin/token", params={
         "grant_type": "client_credential", "appid": appid, "secret": secret}, timeout=20))
     try:
+        # 微信接口常返回 Content-Type: text/plain（无 charset），requests 会按 ISO-8859-1 解码导致中文乱码
+        r.encoding = "utf-8"
         data = r.json()
     except ValueError:
         raise WxError(-998, "获取 access_token 时微信返回了非 JSON 响应") from None
@@ -757,6 +759,8 @@ def _wx_call(path, method="POST", params=None, body=None, files=None, timeout=40
             r = _request_retry(
                 lambda: requests.post(url, params=q, data=payload, headers=headers, timeout=timeout))
         try:
+            # 微信响应多为 text/plain（无 charset）；强制 UTF-8 解码，避免 draft/get 等返回的中文变 mojibake
+            r.encoding = "utf-8"
             return r.json()
         except ValueError:
             raise WxError(-999, "微信接口返回非 JSON：" + r.text[:150]) from None
@@ -1364,6 +1368,8 @@ def _draft_remote_changed(art, remote):
         return False  # 旧文章没有基线：不阻塞，本次更新成功后建立基线
     if snap.get("estimated"):
         return False  # 上次同步后没读到远端内容，基线只是估算，不能据此判定后台被改
+    if snap.get("v") != 2:
+        return False  # 旧版（v3.2.0 之前）基线可能受响应编码问题污染，升级后先重建一次基线
     try:
         idx = max(0, int(art.get("draft_index") or 0))
     except (TypeError, ValueError):
@@ -1376,9 +1382,9 @@ def _draft_remote_changed(art, remote):
 
 def _draft_snapshot_from(remote, payload, html):
     if isinstance(remote, dict) and remote.get("items"):
-        return {"items": remote["items"], "synced_at": _now()}
+        return {"v": 2, "items": remote["items"], "synced_at": _now()}
     # 读不到远端时退回记录本次发送内容，作为下次比对的基线
-    return {"items": [{
+    return {"v": 2, "items": [{
         "title": str(payload.get("title") or ""),
         "digest": str(payload.get("digest") or ""),
         "content_hash": hashlib.sha256(str(html or "").encode("utf-8")).hexdigest(),

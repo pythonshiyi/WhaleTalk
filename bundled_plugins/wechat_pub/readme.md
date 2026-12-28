@@ -1,4 +1,4 @@
-# 公众号排版与发布（wechat_pub）v3.2 · 鲸语自带插件
+# 公众号排版与发布（wechat_pub）v3.2.1 · 鲸语自带插件
 
 鲸语内置插件（`bundled_plugins/wechat_pub`，随主仓库分发，只可停用不可卸载）的「AI 编辑辅助」：接收**已经写好的文章**，以编辑器方式完成 Markdown 编辑 → 确定性排版 → 本地保存/版本 → 图片与封面 → 公众号草稿箱 → 发布前体检 → 用户确认后发布。
 
@@ -7,7 +7,7 @@
 ## 功能
 
 - **文章接入**：对话传入 `title + content`（Markdown）、读取工作区 `.md / .txt / .html / .json`（支持 YAML front matter）、界面粘贴/导入、按 `article_id` 继续编辑；标题可从首个 `#` 标题/文件名推断；摘要为空时按设置自动截取正文。
-- **排版引擎（纯确定性）**：Markdown → 公众号内联样式 HTML，不使用 `<style>` / class / JS / 外链 CSS；支持标题、段落、列表、引用、代码块、表格、分割线、图片（含图注）、链接、脚注、`> [!NOTE/TIP/WARNING/IMPORTANT/CAUTION]` callout；自动清理 script/iframe/事件属性/危险 URL。
+- **排版引擎（纯确定性）**：Markdown → 公众号内联样式 HTML，不使用 `<style>` / class / JS / 外链 CSS；支持标题、段落、列表、引用、代码块、表格、分割线、图片（含图注）、链接、脚注、`> [!NOTE/TIP/WARNING/IMPORTANT/CAUTION]` callout；自动清理 script/iframe/事件属性/危险 URL。输出为紧凑 HTML（块级标签间不保留换行文本节点，`<pre>` 内换行保留），避免公众号编辑器把列表里的换行转成空条目导致列表重复/序号错位；外层加无样式 `<section>` 保护壳，防止公众号清空根节点 `style` 导致主题字体/字号/行高丢失。
 - **5 套内置主题**：`minimal` 极简黑白、`magazine` 杂志排版、`warm` 暖纸、`tech` 科技蓝、`green` 清新绿；`list_themes` 可查。
 - **编辑器体验**：Markdown 格式工具栏（标题/加粗/斜体/删除线/行内代码/引用/代码块/提示块/列表/链接/表格/分割线/插入图片）、分栏/编辑/预览视图、Tab 缩进、Ctrl+S 保存；导入文章 / 插入图片 / 选择封面均用文件选择器（自动保存到工作区 `wechat_pub_assets/`），正文支持直接粘贴剪贴板图片；切换文章/新建/导入/关闭页面前未保存修改会确认；左编辑右 375px 手机预览。
 - **预览保真**：手机 iframe 外壳仅模拟公众号文章页（标题 + 作者 + `#js_content`），主题优先级为「显式 `theme` > 文章 `theme` > 默认 `default_theme`」，预览/保存缓存/草稿/发布/导出全部使用同一份内联 HTML；未上传本地图片在预览中临时内嵌 data URL，存草稿/发布时上传并在最终 HTML 中替换为微信 URL，视觉一致不漂移。

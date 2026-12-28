@@ -1,7 +1,7 @@
 {
   "api": "whaletalk.plugin/1",
   "name": "公众号排版与发布",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "dependencies": {
     "python": ["markdown>=3.5", "Pillow>=10"]
   },

@@ -20,6 +20,14 @@ def _kv(**kw):
     return ";".join("%s:%s" % (k.replace("_", "-"), v) for k, v in kw.items() if v not in (None, "")) + ";"
 
 
+def _attr_style(s):
+    """style 属性值转义：双引号包裹，只转义 & " < >，保留字体名里的单引号。
+
+    公众号编辑器会清空包含 &#x27; / &#39; 实体引号的 style（实测），所以这里不把单引号转成实体。
+    """
+    return html_mod.escape(str(s or ""), quote=False).replace('"', "&quot;")
+
+
 def _theme(tid, name, desc, *, text, muted, accent, bg, quote_bg, quote_border,
            code_bg, code_color, pre_bg, pre_color, heading, table_head, border,
            font, h2_size="20px", body_size="16px", radius="8px"):
@@ -242,7 +250,7 @@ class _WechatHTML(HTMLParser):
         parts = []
         style = self._style_for(tag)
         if style:
-            parts.append(' style="%s"' % html_mod.escape(style, quote=True))
+            parts.append(' style="%s"' % _attr_style(style))
         if orig in ("h2", "h3", "h4") or tag in ("h2", "h3", "h4"):
             self._heading = {"level": int(tag[1]), "text": ""}
         elif tag == "img":
@@ -272,12 +280,12 @@ class _WechatHTML(HTMLParser):
             tag = "span"
             parts = [p for p in parts if "border-bottom" not in p]
             style = self.theme["em"]
-            parts.insert(0, ' style="%s"' % html_mod.escape(style, quote=True))
+            parts.insert(0, ' style="%s"' % _attr_style(style))
         self.out.append("<%s%s>" % (tag, "".join(parts)))
         cap = ""
         if tag == "img" and attr_map.get("title"):
             cap = '<p style="%s">%s</p>' % (
-                html_mod.escape(self.theme["caption"], quote=True),
+                _attr_style(self.theme["caption"]),
                 html_mod.escape(str(attr_map.get("title"))),
             )
         if cap:
@@ -335,6 +343,17 @@ class _WechatHTML(HTMLParser):
         if self.skip:
             return
         text = str(data or "")
+        if not text:
+            return
+        # Python-Markdown 会在块级标签之间输出 "\n" 文本节点。公众号编辑器（草稿箱/粘贴）
+        # 会把列表里的换行文本节点转换成空条目 <li><section><br></section></li>，
+        # 导致列表项翻倍、序号错乱、多处多余空行。这里在生成阶段剔除标签之间的纯换行空白；
+        # <pre> 代码块内的换行是内容，必须保留。
+        if "pre" not in self.stack and ("\n" in text or "\r" in text):
+            if text.strip() == "":
+                return
+            # <br /> 后的换行等块间换行一并去掉，避免公众号编辑器生成额外空行/空格
+            text = re.sub(r"[\r\n]+", "", text)
         if self._heading is not None:
             self._heading["text"] += text
         self.text_parts.append(text)
@@ -462,8 +481,10 @@ def render_markdown(text, theme="minimal", options=None):
     if opts.get("no_wrap"):
         html = inner
     else:
-        html = '<section style="%s">%s</section>' % (
-            html_mod.escape(th["container"], quote=True), inner)
+        # 外层用一个无样式 <section> 做保护壳：公众号会清空最外层根节点的 style，
+        # 内层容器才能保留主题的字体 / 字号 / 行高 / 字间距 / 颜色 / 断词规则。
+        html = '<section><section style="%s">%s</section></section>' % (
+            _attr_style(th["container"]), inner)
     # 从最终 HTML 提取纯文本：token 已替换为 callout，正文不丢字也不残留 token
     plain = _html_to_text(inner)
     return {
