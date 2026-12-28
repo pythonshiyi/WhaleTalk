@@ -81,6 +81,10 @@ def store_tmp(m, tmp_path, monkeypatch):
     monkeypatch.setattr(m, "SETTINGS_FILE", str(tmp_path / "settings.json"))
     monkeypatch.setattr(m, "LOG_FILE", str(tmp_path / "run_log.json"))
     m._RUN_LOG.clear()
+    # 重置搜索引擎熔断状态，避免测试间互相影响
+    m.searcher._BAIDU_BLOCKED_UNTIL = 0
+    m.searcher._SOGOU_BLOCKED_UNTIL = 0
+    m.searcher._SOGOU_SESSION = None
     return tmp_path
 
 
@@ -100,6 +104,20 @@ def test_ai_hits_and_classification(store_tmp, m):
     assert m._classify("今天天气不错，适合出门散步", "周末活动推荐", "") is None
     assert m._classify("AI 大赛志愿者招聘公告", "招聘 10 人", "contest") is None
     assert m._classify("2026 AI 内测招募体验官", "申请即可抢先体验新模型", "trial")["primary"] == "trial"
+
+
+def test_parse_publish_date_ignores_deadline_dates(m):
+    now = time.mktime((2026, 12, 28, 12, 0, 0, 0, 0, -1))
+    p = m.searcher.parse_publish_date
+    # 摘要正文里的报名截止日期 / 活动日期不能当发布时间
+    assert p("面向开发者与高校学生，报名截止 1 月 15 日，一等奖 10 万", now=now) == (0, "")
+    assert p("活动时间：2026年12月30日，地点北京", now=now) == (0, "")
+    ts, _ = p("2026年12月20日 · 报名开启", now=now)
+    assert ts and time.strftime("%Y-%m-%d", time.localtime(ts)) == "2026-12-20"
+    ts2, _ = p("3天前 · 免费领取会员", now=now)
+    assert abs((now - ts2) - 3 * 86400) < 120
+    assert p("没有任何日期", now=now) == (0, "")
+    assert p("发布于 2026-12-18 的公告", now=now)[0] > 0
 
 
 def test_url_key_and_parse_date(m):
@@ -142,6 +160,11 @@ def test_engine_parsers(monkeypatch, m):
     )
 
     def fake_get(url, params=None, headers=None, timeout=None, allow_redirects=True):
+        if "m.baidu.com/s" in url:
+            mob = ('<div data-ivk="{&quot;dataUrl&quot;:&quot;https://mp.weixin.qq.com/s?__biz=M1&amp;mid=2&amp;idx=1&amp;sn=x&quot;}">'
+                   '<h3><span><!--s-text-->AI 大赛报名开始<!--/s-text--></span></h3>'
+                   '<div><!--s-data:{"text":"2026-12-20 奖金 10 万，面向开发者"}</div></div>')
+            return _Resp(mob.ljust(60000), url)
         if "baidu.com/s" in url:
             return _Resp(baidu_html, url)
         if "so.com/s" in url:
@@ -151,12 +174,22 @@ def test_engine_parsers(monkeypatch, m):
         if "bing.com/search" in url:
             return _Resp('<li class="b_algo"><h2><a href="https://example.com/news/1">AI 征集活动开启</a></h2>'
                          '<p>2026年12月18日 · 面向全社会征集作品</p></li>', url)
-        if "weixin.sogou.com/weixin" in url:
-            return _Resp('<li id="sogou_vr_1"><h3><a href="/link?url=xyz">AI 内测招募体验官</a></h3>'
-                         '<p class="txt-info">2天前 抢先体验新模型</p></li>', url)
         raise AssertionError("unexpected url " + url)
 
+    def fake_sogou_get(url, params, timeout=10):
+        assert "sogou.com/iweixin" in url and params.get("tab") == "weixin_vertical"
+        return _Resp(
+            '<article class="result-card"><a href="http://mp.weixin.qq.com/s?src=11&amp;timestamp=1&amp;signature=xyz&amp;new=1" '
+            'data-log="{&quot;linkid&quot;:&quot;title&quot;}">AI 内测招募体验官</a>'
+            '<a href="http://mp.weixin.qq.com/s?src=11&amp;timestamp=1&amp;signature=xyz&amp;new=1" '
+            'data-log="{&quot;linkid&quot;:&quot;summary&quot;}"><p>2天前 抢先体验新模型</p></a>'
+            '<a href="http://mp.weixin.qq.com/s?src=11&amp;timestamp=1&amp;signature=xyz&amp;new=1" '
+            'data-log="{&quot;linkid&quot;:&quot;metainfo&quot;}"><div><span class="text-yb-caption">模型内测站</span>'
+            '<span class="text-yb-caption">2026-12-26</span></div></a></article>',
+            url="https://www.sogou.com/iweixin?x")
+
     monkeypatch.setattr(s.requests, "get", fake_get)
+    monkeypatch.setattr(s, "_sogou_get", fake_sogou_get)
     b = s.search_baidu("AI 大赛")
     assert len(b) == 2 and "大学生" in b[0]["title"] and b[0]["url"].startswith("http://www.baidu.com/link")
     assert b[0]["published_ts"] > 0 and "奖金" in b[0]["snippet"]
@@ -167,17 +200,46 @@ def test_engine_parsers(monkeypatch, m):
     bing = s.search_bing("AI 征集")
     assert len(bing) == 1 and bing[0]["url"] == "https://example.com/news/1" and bing[0]["published_ts"] > 0
     sg = s.search_sogou_weixin("AI 内测")
-    assert len(sg) == 1 and sg[0]["url"].startswith("https://weixin.sogou.com/link") and sg[0]["published_ts"] > 0
+    assert len(sg) == 1 and sg[0]["url"].startswith("https://mp.weixin.qq.com/s?src=11")
+    assert sg[0]["account"] == "模型内测站" and sg[0]["need_canonical"] is True
+    assert sg[0]["published_ts"] > 0 and "抢先体验" in sg[0]["snippet"]
+    bm = s.search_baidu_mobile("site:mp.weixin.qq.com AI 大赛")
+    assert len(bm) == 1
+    assert bm[0]["url"] == "https://mp.weixin.qq.com/s?__biz=M1&mid=2&idx=1&sn=x"
+    assert "AI 大赛报名开始" == bm[0]["title"] and bm[0]["published_ts"] > 0 and "奖金" in bm[0]["snippet"]
 
 
 def test_engine_errors_raise(monkeypatch, m):
     s = m.searcher
-    monkeypatch.setattr(s.requests, "get", lambda *a, **k: _Resp("", url="https://weixin.sogou.com/weixin"))
+    s._BAIDU_BLOCKED_UNTIL = 0
+    monkeypatch.setattr(s, "_sogou_get", lambda *a, **k: _Resp("", url="https://www.sogou.com/captcha/?x"))
     with pytest.raises(RuntimeError):
         s.search_sogou_weixin("AI 大赛")
     monkeypatch.setattr(s.requests, "get", lambda *a, **k: _Resp("百度安全验证", url="https://www.baidu.com/s"))
     with pytest.raises(RuntimeError):
         s.search_baidu("AI 大赛")
+    assert s.baidu_blocked() is True
+    # 验证码后熔断：短时间内不再发请求，直接报错
+    monkeypatch.setattr(s.requests, "get", lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应再请求百度")))
+    with pytest.raises(RuntimeError):
+        s.search_baidu("AI 大赛")
+    s._BAIDU_BLOCKED_UNTIL = 0
+
+
+def test_resolve_wechat_canonical(monkeypatch, m):
+    s = m.searcher
+    s._BAIDU_BLOCKED_UNTIL = 0
+    baidu_html = ('<h3 class="t"><a href="http://www.baidu.com/link?url=abc">'
+                  '天津食品集团举办2026年AI数智先锋技能大赛</a></h3>')
+    monkeypatch.setattr(s.requests, "get", lambda *a, **k: _Resp(baidu_html, url="https://www.baidu.com/s"))
+    monkeypatch.setattr(s, "resolve_url",
+                        lambda url, timeout=8: "https://mp.weixin.qq.com/s?__biz=MzU3&mid=1&idx=2&sn=a90")
+    s._CANON_CACHE.clear()
+    u = s.resolve_wechat_canonical("天津食品集团举办2026年AI数智先锋技能大赛")
+    assert u.startswith("https://mp.weixin.qq.com/s?__biz=MzU3")
+    # 标题不匹配不返回
+    s._CANON_CACHE.clear()
+    assert s.resolve_wechat_canonical("完全无关的另一篇文章标题") == ""
 
 
 def test_fetch_article_meta_wechat(monkeypatch, m):
@@ -236,14 +298,41 @@ def _install_fake_search(monkeypatch, m, now=None):
             }]
         return []
 
-    def fake_sogou(q, num=10, timeout=8, category_hint=""):
+    def fake_sogou(q, num=10, timeout=10, category_hint=""):
         calls.append(("sogou", q))
+        if "大赛" in q:
+            return [{
+                "title": "2026 腾讯云 AI 开发者大赛微信专场报名开启",
+                "url": "https://mp.weixin.qq.com/s?src=11&timestamp=1&signature=sig2&new=1",
+                "snippet": "2026-12-25 · 报名开启，奖金 5 万元",
+                "engine": "sogou_weixin", "published_ts": int(now - 3 * 86400),
+                "published_text": "2026-12-25", "category_hint": category_hint,
+                "account": "腾讯云开发者", "need_canonical": True,
+            }]
         return []
 
     def fake_bing(q, num=10, timeout=12, category_hint=""):
         return []
 
-    engines = {"baidu": fake_baidu, "so360": fake_so360, "bing": fake_bing, "sogou_weixin": fake_sogou}
+    def fake_baidu_mobile(q, num=10, timeout=12, category_hint=""):
+        if "site:mp.weixin.qq.com" in q and "大赛" in q:
+            return [{
+                "title": "2026 全国 AI 应用创新大赛报名开启 奖金 10 万",
+                "url": "https://mp.weixin.qq.com/s?__biz=AAA&mid=1&idx=1&sn=abc&chksm=zzz",
+                "snippet": "面向开发者与高校学生，报名截止 1 月 15 日",
+                "engine": "baidu_mobile", "published_ts": 0, "published_text": "",
+                "category_hint": category_hint, "account": "AI活动情报站",
+            }, {
+                "title": "2026 大学生 AI 大赛圆满落幕",
+                "url": "https://old.example.com/2026/09/01/ai-contest",
+                "snippet": "2026年9月1日 · 大赛已结束",
+                "engine": "baidu_mobile", "published_ts": 0, "published_text": "",
+                "category_hint": category_hint,
+            }]
+        return []
+
+    engines = {"baidu": fake_baidu, "baidu_mobile": fake_baidu_mobile, "so360": fake_so360,
+               "bing": fake_bing, "sogou_weixin": fake_sogou}
     monkeypatch.setattr(m.searcher, "ENGINES", engines)
     resolve_map = {
         "http://www.baidu.com/link?url=wx1": "https://mp.weixin.qq.com/s?__biz=AAA&mid=1&idx=1&sn=abc&chksm=zzz",
@@ -257,6 +346,13 @@ def _install_fake_search(monkeypatch, m, now=None):
         return resolve_map.get(url, url)
 
     monkeypatch.setattr(m.searcher, "resolve_url", fake_resolve)
+
+    def fake_canon(title, timeout=8):
+        if "腾讯云" in title:
+            return "https://mp.weixin.qq.com/s?__biz=WX2&mid=9&idx=1&sn=xyz"
+        return ""
+
+    monkeypatch.setattr(m.searcher, "resolve_wechat_canonical", fake_canon)
 
     def fake_meta(url, timeout=10):
         if "__biz=AAA" in url:
@@ -284,13 +380,17 @@ def test_collect_dedupe_filter_mark_and_query(store_tmp, monkeypatch, m, ctx):
     assert contest[0]["source"] == "wechat" and contest[0]["source_label"] == "微信公众号"
     assert contest[0]["account"] == "AI活动情报站"
     assert contest[0]["published_ts"] > 0 and contest[0]["category"] == "contest"
+    # 搜狗微信结果：签名链接已回查成永久原文链接，带公众号名与日期
+    wx2 = [it for it in r["items"] if "微信专场" in it["title"]]
+    assert len(wx2) == 1 and wx2[0]["url"] == "https://mp.weixin.qq.com/s?__biz=WX2&mid=9&idx=1&sn=xyz"
+    assert wx2[0]["source"] == "wechat" and wx2[0]["account"] == "腾讯云开发者" and wx2[0]["published_ts"] > 0
     # 福利/邀请
     benefit = [it for it in r["items"] if "领鸡蛋" in it["title"]]
     assert benefit and benefit[0]["category"] in ("benefit", "invite")
     assert any("邀请有礼" in it["title"] and it["source"] == "web" and it["domain"] == "sohu.com" for it in r["items"])
     assert r["new"] == len(r["items"]) and r["found"] >= 3 and r["total"] == len(r["items"])
     assert r["raw_count"] >= 4
-    assert fake["resolved"] and "http://www.baidu.com/link?url=wx1" in fake["resolved"]
+    assert any(c[0] == "sogou" for c in fake["calls"])
     # 本地库已落盘
     raw = json.load(io.open(m.STORE_FILE, encoding="utf-8"))
     assert len(raw["items"]) == r["total"] and raw["runs"]
@@ -351,9 +451,11 @@ def test_lookback_window_and_unknown_date(store_tmp, monkeypatch, m, ctx):
 def test_query_plan_and_async_collect(store_tmp, monkeypatch, m, ctx):
     plan = m.build_query_plan(m._load_settings(), ["contest", "benefit"], "", "standard")
     engines = {t["engine"] for t in plan}
-    assert {"baidu", "so360", "bing", "sogou_weixin"} <= engines
-    assert any("site:mp.weixin.qq.com" in t["q"] and t["engine"] == "baidu" for t in plan)
+    assert {"baidu_mobile", "so360", "bing", "sogou_weixin"} <= engines
+    assert any("site:mp.weixin.qq.com" in t["q"] and t["engine"] == "baidu_mobile" for t in plan)
     assert len(plan) <= m.DEPTH_CAP["standard"]
+    all_engines = {t["engine"] for t in m.build_query_plan(m._load_settings(), ["contest"], "", "deep")}
+    assert {"baidu", "baidu_mobile", "sogou_weixin"} <= all_engines
     # 自定义关键词优先进入计划
     plan2 = m.build_query_plan(m._load_settings(), "all", "领鸡蛋", "quick")
     assert plan2[0]["q"] == "领鸡蛋" and len(plan2) <= m.DEPTH_CAP["quick"]

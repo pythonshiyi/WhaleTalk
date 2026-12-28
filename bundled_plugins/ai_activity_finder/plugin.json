@@ -2,8 +2,8 @@
   "api": "whaletalk.plugin/1",
   "id": "ai_activity_finder",
   "name": "全站 AI 活动搜集",
-  "version": "1.0.0",
-  "description": "全网搜集最新 AI 活动：比赛/大赛、征集/征稿、福利免费领（含领鸡蛋类）、注册/邀请奖励、内测/试用、活动/直播/课程、招募/扶持计划。使用百度、360、必应、搜狗微信等搜索引擎，优先收录微信公众号文章，自动还原原文链接、抓取发布时间、按时间窗过滤去重，支持收藏/已参与/忽略与本地留存。只搜集与整理信息，不自动报名、不登录账号、不调用大模型。",
+  "version": "1.1.0",
+  "description": "全网搜集最新 AI 活动：比赛/大赛、征集/征稿、福利免费领（含领鸡蛋类）、注册/邀请奖励、内测/试用、活动/直播/课程、招募/扶持计划。核心覆盖微信公众号文章：搜狗微信垂直搜索（新版 iweixin，curl_cffi 模拟 Chrome）+ 百度移动版 site:mp.weixin.qq.com 定向搜索，直接返回公众号名、发布日期与永久原文链接；360/必应/百度补充全站来源。自动还原跳转链接、提取发布时间（不误抓报名截止日）、按时间窗过滤去重，支持收藏/已参与/忽略与本地留存。只搜集与整理信息，不自动报名、不登录账号、不调用大模型。",
   "author": "WhaleTalk",
   "ui": {
     "title": "全站 AI 活动搜集",
@@ -38,6 +38,10 @@
     "files": [],
     "ai": false
   },
+  "dependencies": {
+    "python": ["requests"],
+    "recommended": ["curl_cffi"]
+  },
   "config_schema": {
     "type": "object",
     "properties": {
@@ -52,7 +56,7 @@
       "search_depth": {
         "type": "string",
         "title": "搜索深度",
-        "description": "quick 快速（约 15 次搜索）/ standard 标准（约 40 次）/ deep 深度（约 70 次，覆盖每个分类更多关键词）",
+        "description": "quick 快速（约 24 次搜索）/ standard 标准（约 32 次）/ deep 深度（约 70 次，覆盖每个分类更多关键词）；每个分类都包含搜狗微信 + 百度移动版微信公众号定向搜索（直接返回公众号原文链接）",
         "enum": ["quick", "standard", "deep"],
         "default": "standard"
       },

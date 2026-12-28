@@ -45,7 +45,7 @@ import searcher  # noqa: E402
 
 plugin = Plugin()
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DATA_DIR = plugin.data_dir
 STORE_FILE = os.path.join(DATA_DIR, "activities.json")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
@@ -164,8 +164,8 @@ def _is_noise_url(url):
     low = str(url or "").lower()
     return any(part in low for part in _NOISE_URL_PARTS)
 
-DEPTH_LABEL = {"quick": "快速（约 15 次搜索）", "standard": "标准（约 40 次搜索）", "deep": "深度（约 70 次搜索）"}
-DEPTH_CAP = {"quick": 18, "standard": 42, "deep": 74}
+DEPTH_LABEL = {"quick": "快速（约 24 次搜索，含微信）", "standard": "标准（约 32 次搜索，含微信）", "deep": "深度（约 70 次搜索，含微信）"}
+DEPTH_CAP = {"quick": 24, "standard": 32, "deep": 76}
 
 SOURCE_LABELS = {
     "mp.weixin.qq.com": "微信公众号", "sohu.com": "搜狐", "163.com": "网易", "sina.com.cn": "新浪",
@@ -384,6 +384,9 @@ def _url_key(url):
         if q.get("mid") or q.get("__biz"):
             return "wx:" + "|".join((q.get("__biz", [""])[0], q.get("mid", [""])[0],
                                      q.get("idx", [""])[0], q.get("sn", [""])[0]))
+        if q.get("signature"):
+            # 搜狗微信的临时签名链接：没有 __biz/mid，用 signature 做临时唯一键
+            return "wx:sig:" + hashlib.sha1(q["signature"][0].encode("utf-8")).hexdigest()[:16]
         return "wx:" + (p.path or "")
     drop = ("utm_", "spm", "from", "scene", "share", "track", "ref", "source", "fr", "vd_source")
     keep = []
@@ -470,10 +473,11 @@ def build_query_plan(settings, categories=None, query="", depth=None):
     tasks = []
     if query and str(query).strip():
         q = str(query).strip()[:120]
+        # 微信优先：搜狗微信 + 百度移动版微信公众号定向搜索排最前（直接给永久原文链接）
+        tasks.append({"q": q, "engine": "sogou_weixin", "category": "", "wechat": True})
+        tasks.append({"q": "site:mp.weixin.qq.com " + q, "engine": "baidu_mobile", "category": "", "wechat": True})
+        tasks.append({"q": q, "engine": "baidu_mobile", "category": ""})
         tasks.append({"q": q, "engine": "so360", "category": ""})
-        tasks.append({"q": q, "engine": "baidu", "category": ""})
-        tasks.append({"q": "site:mp.weixin.qq.com " + q, "engine": "baidu", "category": ""})
-        tasks.append({"q": q, "engine": "sogou_weixin", "category": ""})
         if depth != "quick":
             tasks.append({"q": q, "engine": "bing", "category": ""})
     for cid in cats:
@@ -481,12 +485,15 @@ def build_query_plan(settings, categories=None, query="", depth=None):
         if not cat:
             continue
         for q in cat["queries"][:per_cat]:
+            # 微信优先：搜狗微信 + 百度移动版 site:mp.weixin.qq.com（直接返回公众号原文链接），再全站补充
+            tasks.append({"q": q, "engine": "sogou_weixin", "category": cid, "wechat": True})
+            tasks.append({"q": "site:mp.weixin.qq.com " + q, "engine": "baidu_mobile", "category": cid, "wechat": True})
             tasks.append({"q": q, "engine": "so360", "category": cid})
-            tasks.append({"q": q, "engine": "baidu", "category": cid})
-            tasks.append({"q": "site:mp.weixin.qq.com " + q, "engine": "baidu", "category": cid, "wechat": True})
             if depth in ("standard", "deep"):
                 tasks.append({"q": q, "engine": "bing", "category": cid})
-                tasks.append({"q": q, "engine": "sogou_weixin", "category": cid, "wechat": True})
+            if depth == "deep":
+                # 深度模式再补充桌面百度全站搜索（桌面版更易触发安全验证，只做补充）
+                tasks.append({"q": q, "engine": "baidu", "category": cid})
     # 去重并限制请求量（自定义关键词任务优先保留）
     seen, plan = set(), []
     for t in tasks:
@@ -523,7 +530,6 @@ def build_query_plan(settings, categories=None, query="", depth=None):
 
 def _run_search_plan(ctx, plan, settings, job=None):
     """并发执行搜索计划，返回 (raw_results, engine_stats, errors)。"""
-    num = 10
     raw = []
     engine_stats = {}
     errors = []
@@ -532,15 +538,26 @@ def _run_search_plan(ctx, plan, settings, job=None):
     total = len(plan)
     lock = threading.Lock()
 
+    sogou_budget = [0]
+    sogou_budget_max = 4
+
     def run_task(task):
         eng = task["engine"]
-        if eng == "sogou_weixin" and sogou_disabled.is_set():
+        if eng == "sogou_weixin":
+            with lock:
+                if (sogou_disabled.is_set() or searcher.sogou_blocked()
+                        or sogou_budget[0] >= sogou_budget_max):
+                    return task, [], "skip"
+                sogou_budget[0] += 1
+        if eng == "baidu" and searcher.baidu_blocked():
             return task, [], "skip"
         fn = searcher.ENGINES.get(eng)
         if fn is None:
             return task, [], "未知搜索引擎"
         try:
-            res = fn(task["q"], num=num, timeout=8 if eng == "sogou_weixin" else 12,
+            # 搜狗微信单页结果丰富（带公众号名+日期），多取一些；微信公众号定向查询多取 2 条
+            want = 20 if eng == "sogou_weixin" else (12 if task.get("wechat") else 10)
+            res = fn(task["q"], num=want, timeout=10 if eng == "sogou_weixin" else 12,
                      category_hint=task.get("category") or "")
             return task, res or [], None
         except Exception as e:  # noqa: BLE001
@@ -564,7 +581,8 @@ def _run_search_plan(ctx, plan, settings, job=None):
                     st["err"] += 1
                     if err not in st["errors"] and len(st["errors"]) < 3:
                         st["errors"].append(err)
-                    if err not in errors and len(errors) < 8:
+                    # 已有结果再被限流不算失败；仅当该引擎本轮颗粒无收时才提示用户
+                    if st["results"] == 0 and err not in errors and len(errors) < 8:
                         errors.append("[%s] %s" % (eng, err))
                 else:
                     st["ok"] += 1
@@ -616,14 +634,18 @@ def _collect_impl(ctx, settings=None, categories=None, query="", depth=None, job
         ts = int(r.get("published_ts") or 0)
         pub_text = str(r.get("published_text") or "")[:40]
         if not ts:
-            # 引擎未解析出日期时兜底从标题/摘要提取
-            ts, matched = searcher.parse_date(title + " " + snippet)
+            # 引擎未解析出日期时兜底：只认摘要开头/相对时间/发布时间关键词，不把「报名截止 X 月 X 日」当发布时间
+            ts, matched = searcher.parse_publish_date(snippet)
+            if not ts:
+                ts, matched = searcher.parse_publish_date(title)
             if ts:
                 pub_text = matched[:40]
         cand = {
             "title": title, "snippet": snippet, "url": url,
             "published_ts": ts, "published_text": pub_text,
             "engine": r.get("engine") or task["engine"],
+            "account": str(r.get("account") or "")[:40],
+            "need_canonical": bool(r.get("need_canonical")),
             "category": cls["primary"], "categories": cls["categories"],
             "matched_keywords": cls["matched"], "ai_hits": cls["ai_hits"],
             "matched_queries": [task["q"]],
@@ -634,6 +656,14 @@ def _collect_impl(ctx, settings=None, categories=None, query="", depth=None, job
         if old is None:
             pre[tk] = cand
         else:
+            # 同一文章：优先保留可直接打开的微信公众号永久链接，替换搜狗签名临时链接
+            old_signed = ("mp.weixin.qq.com" in old["url"] and "signature=" in old["url"]
+                          and "__biz=" not in old["url"])
+            cand_canon = ("mp.weixin.qq.com" in cand["url"] and "signature=" not in cand["url"])
+            if old_signed and cand_canon:
+                old["url"] = cand["url"]
+                old["need_canonical"] = False
+                old["engine"] = cand["engine"]
             if len(snippet) > len(old.get("snippet") or ""):
                 old["snippet"] = snippet
             qs = old.setdefault("matched_queries", [])
@@ -650,6 +680,9 @@ def _collect_impl(ctx, settings=None, categories=None, query="", depth=None, job
             if not old.get("published_ts") and ts:
                 old["published_ts"] = ts
                 old["published_text"] = cand["published_text"]
+            if not old.get("account") and cand.get("account"):
+                old["account"] = cand["account"]
+            old["need_canonical"] = bool(old.get("need_canonical") or cand.get("need_canonical"))
             old["score"] = _score_item(old)
 
     candidates = sorted(pre.values(), key=lambda c: (-c["score"], -int(c.get("published_ts") or 0)))
@@ -686,6 +719,38 @@ def _collect_impl(ctx, settings=None, categories=None, query="", depth=None, job
                         job.update(phase="resolving", progress=done_r[0], total=len(resolve_targets),
                                    message="正在还原原文链接 %d/%d…" % (done_r[0], len(resolve_targets)))
 
+    # ── 2.5 搜狗微信签名链接 → 微信公众号永久原文链接（百度精确标题回查） ──
+    canon_cap = {"quick": 6, "standard": 10, "deep": 16}.get(depth, 10)
+    canon_targets = [c for c in candidates if c.get("need_canonical")][:canon_cap]
+    if canon_targets:
+        done_c = [0]
+        if job is not None:
+            with contextlib.suppress(Exception):
+                job.update(phase="resolving", message="正在还原微信公众号原文链接（%d 篇）…" % len(canon_targets),
+                           progress=0, total=len(canon_targets))
+
+        def do_canon(c):
+            try:
+                return c, searcher.resolve_wechat_canonical(c["title"], timeout=8)
+            except Exception:
+                return c, ""
+
+        with cf.ThreadPoolExecutor(max_workers=4) as ex:
+            futs = [ex.submit(do_canon, c) for c in canon_targets]
+            for fut in cf.as_completed(futs):
+                if job is not None:
+                    with contextlib.suppress(Exception):
+                        job.check_cancelled()
+                c, canon = fut.result()
+                if canon:
+                    c["url"] = canon
+                    c["need_canonical"] = False
+                done_c[0] += 1
+                if job is not None and done_c[0] % 4 == 0:
+                    with contextlib.suppress(Exception):
+                        job.update(phase="resolving", progress=done_c[0], total=len(canon_targets),
+                                   message="正在还原微信公众号原文链接 %d/%d…" % (done_c[0], len(canon_targets)))
+
     # ── 3. 按原文 URL 再次去重 + 来源/时间解析 ──
     merged = {}
     for c in candidates:
@@ -701,7 +766,7 @@ def _collect_impl(ctx, settings=None, categories=None, query="", depth=None, job
             if c["score"] > old["score"]:
                 # 保留更完整的字段，但沿用已合并的分类/查询
                 for field in ("title", "snippet", "url", "engine", "published_ts", "published_text",
-                              "is_wechat", "domain", "source_label", "source"):
+                              "is_wechat", "domain", "source_label", "source", "account", "need_canonical"):
                     if c.get(field):
                         old[field] = c[field]
                 old["score"] = c["score"]
@@ -716,6 +781,8 @@ def _collect_impl(ctx, settings=None, categories=None, query="", depth=None, job
             if not old.get("published_ts") and c.get("published_ts"):
                 old["published_ts"] = c["published_ts"]
                 old["published_text"] = c.get("published_text") or ""
+            if not old.get("account") and c.get("account"):
+                old["account"] = c["account"]
     items = list(merged.values())
     if not items:
         result = {"ok": True, "found": 0, "new": 0, "updated": 0, "total": len(_load_store()["items"]),
@@ -731,7 +798,8 @@ def _collect_impl(ctx, settings=None, categories=None, query="", depth=None, job
     fetch_limit = int(settings.get("fetch_detail_limit") or 0)
     if settings.get("fetch_detail", True) and fetch_limit > 0:
         items.sort(key=lambda c: (-int(c.get("score") or 0), -int(c.get("published_ts") or 0)))
-        wx_items = [c for c in items if c.get("is_wechat")]
+        # 搜狗微信结果自带公众号名与日期，无需再抓原文（微信原文页对无 Cookie 请求常出验证码）
+        wx_items = [c for c in items if c.get("is_wechat") and (not c.get("published_ts") or not c.get("account"))]
         nodate_web = [c for c in items if not c.get("is_wechat") and not c.get("published_ts")]
         targets = (wx_items + nodate_web)[:fetch_limit]
         if targets:
