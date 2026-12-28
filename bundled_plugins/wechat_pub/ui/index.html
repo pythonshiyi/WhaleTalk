@@ -170,6 +170,7 @@
         <label>封面短句上限（超出截断）<input id="sCoverMax" class="input" type="number" min="2" max="40"></label>
       </div>
       <label class="chk"><input id="sAutoCover" type="checkbox"> 没有封面时自动生成 900×383 模板封面</label>
+      <label>默认封面模板<select id="sCoverTemplate" class="input"></select></label>
       <label>导出目录（留空 = 工作区 wechat_pub_exports/）<input id="sExportDir" class="input" placeholder="wechat_pub_exports"></label>
       <div id="connResult" class="conn"></div>
     </div>
@@ -206,16 +207,20 @@
     <div class="modal-head"><h2>封面（900×383）</h2><button class="x" data-close="coverModal" type="button">✕</button></div>
     <div class="modal-body">
       <div id="coverPreviewWrap" class="cover-preview-wrap"><img id="coverPreviewImg" alt="封面"></div>
-      <label>封面短句（模板生成用，超出上限会截断）<input id="coverTextInput" class="input" placeholder="留空用标题"></label>
-      <label>封面图片（可选；选择本地图片后自动裁成 900×383）
+      <div class="field-label">封面模板（选择后点「按模板生成」）</div>
+      <div id="coverTemplateGrid" class="cover-tpl-grid"></div>
+      <div id="coverTemplateDesc" class="hint cover-tpl-desc"></div>
+      <label>封面短句（模板生成用，超出上限会截断；留空用文章标题）<input id="coverTextInput" class="input" placeholder="留空用标题"></label>
+      <label>封面图片（可选；选本地图片后会裁成 900×383，优先于模板且不会被模板自动覆盖）
         <span class="cover-pick-row">
-          <input id="coverPathInput" class="input" placeholder="例如 covers/my-cover.png（可留空用模板生成）">
+          <input id="coverPathInput" class="input" placeholder="可留空：按上面的模板自动生成">
           <button id="btnPickCover" class="btn tiny" type="button">选择本地图片</button>
+          <button id="btnCoverClearImg" class="btn tiny" type="button">不用图片</button>
         </span>
       </label>
     </div>
     <div class="modal-foot">
-      <button id="btnCoverMake" class="btn primary" type="button">生成/应用封面</button>
+      <button id="btnCoverMake" class="btn primary" type="button">按模板生成 / 应用封面</button>
     </div>
   </div>
 </div>

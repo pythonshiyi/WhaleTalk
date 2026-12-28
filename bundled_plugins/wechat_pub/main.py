@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""公众号编辑器与发布助手 v3.2.1（wechat_pub）。
+"""公众号编辑器与发布助手 v3.3（wechat_pub）。
 
 定位：接收已经写好的文章 → 确定性 Markdown→公众号内联样式 HTML 排版 → 本地保存/版本
 → 图片与封面 → 公众号草稿箱（新增/更新/列表/删除）→ 发布前体检 → 用户确认后发布。
@@ -41,6 +41,7 @@ _PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 if _PLUGIN_DIR not in sys.path:
     sys.path.insert(0, _PLUGIN_DIR)
 import render as render_mod  # noqa: E402
+import cover as cover_mod  # noqa: E402
 
 plugin = Plugin()
 
@@ -57,7 +58,7 @@ WX_API = "https://api.weixin.qq.com"
 MAX_HTML_CHARS = 20000
 MAX_TITLE_CHARS = 64
 MAX_DIGEST_CHARS = 120
-VERSION = "3.2.1"
+VERSION = "3.3.0"
 
 _IO_LOCK = threading.RLock()
 _LOG_LOCK = threading.Lock()
@@ -78,6 +79,7 @@ DEFAULT_SETTINGS = {
     "upload_image_max_mb": 1,
     "auto_cover": True,
     "cover_text_max": 14,
+    "default_cover_template": cover_mod.DEFAULT_TEMPLATE,
     "version_keep": 10,
     "export_dir": "",
 }
@@ -262,6 +264,8 @@ def _load_settings():
     out["upload_image_max_mb"] = 1
     out["auto_cover"] = bool(out.get("auto_cover", True))
     out["cover_text_max"] = _int_setting(out.get("cover_text_max"), 14, 2, 40)
+    ct = str(out.get("default_cover_template") or cover_mod.DEFAULT_TEMPLATE).strip().lower()
+    out["default_cover_template"] = ct if ct in cover_mod.TEMPLATE_IDS else cover_mod.DEFAULT_TEMPLATE
     out["version_keep"] = _int_setting(out.get("version_keep"), 10, 1, 50)
     out["export_dir"] = str(out.get("export_dir") or "").strip()[:240]
     return out
@@ -300,6 +304,11 @@ def _normalize_article(a):
         a["theme"] = render_mod.DEFAULT_THEME
     a.setdefault("cover_path", "")
     a.setdefault("cover_text", "")
+    a.setdefault("cover_template", "")
+    if a.get("cover_template") and a.get("cover_template") not in cover_mod.TEMPLATE_IDS:
+        a["cover_template"] = ""
+    a.setdefault("cover_source", "")   # auto=模板生成 / image=用户上传图片 / ""=旧文章未知
+    a.setdefault("cover_key", "")
     a.setdefault("cover_hash", "")
     a.setdefault("thumb_media_id", "")
     a.setdefault("cover_uploaded", False)
@@ -359,7 +368,7 @@ def _load_article(aid):
 
 
 def _article_snapshot(a):
-    return {k: a.get(k) for k in ("title", "digest", "content_md", "theme", "author", "cover_text", "cover_path")}
+    return {k: a.get(k) for k in ("title", "digest", "content_md", "theme", "author", "cover_text", "cover_path", "cover_template")}
 
 
 def _save_article_version(art, old, keep=10):
@@ -391,7 +400,7 @@ def _save_article(art, settings=None):
             _save_article_version(art, old, s.get("version_keep", 10))
             changed_sync = any(
                 old.get(k) != art.get(k)
-                for k in ("title", "digest", "content_md", "theme", "author", "cover_text", "cover_path")
+                for k in ("title", "digest", "content_md", "theme", "author", "cover_text", "cover_path", "cover_template")
             )
             if old.get("media_id") and changed_sync:
                 art["dirty"] = True
@@ -444,6 +453,9 @@ def _new_article(fields, settings=None):
     theme = str(fields.get("theme") or s.get("default_theme") or render_mod.DEFAULT_THEME).strip().lower()
     if theme not in render_mod.THEMES:
         theme = s.get("default_theme") or render_mod.DEFAULT_THEME
+    ctemplate = str(fields.get("cover_template") or "").strip().lower()
+    if ctemplate not in cover_mod.TEMPLATE_IDS:
+        ctemplate = s.get("default_cover_template") or cover_mod.DEFAULT_TEMPLATE
     now = _now()
     return _normalize_article({
         "id": datetime.now().strftime("%y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:4],
@@ -454,6 +466,7 @@ def _new_article(fields, settings=None):
         "content": content,
         "theme": theme,
         "cover_text": str(fields.get("cover_text") or "").strip()[: _cover_text_limit(s)],
+        "cover_template": ctemplate,
         "cover_path": str(fields.get("cover_path") or ""),
         "content_source_url": str(fields.get("content_source_url") or "").strip()[:200],
         "status": "local",
@@ -635,7 +648,7 @@ def _fields_from_args(args, s):
                 fields["content_md"] = stripped
     if path and content is not None:
         fields["content_md"] = str(content)
-    for k in ("title", "digest", "author", "theme", "cover_text", "cover_path", "content_source_url"):
+    for k in ("title", "digest", "author", "theme", "cover_text", "cover_path", "cover_template", "content_source_url"):
         if args.get(k) is not None:
             v = str(args.get(k) or "").strip()
             if k == "theme":
@@ -663,14 +676,16 @@ def _apply_article_overrides(art, args, s):
             out["content_md"] = str(args.get(key) or "")
             out["content"] = out["content_md"]
             break
-    for key in ("title", "digest", "author", "theme", "cover_text", "cover_path", "content_source_url"):
+    for key in ("title", "digest", "author", "theme", "cover_text", "cover_path", "cover_template", "content_source_url"):
         if args.get(key) is not None:
             v = str(args.get(key) or "").strip()
-            if key == "theme":
+            if key in ("theme", "cover_template"):
                 v = v.lower()
             out[key] = v
     if out.get("theme") not in render_mod.THEMES:
         out["theme"] = s.get("default_theme") or render_mod.DEFAULT_THEME
+    if out.get("cover_template") and out.get("cover_template") not in cover_mod.TEMPLATE_IDS:
+        out["cover_template"] = ""
     if not out.get("digest") and s.get("auto_digest"):
         out["digest"] = _plain(out.get("content_md") or "")[: int(s.get("digest_max") or MAX_DIGEST_CHARS)]
     return out
@@ -889,39 +904,7 @@ def _upload_image(path, max_mb=1, use_cache=True):
     return url
 
 
-# ───────────────────────── 封面（PIL 模板） ─────────────────────────
-
-_FONT_FILES = [
-    r"C:\Windows\Fonts\msyhbd.ttc",
-    r"C:\Windows\Fonts\msyh.ttc",
-    r"C:\Windows\Fonts\simhei.ttf",
-    r"C:\Windows\Fonts\simsun.ttc",
-    "/System/Library/Fonts/PingFang.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-]
-
-_PALETTES = [
-    ((15, 32, 67), (37, 99, 235)),
-    ((24, 22, 52), (124, 58, 237)),
-    ((6, 40, 46), (13, 148, 136)),
-    ((44, 20, 30), (219, 39, 119)),
-    ((30, 30, 30), (245, 158, 11)),
-]
-
-
-def _font(size):
-    from PIL import ImageFont
-    for p in _FONT_FILES:
-        if os.path.exists(p):
-            try:
-                return ImageFont.truetype(p, size)
-            except Exception:  # noqa: BLE001
-                continue
-    try:
-        return ImageFont.load_default()
-    except Exception:  # noqa: BLE001
-        return None
+# ───────────────────────── 封面（多模板 PIL 绘制，见 cover.py） ─────────────────────────
 
 
 def _wrap_lines(draw, text, font, max_w, max_lines=2):
@@ -952,49 +935,32 @@ def _wrap_lines(draw, text, font, max_w, max_lines=2):
     return lines
 
 
+def _cover_template_of(art, settings=None):
+    """文章封面模板 > 设置默认封面模板 > 内置默认模板。"""
+    tid = str((art or {}).get("cover_template") or (settings or {}).get("default_cover_template")
+              or cover_mod.DEFAULT_TEMPLATE).strip().lower()
+    return tid if tid in cover_mod.TEMPLATE_IDS else cover_mod.DEFAULT_TEMPLATE
+
+
+def _cover_auto_key(art, settings):
+    """自动封面的绘制参数指纹：模板/短句/标题/作者/主题/id 任一变化都会触发重绘。"""
+    raw = "|".join(str(x or "") for x in (
+        _cover_template_of(art, settings), art.get("cover_text") or "", art.get("title") or "",
+        (settings or {}).get("author") or "", art.get("theme") or "", art.get("id") or ""))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 def _make_cover(art, settings):
-    from PIL import Image, ImageDraw
-    W, H = 900, 383
-    seed = str(art.get("id") or art.get("title") or "")
-    h = int(hashlib.md5(seed.encode("utf-8")).hexdigest()[:8], 16)
-    c1, c2 = _PALETTES[h % len(_PALETTES)]
-    img = Image.new("RGB", (W, H), c1)
-    d = ImageDraw.Draw(img)
-    for y in range(H):
-        t = y / float(H - 1)
-        d.line([(0, y), (W, y)], fill=(int(c1[0] + (c2[0] - c1[0]) * t),
-                                        int(c1[1] + (c2[1] - c1[1]) * t),
-                                        int(c1[2] + (c2[2] - c1[2]) * t)))
-    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    od = ImageDraw.Draw(ov)
-    od.ellipse([W - 260, -120, W + 120, 260], fill=(255, 255, 255, 24))
-    od.ellipse([-140, H - 220, 200, H + 60], fill=(255, 255, 255, 18))
-    img = Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
-    d = ImageDraw.Draw(img)
-    text = str(art.get("cover_text") or art.get("title") or "未命名").strip()
-    n = len(text)
-    size = 62 if n <= 12 else (52 if n <= 20 else (44 if n <= 30 else 38))
-    font = _font(size)
-    lines = _wrap_lines(d, text, font, W - 140, 2) if font is not None else [text[:20]]
-    line_h = int(size * 1.35)
-    y0 = (H - line_h * len(lines)) // 2 - 12
-    for i, ln in enumerate(lines):
-        try:
-            w = d.textlength(ln, font=font)
-        except Exception:  # noqa: BLE001
-            w = size * len(ln)
-        d.text(((W - w) / 2, y0 + i * line_h), ln, font=font, fill=(255, 255, 255))
-    foot = str(settings.get("author") or "公众号").strip() or "公众号"
-    ff = _font(22)
-    if ff is not None:
-        try:
-            fw = d.textlength(foot, font=ff)
-            d.text(((W - fw) / 2, H - 52), foot, font=ff, fill=(214, 228, 255))
-        except Exception:  # noqa: BLE001
-            pass
-    os.makedirs(COVER_DIR, exist_ok=True)
-    path = os.path.join(COVER_DIR, "%s.png" % art["id"])
-    img.save(path, "PNG")
+    """按文章选定的模板生成 900×383 模板封面，返回保存路径。"""
+    if cover_mod.Image is None:
+        raise ValueError("缺少 Pillow 依赖，无法生成封面（请安装 Pillow）")
+    tid = _cover_template_of(art, settings)
+    theme = render_mod.get_theme(art.get("theme"))
+    path = cover_mod.save_cover(art, settings, COVER_DIR, template=tid, palette=theme.get("palette"))
+    art["cover_path"] = path
+    art["cover_template"] = tid
+    art["cover_source"] = "auto"
+    art["cover_key"] = _cover_auto_key(art, settings)
     return path
 
 
@@ -1030,27 +996,38 @@ def _queue_material_delete(art, mid):
     del lst[:-10]
 
 
-def _ensure_cover(art, settings, cover_path="", cover_text=None):
+def _ensure_cover(art, settings, cover_path="", cover_text=None, template=None):
     if cover_text is not None:
         art["cover_text"] = str(cover_text or "").strip()[: _cover_text_limit(settings)]
+    if template is not None:
+        tid = str(template or "").strip().lower()
+        if tid not in cover_mod.TEMPLATE_IDS:
+            raise ValueError("未知封面模板：%s（可用：%s）" % (template, "、".join(cover_mod.TEMPLATE_IDS)))
+        art["cover_template"] = tid
     src = str(cover_path or "").strip()
     if src:
         full = _safe_ws_path(src)
         if not full or not os.path.isfile(full):
             raise ValueError("封面图片不存在，或不在工作区内：%s" % src)
         art["cover_path"] = _import_cover_image(art, full)
-        art["thumb_media_id"] = ""
+        art["cover_source"] = "image"
+        art["cover_key"] = ""
         art["cover_uploaded"] = False
         return art["cover_path"]
     p = art.get("cover_path") or ""
+    auto = settings.get("auto_cover", True)
     if p and os.path.exists(p):
-        return p
-    if not settings.get("auto_cover", True):
+        # 自定义上传的图片永远不自动覆盖；旧文章（无 cover_source）按自定义图片保护
+        kind = art.get("cover_source") or "image"
+        if kind == "image" or not auto:
+            return p
+        # 自动模板封面：模板/短句/标题/作者/主题变化后自动重绘，保证「预览看到的就是发出去的」
+        if art.get("cover_key") and art.get("cover_key") == _cover_auto_key(art, settings):
+            return p
+    if not auto and not (p and os.path.exists(p)):
         return ""
     p = _make_cover(art, settings)
-    art["cover_path"] = p
     art["cover_uploaded"] = False
-    art["thumb_media_id"] = ""
     return p
 
 
@@ -1609,6 +1586,10 @@ def action_save_settings(ctx, args):
         tid = str(args.get("default_theme") or "").strip().lower()
         if tid in render_mod.THEMES:
             cur["default_theme"] = tid
+    if "default_cover_template" in args:
+        ct = str(args.get("default_cover_template") or "").strip().lower()
+        if ct in cover_mod.TEMPLATE_IDS:
+            cur["default_cover_template"] = ct
     for key in ("open_comment", "only_fans_can_comment", "auto_digest",
                 "auto_upload_images", "auto_cover"):
         if key in args:
@@ -1638,6 +1619,8 @@ def _load_settings_from_dict(d):
     out["digest_max"] = _int_setting(out.get("digest_max"), 120, 10, MAX_DIGEST_CHARS)
     out["upload_image_max_mb"] = 1
     out["cover_text_max"] = _int_setting(out.get("cover_text_max"), 14, 2, 40)
+    ct = str(out.get("default_cover_template") or cover_mod.DEFAULT_TEMPLATE).strip().lower()
+    out["default_cover_template"] = ct if ct in cover_mod.TEMPLATE_IDS else cover_mod.DEFAULT_TEMPLATE
     out["version_keep"] = _int_setting(out.get("version_keep"), 10, 1, 50)
     for k in ("open_comment", "only_fans_can_comment", "auto_digest", "auto_upload_images", "auto_cover"):
         out[k] = bool(out.get(k))
@@ -1669,6 +1652,14 @@ def action_check_connection(ctx, args):
 def action_list_themes(ctx, args):
     s = _load_settings()
     return {"ok": True, "themes": render_mod.THEME_META, "default": s["default_theme"]}
+
+
+@plugin.action("list_cover_templates")
+@_guard
+def action_list_cover_templates(ctx, args):
+    s = _load_settings()
+    return {"ok": True, "templates": cover_mod.TEMPLATE_META,
+            "default": s.get("default_cover_template") or cover_mod.DEFAULT_TEMPLATE}
 
 
 # ───────────────────────── actions：文章 ─────────────────────────
@@ -1732,6 +1723,11 @@ def action_save_article(ctx, args):
                 art[key] = str(args.get(key) or "").strip()
         if "cover_text" in args and args.get("cover_text") is not None:
             art["cover_text"] = str(args.get("cover_text") or "").strip()[: _cover_text_limit(s)]
+        if "cover_template" in args and args.get("cover_template") is not None:
+            ct = str(args.get("cover_template") or "").strip().lower()
+            if ct and ct not in cover_mod.TEMPLATE_IDS:
+                return {"ok": False, "error": "未知封面模板：%s（可用：%s）" % (ct, "、".join(cover_mod.TEMPLATE_IDS))}
+            art["cover_template"] = ct or s.get("default_cover_template") or cover_mod.DEFAULT_TEMPLATE
         if "theme" in args and args.get("theme") is not None:
             tid = str(args.get("theme") or "").strip().lower()
             if tid and tid not in render_mod.THEMES:
@@ -1800,7 +1796,7 @@ def action_restore_version(ctx, args):
     snap = d.get("snapshot") if isinstance(d, dict) else None
     if not isinstance(snap, dict):
         return {"ok": False, "error": "版本不存在"}
-    for k in ("title", "digest", "content_md", "theme", "author", "cover_text", "cover_path"):
+    for k in ("title", "digest", "content_md", "theme", "author", "cover_text", "cover_path", "cover_template"):
         if k in snap and snap[k] is not None:
             art[k] = snap[k]
     if art.get("theme") not in render_mod.THEMES:
@@ -1922,10 +1918,23 @@ def action_make_cover(ctx, args):
             return {"ok": False, "error": "文章不存在，请先保存"}
         return {"ok": False, "error": "文章不存在，请先保存"}
     old_thumb = str(art.get("thumb_media_id") or "")
+    template = str(args.get("template") or args.get("cover_template") or "").strip().lower() or None
+    if template and template not in cover_mod.TEMPLATE_IDS:
+        return {"ok": False, "error": "未知封面模板：%s（可用：%s）" % (template, "、".join(cover_mod.TEMPLATE_IDS))}
     try:
-        p = _ensure_cover(art, s, cover_path=cover_path,
-                          cover_text=args.get("cover_text") if "cover_text" in args else None)
-    except ValueError as e:
+        if cover_path:
+            # 用户选择了本地图片：裁成 900×383 并标记为自定义封面（后续不会被模板自动覆盖）
+            p = _ensure_cover(art, s, cover_path=cover_path,
+                              cover_text=args.get("cover_text") if "cover_text" in args else None,
+                              template=template)
+        else:
+            # 显式点「生成/应用封面」：始终按当前短句 + 模板重新绘制（即使已有旧封面）
+            if "cover_text" in args:
+                art["cover_text"] = str(args.get("cover_text") or "").strip()[: _cover_text_limit(s)]
+            if template:
+                art["cover_template"] = template
+            p = _make_cover(art, s)
+    except (ValueError, RuntimeError) as e:
         return {"ok": False, "error": str(e)}
     if not p:
         return {"ok": False, "error": "没有生成封面（请检查封面图或开启自动封面）"}
@@ -1934,9 +1943,10 @@ def action_make_cover(ctx, args):
     art["thumb_media_id"] = ""
     art["cover_uploaded"] = False
     art["cover_hash"] = ""
-    _add_history(art, "更新封面", os.path.basename(p))
+    _add_history(art, "更新封面", "%s（%s）" % (os.path.basename(p), art.get("cover_template") or ""))
     _save_article(art, s)
-    return {"ok": True, "cover_data_url": _data_url(p), "article": _article_full(art, s)}
+    return {"ok": True, "cover_data_url": _data_url(p), "template": art.get("cover_template"),
+            "cover_source": art.get("cover_source") or "", "article": _article_full(art, s)}
 
 
 @plugin.action("upload_image")
@@ -2022,7 +2032,8 @@ def action_publish(ctx, args):
     if not art:
         return {"ok": False, "error": "文章不存在"}
     overridden = any(args.get(k) is not None for k in (
-        "content_md", "content", "title", "digest", "author", "theme", "cover_text", "cover_path", "content_source_url"))
+        "content_md", "content", "title", "digest", "author", "theme", "cover_text", "cover_path",
+        "cover_template", "content_source_url"))
     if overridden:
         art = _resolve_article_args(args, s)
         _save_article(art, s)
@@ -2190,7 +2201,7 @@ def _article_from_import(raw, ext, filename, s):
             data = None
         if not isinstance(data, dict):
             raise ValueError("JSON 文章文件解析失败")
-        fields = {k: data.get(k) for k in ("title", "digest", "author", "theme", "cover_text", "content_source_url") if data.get(k) is not None}
+        fields = {k: data.get(k) for k in ("title", "digest", "author", "theme", "cover_text", "cover_template", "content_source_url") if data.get(k) is not None}
         fields["content_md"] = data.get("content_md") if data.get("content_md") is not None else data.get("content") or ""
         if not str(fields.get("title") or "").strip():
             fields["title"] = os.path.splitext(filename)[0]
@@ -2415,7 +2426,7 @@ def action_capability_pub(ctx, args):
             # publish 同时带新正文/标题/主题时，先覆盖并落盘，再发布，避免忽略 content
             if any(args.get(k) is not None for k in (
                     "content_md", "content", "title", "digest", "author", "theme",
-                    "cover_text", "cover_path", "content_source_url")):
+                    "cover_text", "cover_path", "cover_template", "content_source_url")):
                 art = _resolve_article_args(args, s)
                 _save_article(art, s)
         confirm = args.get("confirm") is True or args.get("publish") is True or str(args.get("confirm") or "").strip().lower() in ("1", "true", "yes")

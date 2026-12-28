@@ -15,7 +15,19 @@
     articles: [], art: null, settings: {}, hasSecret: false, busy: false,
     sideTab: "mine", filter: "", keyword: "", drafts: [], published: [],
     draftTotal: 0, pubTotal: 0,
-    themes: [], defaultTheme: "minimal", previewTimer: null, dirtyUi: false
+    themes: [], defaultTheme: "minimal", previewTimer: null, dirtyUi: false,
+    coverTemplates: [], defaultCoverTemplate: "gradient", coverTemplate: "gradient"
+  };
+
+  var COVER_TPL_STYLE = {
+    gradient: "linear-gradient(135deg,#10204a,#2f6fed)",
+    split: "linear-gradient(90deg,#0f1b3d 62%,#2563eb 62%)",
+    minimal: "linear-gradient(135deg,#ffffff,#e8eef7)",
+    frame: "linear-gradient(135deg,#f8fafc,#ffffff)",
+    dots: "radial-gradient(#60a5fa 1px, transparent 1.2px) 0 0/7px 7px, #0f172a",
+    diagonal: "linear-gradient(115deg,#0b1528 55%,#f59e0b 55%)",
+    waves: "linear-gradient(180deg,#ffffff 52%,#14b8a6 52%)",
+    terminal: "linear-gradient(180deg,#111827,#0b1020)"
   };
 
   function toast(msg) {
@@ -158,6 +170,50 @@
     }).catch(function () {});
   }
 
+  // ── 封面模板 ────────────────────────────────────────────
+  function coverTplName(id) {
+    var t = (state.coverTemplates || []).filter(function (x) { return x.id === id; })[0];
+    return t ? t.name : (id || "");
+  }
+
+  function renderCoverTemplateControls() {
+    var tpls = state.coverTemplates || [];
+    var ssel = $("#sCoverTemplate");
+    if (ssel) {
+      var cur = ssel.value || state.defaultCoverTemplate || "gradient";
+      ssel.innerHTML = tpls.map(function (t) {
+        return '<option value="' + esc(t.id) + '">' + esc(t.name) + "（" + esc(t.id) + "）</option>";
+      }).join("");
+      ssel.value = cur;
+      if (ssel.value !== cur && tpls.length) ssel.value = tpls[0].id;
+    }
+    var grid = $("#coverTemplateGrid");
+    if (grid) {
+      if (!state.coverTemplate) state.coverTemplate = state.defaultCoverTemplate || "gradient";
+      grid.innerHTML = tpls.map(function (t) {
+        var active = t.id === state.coverTemplate ? " active" : "";
+        var bg = COVER_TPL_STYLE[t.id] || "#cbd5e1";
+        return '<button type="button" class="cover-tpl' + active + '" data-tpl="' + esc(t.id) + '" title="' + esc(t.desc || "") + '">' +
+          '<span class="cover-tpl-sw" style="background:' + esc(bg) + '"></span>' +
+          '<span class="cover-tpl-name">' + esc(t.name) + "</span></button>";
+      }).join("");
+    }
+    var desc = $("#coverTemplateDesc");
+    if (desc) {
+      var cur2 = tpls.filter(function (x) { return x.id === state.coverTemplate; })[0];
+      desc.textContent = cur2 ? (cur2.name + "：" + (cur2.desc || "")) : "";
+    }
+  }
+
+  function loadCoverTemplates() {
+    return invoke("list_cover_templates").then(function (r) {
+      if (!r || !r.ok) return;
+      state.coverTemplates = r.templates || [];
+      state.defaultCoverTemplate = r.default || "gradient";
+      renderCoverTemplateControls();
+    }).catch(function () {});
+  }
+
   function loadSettings() {
     return invoke("get_settings").then(function (r) {
       if (!r || !r.ok) return;
@@ -177,6 +233,9 @@
       $("#sAutoUpload").checked = st.auto_upload_images !== false;
       $("#sImgMax").value = st.upload_image_max_mb == null ? 1 : st.upload_image_max_mb;
       $("#sCoverMax").value = st.cover_text_max == null ? 14 : st.cover_text_max;
+      state.defaultCoverTemplate = st.default_cover_template || state.defaultCoverTemplate || "gradient";
+      renderCoverTemplateControls();
+      if ($("#sCoverTemplate")) $("#sCoverTemplate").value = state.defaultCoverTemplate;
       $("#sAutoCover").checked = st.auto_cover !== false;
       $("#sExportDir").value = st.export_dir || "";
       renderThemeSelect();
@@ -197,6 +256,7 @@
       auto_upload_images: $("#sAutoUpload").checked,
       upload_image_max_mb: Number($("#sImgMax").value || 1),
       cover_text_max: Number($("#sCoverMax").value || 14),
+      default_cover_template: $("#sCoverTemplate") ? $("#sCoverTemplate").value : state.defaultCoverTemplate,
       auto_cover: $("#sAutoCover").checked,
       export_dir: $("#sExportDir").value.trim()
     };
@@ -908,6 +968,8 @@
     if (!state.art) { toast("请先保存文章"); return; }
     $("#coverTextInput").value = state.art.cover_text || "";
     $("#coverPathInput").value = "";
+    state.coverTemplate = state.art.cover_template || state.defaultCoverTemplate || "gradient";
+    renderCoverTemplateControls();
     setCover(state.art.cover_data_url || "");
     openModal("coverModal");
   }
@@ -917,13 +979,17 @@
     var text = $("#coverTextInput").value.trim();
     var path = $("#coverPathInput").value.trim();
     setBusy(true, "处理封面中…");
-    invoke("make_cover", { id: state.art.id, cover_text: text, cover_path: path }).then(function (r) {
+    invoke("make_cover", {
+      id: state.art.id, cover_text: text, cover_path: path, template: state.coverTemplate
+    }).then(function (r) {
       if (!r || !r.ok) throw new Error(fmtErr(r));
       state.art = r.article;
+      state.coverTemplate = state.art.cover_template || state.coverTemplate;
       setCover(r.cover_data_url || "");
       renderEditorMeta();
       closeModal("coverModal");
-      toast("封面已更新（下次存草稿/发布时自动上传）");
+      toast(r.cover_source === "image" ? "已应用本地封面图片（下次存草稿/发布时自动上传）"
+        : "封面已更新（模板：" + coverTplName(state.art.cover_template) + "，下次存草稿/发布时自动上传）");
       return loadArticles();
     }).catch(function (e) { toast("封面失败：" + e.message); })
       .then(function () { setBusy(false); });
@@ -1093,6 +1159,11 @@
     if ($("#imageFile")) $("#imageFile").onchange = onImagePicked;
     if ($("#coverFile")) $("#coverFile").onchange = onCoverPicked;
     if ($("#btnPickCover")) $("#btnPickCover").onclick = function () { if ($("#coverFile")) $("#coverFile").click(); };
+    if ($("#btnCoverClearImg")) $("#btnCoverClearImg").onclick = function () {
+      var inp = $("#coverPathInput");
+      if (inp) inp.value = "";
+      toast("已清除图片路径；点「按模板生成」将按所选模板重绘封面");
+    };
     $("#btnDraftMore").onclick = function () { loadDrafts(true); };
     $("#btnPubMore").onclick = function () { loadPublished(true); };
     $$("#formatBar [data-md]").forEach(function (b) {
@@ -1102,6 +1173,14 @@
     $("#viewEdit").onclick = function () { setViewMode("edit"); };
     $("#viewPreview").onclick = function () { setViewMode("preview"); };
     $("#btnCoverMake").onclick = doCoverMake;
+    if ($("#coverTemplateGrid")) {
+      $("#coverTemplateGrid").onclick = function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest("[data-tpl]") : null;
+        if (!btn) return;
+        state.coverTemplate = btn.getAttribute("data-tpl");
+        renderCoverTemplateControls();
+      };
+    }
     $("#btnDraftRefresh").onclick = function () { loadDrafts(false); };
     $("#btnPubRefresh").onclick = function () { loadPublished(false); };
     $("#btnLogs").onclick = doLogs;
@@ -1166,8 +1245,9 @@
 
   function boot() {
     bind();
-    Promise.all([loadSettings(), loadThemes()]).then(function () {
+    Promise.all([loadSettings(), loadThemes(), loadCoverTemplates()]).then(function () {
       renderThemeSelect();
+      renderCoverTemplateControls();
       return loadArticles();
     }).then(function () {
       if (state.articles.length) openArticle(state.articles[0].id);

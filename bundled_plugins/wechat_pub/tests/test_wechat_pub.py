@@ -760,6 +760,109 @@ def test_legacy_draft_snapshot_does_not_false_conflict(m):
     assert m._draft_remote_changed(new_art, edited) is True
 
 
+# ── v3.3：多封面模板 ─────────────────────────────────────
+
+def test_cover_templates_all_render_and_are_distinct(m, tmp_path):
+    import hashlib
+    from PIL import Image
+    long_title = "一个人如何用 WorkBuddy 把每周 8 小时的报表工作压缩到 20 分钟"
+    art = m._new_article({"title": long_title, "content": "正文", "theme": "tech"}, m._load_settings())
+    art["cover_text"] = ""
+    seen = {}
+    for t in m.cover_mod.COVER_TEMPLATES:
+        art["cover_template"] = t["id"]
+        art["cover_source"] = ""
+        path = m._make_cover(art, m._load_settings())
+        assert os.path.isfile(path)
+        with Image.open(path) as im:
+            assert im.size == (900, 383) and im.format == "PNG"
+        seen[t["id"]] = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    assert len(m.cover_mod.COVER_TEMPLATES) >= 8
+    assert len(set(seen.values())) == len(seen)
+    # 同一模板 + 同一参数重复生成字节一致（确定性）
+    art["cover_template"] = "waves"
+    p1 = m._make_cover(art, m._load_settings())
+    h1 = hashlib.sha256(open(p1, "rb").read()).hexdigest()
+    p2 = m._make_cover(art, m._load_settings())
+    assert hashlib.sha256(open(p2, "rb").read()).hexdigest() == h1
+    assert art["cover_source"] == "auto" and art["cover_key"]
+
+
+def test_make_cover_explicit_regenerates_with_template(m):
+    s = m._load_settings()
+    aid = m.action_save_article(None, {"title": "封面重建", "content": "正文", "theme": "warm",
+                                       "cover_text": "旧短句"})["article"]["id"]
+    first = m._make_cover(m._load_article(aid), s)
+    h1 = m._file_sha(first)
+    # 显式 make_cover 即使已有封面也会按新模板/新短句重绘
+    res = m.action_make_cover(None, {"id": aid, "cover_text": "新短句", "template": "diagonal"})
+    assert res["ok"], res
+    assert res["template"] == "diagonal" and res["cover_source"] == "auto"
+    art = m._load_article(aid)
+    assert art["cover_template"] == "diagonal" and art["cover_text"] == "新短句"
+    assert m._file_sha(art["cover_path"]) != h1
+    bad = m.action_make_cover(None, {"id": aid, "template": "nope"})
+    assert bad["ok"] is False and "未知封面模板" in bad["error"]
+
+
+def test_cover_auto_regenerates_when_text_or_template_changes(m, wx, tmp_path):
+    aid = m.action_save_article(None, {"title": "自动重绘", "content": "## 小节\n\n正文", "theme": "green"})["article"]["id"]
+    r1 = m.action_create_draft(None, {"id": aid})
+    assert r1["ok"], r1
+    a1 = m._load_article(aid)
+    assert a1["cover_source"] == "auto" and a1["cover_template"] == "gradient"
+    h1, key1, thumb1 = a1["cover_hash"], a1["cover_key"], a1["thumb_media_id"]
+    # 只改模板 + 短句并保存（不点 make_cover），下次存草稿应自动重绘并重新上传封面
+    r2 = m.action_save_article(None, {"id": aid, "cover_template": "frame", "cover_text": "新封面短句"})
+    assert r2["ok"] and r2["article"]["cover_template"] == "frame"
+    r3 = m.action_create_draft(None, {"id": aid})
+    assert r3["ok"], r3
+    a3 = m._load_article(aid)
+    assert a3["cover_key"] != key1 and a3["cover_hash"] != h1
+    assert a3["thumb_media_id"] != thumb1
+    dels = [c for c in wx.calls if c[0] == "/cgi-bin/material/del_material"]
+    assert any(c[1].get("media_id") == thumb1 for c in dels)
+
+
+def test_custom_cover_image_not_overwritten_by_template_change(m, wx):
+    from PIL import Image
+    aid = m.action_save_article(None, {"title": "自定义封面", "content": "正文"})["article"]["id"]
+    ws = m._workspace_dir()
+    os.makedirs(os.path.join(ws, "covers"), exist_ok=True)
+    Image.new("RGB", (300, 120), (20, 120, 60)).save(os.path.join(ws, "covers", "mine.png"))
+    res = m.action_make_cover(None, {"id": aid, "cover_path": "covers/mine.png"})
+    assert res["ok"] and res["cover_source"] == "image"
+    assert m.action_create_draft(None, {"id": aid})["ok"]
+    a1 = m._load_article(aid)
+    sha1 = a1["cover_hash"]
+    # 修改模板/短句并保存，不应覆盖自定义图片
+    m.action_save_article(None, {"id": aid, "cover_template": "terminal", "cover_text": "新短句"})
+    assert m.action_create_draft(None, {"id": aid})["ok"]
+    a2 = m._load_article(aid)
+    assert a2["cover_source"] == "image" and a2["cover_hash"] == sha1
+    # 显式按模板生成才切回 auto
+    r3 = m.action_make_cover(None, {"id": aid, "template": "minimal"})
+    assert r3["ok"] and r3["cover_source"] == "auto"
+    assert m._load_article(aid)["cover_template"] == "minimal"
+
+
+def test_cover_template_setting_and_list_action(m):
+    r = m.action_list_cover_templates(None, {})
+    assert r["ok"] and len(r["templates"]) >= 8
+    ids = {t["id"] for t in r["templates"]}
+    assert {"gradient", "split", "minimal", "frame", "dots", "diagonal", "waves", "terminal"} <= ids
+    assert r["default"] in ids
+    m.action_save_settings(None, {"default_cover_template": "waves"})
+    try:
+        assert m._load_settings()["default_cover_template"] == "waves"
+        art = m.action_save_article(None, {"title": "默认模板", "content": "正文"})["article"]
+        assert art["cover_template"] == "waves"
+        m.action_save_settings(None, {"default_cover_template": "nope"})
+        assert m._load_settings()["default_cover_template"] == "waves"
+    finally:
+        m.action_save_settings(None, {"default_cover_template": "gradient"})
+
+
 def test_wrap_lines_keeps_chars_and_ellipsis(m):
     class _Draw:
         def textlength(self, text, font=None):

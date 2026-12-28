@@ -1,4 +1,4 @@
-# 公众号排版与发布（wechat_pub）v3.2.1 · 鲸语自带插件
+# 公众号排版与发布（wechat_pub）v3.3.0 · 鲸语自带插件
 
 鲸语内置插件（`bundled_plugins/wechat_pub`，随主仓库分发，只可停用不可卸载）的「AI 编辑辅助」：接收**已经写好的文章**，以编辑器方式完成 Markdown 编辑 → 确定性排版 → 本地保存/版本 → 图片与封面 → 公众号草稿箱 → 发布前体检 → 用户确认后发布。
 
@@ -12,7 +12,8 @@
 - **编辑器体验**：Markdown 格式工具栏（标题/加粗/斜体/删除线/行内代码/引用/代码块/提示块/列表/链接/表格/分割线/插入图片）、分栏/编辑/预览视图、Tab 缩进、Ctrl+S 保存；导入文章 / 插入图片 / 选择封面均用文件选择器（自动保存到工作区 `wechat_pub_assets/`），正文支持直接粘贴剪贴板图片；切换文章/新建/导入/关闭页面前未保存修改会确认；左编辑右 375px 手机预览。
 - **预览保真**：手机 iframe 外壳仅模拟公众号文章页（标题 + 作者 + `#js_content`），主题优先级为「显式 `theme` > 文章 `theme` > 默认 `default_theme`」，预览/保存缓存/草稿/发布/导出全部使用同一份内联 HTML；未上传本地图片在预览中临时内嵌 data URL，存草稿/发布时上传并在最终 HTML 中替换为微信 URL，视觉一致不漂移。
 - **复制 HTML 降级路径**：正文含未上传本地图片时明确提示，可选「上传后复制」（`prepare_copy` 先 `media/uploadimg` 再复制带微信 URL 的 HTML）或「仅复制文字版」（移除本地图片）；上传失败时二次确认，不静默复制带裂图的 HTML。
-- **图片 / 封面**：正文本地图片按文件哈希缓存上传（`media/uploadimg`，仅 PNG/JPG 且 ≤1MB，与官方限制一致），批量上传、失败逐项回报；上传映射写入 `article.images`（`src / wechat_url / sha`），`content_md` 源稿永远保留原始本地路径；封面支持本地图片裁成 900×383 或内置模板生成，上传为永久素材 `thumb_media_id`，换封面后旧素材在下次草稿更新成功后自动回收；`cover_text_max` 超出会截断。
+- **图片 / 封面**：正文本地图片按文件哈希缓存上传（`media/uploadimg`，仅 PNG/JPG 且 ≤1MB，与官方限制一致），批量上传、失败逐项回报；上传映射写入 `article.images`（`src / wechat_url / sha`），`content_md` 源稿永远保留原始本地路径。
+- **8 套封面模板**（`cover.py`，纯 PIL 确定性绘制 900×383）：`gradient` 渐变光晕、`split` 撞色分栏、`minimal` 极简留白、`frame` 描边杂志、`dots` 点阵网格、`diagonal` 斜切色块、`waves` 层叠波浪、`terminal` 终端窗口。文字按可用宽度/高度自动选字号并均衡折行（中文逐字、英文单词不腰斩，不再出现长标题溢出盖住作者或被截断）；封面配色跟随文章排版主题色。`make_cover` 每次显式调用都会按当前短句 + 模板重绘（即使已有封面）；文章保存的 `cover_template` / `cover_text` / 标题 / 主题 / 作者变化后，自动模板封面会在下次存草稿时自动重绘并重新上传。自定义上传的本地图片（`cover_source=image`）裁成 900×383 后不会被模板自动覆盖，需显式点「按模板生成」才切回模板封面；旧文章已有封面按自定义图片保护。上传为永久素材 `thumb_media_id`，换封面后旧素材在下次草稿更新成功后自动回收；`cover_text_max` 超出会截断；界面封面弹窗提供模板色卡选择与说明，设置里可选全局默认封面模板。
 - **本地保存与版本**：保存自动快照旧版本（保留数量可配），可列出/恢复；`status` 为 `local / wechat_draft / publishing / published / failed / removed`；本地改稿后标记 `dirty`（提示草稿箱为旧版）。
 - **草稿箱同步**：`create_draft` 新建草稿（`draft/add`）；已有草稿再次保存自动走 `draft/update`，不重复建草稿；更新前读取 `draft/get` 与上次同步基线比对，**公众号后台被手工修改时默认拒绝覆盖**并返回 `needs_force=true`（界面可选覆盖 / 另存为新草稿 / 取消；接口传 `force=true` 覆盖或 `force_new=true` 另存）；`media_id` 失效（40007）自动降级新建。
 - **发布前体检（确定性）**：标题 ≤64、摘要 ≤120、正文 HTML ≤20000 字符、正文非空/标题非空、本地图片存在且允许上传、封面存在/可自动生成、清理不兼容标签提示、外链图片提示；只检查平台限制与产物完整性，不做写作评价。
@@ -34,8 +35,9 @@
 | `digest_max` | `120` | 摘要字数上限（≤120） |
 | `auto_upload_images` | `true` | 存草稿/发布前自动上传正文本地图片 |
 | `upload_image_max_mb` | `1` | 固定为 1：公众号 `media/uploadimg` 官方硬上限 1MB（仅 PNG/JPG） |
-| `auto_cover` | `true` | 无封面时自动生成 900×383 模板封面 |
+| `auto_cover` | `true` | 无封面（或自动封面参数变化）时自动生成 900×383 模板封面 |
 | `cover_text_max` | `14` | 封面短句最大长度，保存/生成封面时超出截断 |
+| `default_cover_template` | `gradient` | 默认封面模板：gradient / split / minimal / frame / dots / diagonal / waves / terminal |
 | `version_keep` | `10` | 每篇保留最近版本数 |
 | `export_dir` | 空 | 导出目录；留空 = 工作区 `wechat_pub_exports/` |
 
@@ -80,7 +82,8 @@ v2 旧配置键（字数/受众/文风/风格卡/审稿/调研/定时写作等�
 | `list_articles` / `get_article` / `save_article` / `delete_article` | id / title / content_md / path / theme / digest / author... | 本地文章 CRUD（保存自动快照） |
 | `list_versions` / `restore_version` | id / id,file | 版本列表 / 恢复 |
 | `record_metrics` | id + reads/likes/... | 记录发布后效果指标（可选） |
-| `make_cover` | id, cover_text? / cover_path? | 模板封面或本地图片 → 900×383 封面 |
+| `make_cover` | id, template? / cover_text? / cover_path? | 按模板重绘 900×383 封面（8 套模板），或把本地图片裁成 900×383 自定义封面 |
+| `list_cover_templates` | — | 封面模板列表（id/name/desc）与默认模板 |
 | `upload_image` / `upload_images` | path / paths[] | 正文图片上传（带哈希缓存） |
 | `get_html` | id 或 title+content+theme | Markdown → 主题 HTML，返回 outline/warnings/`local_images`（未上传的本地图） |
 | `prepare_copy` | 同 get_html | 复制 HTML 前上传正文本地图片，返回带微信 URL 的 HTML |
