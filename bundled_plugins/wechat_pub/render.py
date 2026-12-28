@@ -31,6 +31,7 @@ def _theme(tid, name, desc, *, text, muted, accent, bg, quote_bg, quote_border,
                          color=text, letter_spacing="0.3px", word_break="break-word"),
         "p": _kv(margin="0 0 16px", font_size=body_size, line_height="1.85",
                  color=text, letter_spacing="0.3px"),
+        "callout_p": _kv(margin="0 0 8px", font_size="15px", line_height="1.8", color=text),
         "li_p": _kv(margin="0", font_size=body_size, line_height="1.8", color=text),
         "quote_p": _kv(margin="0 0 8px", font_size="15px", line_height="1.8", color=muted),
         "h2": _kv(font_size=h2_size, font_weight="bold", color=heading, margin="28px 0 14px",
@@ -40,7 +41,7 @@ def _theme(tid, name, desc, *, text, muted, accent, bg, quote_bg, quote_border,
         "strong": "color:" + heading + ";font-weight:bold;",
         "em": "font-style:italic;color:" + text + ";",
         "del": "text-decoration:line-through;color:" + muted + ";",
-        "a": "color:" + accent + ";text-decoration:none;border-bottom:1px solid " + accent + ";",
+        "a": "color:" + accent + ";text-decoration:none;border-bottom:1px solid " + accent + ";word-break:break-all;",
         "blockquote": _kv(margin="16px 0", padding="10px 14px", background=quote_bg,
                           border_left="3px solid " + quote_border, border_radius="4px"),
         "ul": _kv(margin="0 0 16px", padding_left="22px"),
@@ -52,10 +53,11 @@ def _theme(tid, name, desc, *, text, muted, accent, bg, quote_bg, quote_border,
                    overflow_x="auto", font_size="13px", line_height="1.65", margin="14px 0"),
         "pre_code": _kv(background="transparent", color=pre_color, padding="0", font_size="13px",
                         font_family="Consolas,Menlo,monospace", white_space="pre"),
-        "table": _kv(border_collapse="collapse", width="100%", margin="14px 0", font_size="14px"),
+        "table": _kv(border_collapse="collapse", width="100%", max_width="100%", margin="14px 0",
+                     font_size="14px", display="block", overflow_x="auto"),
         "th": _kv(border="1px solid " + border, padding="8px 10px", background=table_head,
-                  text_align="left", font_weight="bold", color=heading),
-        "td": _kv(border="1px solid " + border, padding="8px 10px", color=text),
+                  text_align="left", font_weight="bold", color=heading, word_break="break-word"),
+        "td": _kv(border="1px solid " + border, padding="8px 10px", color=text, word_break="break-word"),
         "img": _kv(max_width="100%", border_radius=radius, display="block", margin="12px auto"),
         "caption": _kv(text_align="center", color=muted, font_size="13px", line_height="1.6", margin="6px 0 14px"),
         "hr": _kv(border="none", border_top="1px solid " + border, margin="22px 0"),
@@ -145,22 +147,33 @@ _SAFE_ATTRS = {
 }
 
 
+_LINK_SCHEMES = ("http:", "https:", "mailto:", "tel:")
+_IMAGE_SCHEMES = ("http:", "https:")
+
+
 def _safe_url(value, *, image=False):
+    """协议白名单：链接仅 http/https/mailto/tel/相对路径/锚点；图片仅 http/https/data:image。"""
     v = html_mod.unescape(str(value or "")).strip()
-    low = v.lower()
-    if low.startswith(("javascript:", "vbscript:")):
+    if not v:
         return ""
-    if low.startswith("data:"):
-        if image and low.startswith("data:image/"):
-            return v
-        return ""
+    # 去掉空白与控制字符后再判断协议，防止 "java\tscript:" 之类绕过
+    compact = re.sub(r"[\x00-\x20\x7f]+", "", v).lower()
+    if compact.startswith("data:"):
+        return v if (image and compact.startswith("data:image/")) else ""
+    m = re.match(r"^([a-z][a-z0-9+.\-]*):", compact)
+    if m:
+        scheme = m.group(1) + ":"
+        allowed = _IMAGE_SCHEMES if image else _LINK_SCHEMES
+        return v if scheme in allowed else ""
+    # 无协议：相对路径 / 锚点 / 查询串 / 协议相对地址（//host）
     return v
 
 
 class _WechatHTML(HTMLParser):
-    def __init__(self, theme):
+    def __init__(self, theme, callout=False):
         super().__init__(convert_charrefs=True)
         self.theme = theme
+        self.callout = bool(callout)
         self.out = []
         self.stack = []
         self.skip = 0
@@ -177,6 +190,8 @@ class _WechatHTML(HTMLParser):
                 return t["quote_p"]
             if parent == "li":
                 return t["li_p"]
+            if self.callout:
+                return t["callout_p"]
             return t["p"]
         if tag in ("h1", "h2"):
             return t["h2"]
@@ -369,6 +384,8 @@ def _callout_html(kind, inner_html, theme):
 
 # ── 对外接口 ───────────────────────────────────────────────────────────
 
+
+
 def plain_text_of(md):
     """把 Markdown 粗略转成纯文本（摘要/字数统计用）。"""
     text = str(md or "")
@@ -376,10 +393,31 @@ def plain_text_of(md):
     text = re.sub(r"`([^`]*)`", r"\1", text)
     text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", "", text)
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    # callout 标记（> [!TIP] 等）不是正文内容
+    text = re.sub(r"^\s*>\s*\[!(?:NOTE|TIP|WARNING|IMPORTANT|CAUTION)\]\s*$", "", text, flags=re.M | re.I)
     text = re.sub(r"^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+", "", text, flags=re.M)
     text = re.sub(r"[*_~]{1,3}", "", text)
     text = re.sub(r"<[^>]+>", "", text)
     return re.sub(r"\s+", " ", html_mod.unescape(text)).strip()
+
+
+def _html_to_text(html):
+    """把内联 HTML 转成纯文本（用于字数/plain_text，排除标签但保留 callout 正文）。"""
+    class _Text(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.parts = []
+
+        def handle_data(self, data):
+            self.parts.append(data)
+
+    t = _Text()
+    try:
+        t.feed(str(html or ""))
+        t.close()
+    except Exception:  # noqa: BLE001
+        return re.sub(r"<[^>]+>", "", str(html or ""))
+    return re.sub(r"\s+", " ", "".join(t.parts)).strip()
 
 
 def render_markdown(text, theme="minimal", options=None):
@@ -397,32 +435,40 @@ def render_markdown(text, theme="minimal", options=None):
         body = _md.markdown(pre, extensions=["extra", "sane_lists", "nl2br", "toc"])
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": "Markdown 解析失败：%s" % e}
-    parser = _WechatHTML(th)
+    in_callout = bool(opts.get("in_callout"))
+    parser = _WechatHTML(th, callout=in_callout)
     try:
         parser.feed(body)
         parser.close()
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": "HTML 清洗失败：%s" % e}
     inner = "".join(parser.out)
-    for token, kind, cbody in callouts:
-        cres = render_markdown(cbody, th["id"], {"no_wrap": True})
-        ch = _callout_html(kind, cres.get("html") or "", th)
-        inner = re.sub(r"<p[^>]*>\s*%s\s*</p>" % re.escape(token), lambda _m, h=ch: h, inner)
-        inner = inner.replace(token, "")
+    outline = list(parser.outline)
     warnings = []
     if parser.dropped:
         uniq = sorted(set(parser.dropped))
         warnings.append("已移除不兼容/不安全的 HTML 内容：%s" % "、".join(uniq))
+    for token, kind, cbody in callouts:
+        cres = render_markdown(cbody, th["id"], {"no_wrap": True, "in_callout": True})
+        if not cres.get("ok"):
+            return cres
+        outline.extend(cres.get("outline") or [])
+        for w in cres.get("warnings") or []:
+            if w not in warnings:
+                warnings.append(w)
+        ch = _callout_html(kind, cres.get("html") or "", th)
+        inner = re.sub(r"<p[^>]*>\s*%s\s*</p>" % re.escape(token), lambda _m, h=ch: h, inner)
+        inner = inner.replace(token, "")
     if opts.get("no_wrap"):
         html = inner
     else:
         html = '<section style="%s">%s</section>' % (
             html_mod.escape(th["container"], quote=True), inner)
-    text_parts = " ".join(parser.text_parts)
-    plain = re.sub(r"\s+", " ", text_parts).strip()
+    # 从最终 HTML 提取纯文本：token 已替换为 callout，正文不丢字也不残留 token
+    plain = _html_to_text(inner)
     return {
         "ok": True, "theme": th["id"], "theme_name": th["name"], "html": html,
-        "html_chars": len(html), "outline": parser.outline, "plain_text": plain,
+        "html_chars": len(html), "outline": outline, "plain_text": plain,
         "warnings": warnings, "chars": len(plain),
     }
 
@@ -447,7 +493,8 @@ def render_article(article, theme=None, settings=None, strip_title=True):
     title = str(article.get("title") or "").strip()
     if strip_title and title:
         content = strip_leading_title(content, title)
-    tid = theme or (settings or {}).get("default_theme") or article.get("theme") or DEFAULT_THEME
+    # 显式 theme > 文章自身主题 > 全局默认主题；文章主题永远优先于默认主题
+    tid = theme or article.get("theme") or (settings or {}).get("default_theme") or DEFAULT_THEME
     return render_markdown(content, tid)
 
 
@@ -466,46 +513,3 @@ def local_image_srcs(md):
         if s not in out:
             out.append(s)
     return out
-
-
-def preflight(article, rendered=None, *, for_publish=False, has_cover=False, auto_cover=True):
-    """确定性体检：只检查平台硬限制与产物完整性，不做写作评价。"""
-    art = article or {}
-    r = rendered if isinstance(rendered, dict) and rendered.get("html") is not None else render_article(art)
-    if not r.get("ok"):
-        return {"ok": False, "errors": [r.get("error") or "排版失败"], "warnings": [],
-                "stats": {}, "rendered": r}
-    title = str(art.get("title") or "").strip()
-    digest = str(art.get("digest") or "").strip()
-    html = r.get("html") or ""
-    errors, warnings = [], []
-    if not title:
-        errors.append("标题不能为空")
-    if len(title) > 64:
-        errors.append("标题超过公众号 64 字上限（当前 %d 字）" % len(title))
-    if not str(art.get("content_md") or art.get("content") or "").strip():
-        errors.append("正文不能为空")
-    if len(html) > 20000:
-        errors.append("正文 HTML 长度 %d 超过公众号 2 万字符上限（请精简或减少装饰）" % len(html))
-    if len(digest) > 120:
-        errors.append("摘要超过公众号 120 字上限（当前 %d 字）" % len(digest))
-    if not digest:
-        warnings.append("摘要为空：建议填写，或开启「摘要为空时自动截取正文」")
-    if not has_cover:
-        if not auto_cover:
-            (errors if for_publish else warnings).append("没有封面：请上传封面图或开启「自动生成封面」")
-        else:
-            warnings.append("尚未生成封面：存草稿/发布时会自动生成 900×383 模板封面")
-    stats = {
-        "title_len": len(title),
-        "digest_len": len(digest),
-        "chars": int(r.get("chars") or 0),
-        "html_chars": len(html),
-        "outline_count": len(r.get("outline") or []),
-        "image_count": len(local_image_srcs(art.get("content_md") or art.get("content") or "")),
-    }
-    return {
-        "ok": not errors, "errors": errors, "warnings": warnings + list(r.get("warnings") or []),
-        "stats": stats, "outline": r.get("outline") or [], "theme": r.get("theme"),
-        "rendered": r,
-    }

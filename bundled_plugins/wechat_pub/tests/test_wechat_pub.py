@@ -170,20 +170,47 @@ class _WxMock:
     def __init__(self):
         self.calls = []
         self.fail_update = False
+        self.fail_get = False
         self.mode = "ok"
+        self.drafts = {}
+
+    def _store(self, media_id, article):
+        self.drafts[media_id] = {
+            "title": article.get("title") or "",
+            "digest": article.get("digest") or "",
+            "content": article.get("content") or "",
+        }
 
     def __call__(self, path, method="POST", params=None, body=None, files=None, timeout=40):
         self.calls.append((path, dict(body or {}), dict(params or {})))
         if path == "/cgi-bin/material/add_material":
             return {"media_id": "thumb_1"}
+        if path == "/cgi-bin/material/del_material":
+            return {"errcode": 0}
         if path == "/cgi-bin/media/uploadimg":
             return {"url": "https://mmbiz.qpic.cn/uploaded.png"}
         if path == "/cgi-bin/draft/add":
+            articles = (body or {}).get("articles") or [{}]
+            self._store("mid_1", articles[0])
             return {"media_id": "mid_1"}
         if path == "/cgi-bin/draft/update":
             if self.fail_update:
                 raise m_mod.WxError(40007, "invalid media_id")
+            # draft/update 的 articles 是单个对象（draft/add 才是数组）
+            article = (body or {}).get("articles") or {}
+            if isinstance(article, list):
+                article = article[0] if article else {}
+            self._store((body or {}).get("media_id") or "mid_1", article)
             return {"errcode": 0}
+        if path == "/cgi-bin/draft/get":
+            if self.fail_get:
+                raise m_mod.WxError(-1, "system busy")
+            mid = (body or {}).get("media_id")
+            d = self.drafts.get(mid)
+            if not d:
+                raise m_mod.WxError(40007, "invalid media_id")
+            return {"news_item": [{"title": d["title"], "digest": d["digest"],
+                                   "content": d["content"], "update_time": 123}], "update_time": 123}
         if path == "/cgi-bin/freepublish/submit":
             return {"publish_id": "pub_1"}
         if path == "/cgi-bin/freepublish/get":
@@ -206,7 +233,15 @@ def wx(m, monkeypatch, tmp_path):
     m_mod = m
     mock = _WxMock()
     monkeypatch.setattr(m, "_wx_call", mock)
-    monkeypatch.setattr(m, "_ensure_thumb", lambda art, s: (str(tmp_path / "c.png"), "thumb_1"))
+    counter = {"n": 0}
+
+    def fake_upload(path):
+        counter["n"] += 1
+        return "thumb_%d" % counter["n"]
+
+    # 只替换真正的封面上传接口，_ensure_thumb/_ensure_cover 走真实逻辑
+    monkeypatch.setattr(m, "_upload_cover_file", fake_upload)
+    mock.thumb_counter = counter
     return mock
 
 
@@ -291,8 +326,30 @@ def test_upload_images_cache_and_batch(m, wx, tmp_path):
     r = m.action_create_draft(None, {"id": aid})
     assert r["ok"]
     a2 = m._load_article(aid)
-    assert "https://mmbiz.qpic.cn/uploaded.png" in a2["content_md"]
-    assert img_rel not in a2["content_md"]
+    # 源稿永远保留本地路径；上传映射写入 images，最终 HTML 用微信 URL
+    assert img_rel in a2["content_md"]
+    assert "https://mmbiz.qpic.cn/uploaded.png" not in a2["content_md"]
+    entry = [x for x in a2["images"] if x.get("src") == img_rel][-1]
+    assert entry["wechat_url"] == "https://mmbiz.qpic.cn/uploaded.png" and entry.get("sha")
+    assert "https://mmbiz.qpic.cn/uploaded.png" in a2["content_html"]
+    assert img_rel not in a2["content_html"]
+    # 再次存草稿：文件未变，不重复上传
+    wx.calls.clear()
+    r2 = m.action_create_draft(None, {"id": aid})
+    assert r2["ok"] and not any(c[0] == "/cgi-bin/media/uploadimg" for c in wx.calls)
+    # 原文件被换图（哈希变化）：渲染不再沿用旧 URL，下次存草稿会自动重传并更新映射
+    Image.new("RGB", (20, 20), (0, 255, 0)).save(os.path.join(ws, img_rel))
+    h = m.action_get_html(None, {"id": aid})
+    assert img_rel in h["html"] and "https://mmbiz.qpic.cn/uploaded.png" not in h["html"]
+    assert h["local_images"] == [img_rel]
+    wx.calls.clear()
+    r3 = m.action_create_draft(None, {"id": aid})
+    assert r3["ok"] and any(c[0] == "/cgi-bin/media/uploadimg" for c in wx.calls)
+    a3 = m._load_article(aid)
+    entry3 = [x for x in a3["images"] if x.get("src") == img_rel][-1]
+    assert entry3["sha"] == m._file_sha(os.path.join(ws, img_rel))
+    assert entry3["sha"] != entry["sha"]
+    assert "https://mmbiz.qpic.cn/uploaded.png" in a3["content_html"]
 
 
 # ── 对话能力 / 导出导入 / 废弃动作 ───────────────────────
@@ -408,8 +465,274 @@ def test_draft_with_local_image_preview_matches_published_html(m, wx, tmp_path):
     r = m.action_create_draft(None, {"id": aid})
     assert r["ok"]
     final_art = m._load_article(aid)
-    assert "https://mmbiz.qpic.cn/uploaded.png" in final_art["content_md"]
+    # 源稿保留本地路径，images 存映射，content_html 与草稿正文使用微信 URL
+    assert "images/inline.png" in final_art["content_md"]
+    assert final_art["images"][-1]["wechat_url"] == "https://mmbiz.qpic.cn/uploaded.png"
+    assert "https://mmbiz.qpic.cn/uploaded.png" in final_art["content_html"]
+    assert "images/inline.png" not in final_art["content_html"]
     h = m.action_get_html(None, {"id": aid})
     assert h["html"] == h["preview_html"] == final_art["content_html"]
     draft_calls = [c for c in wx.calls if c[0] == "/cgi-bin/draft/add"]
     assert draft_calls[-1][1]["articles"][0]["content"] == h["html"]
+
+
+# ── v3.2：主题优先级 / 源稿保留 / 草稿覆盖保护 / 导出与资源 ─────────────
+
+def test_theme_priority_article_theme_beats_default(m):
+    m.action_save_settings(None, {"default_theme": "tech"})
+    try:
+        aid = m.action_save_article(None, {"title": "主题优先", "content": "## 小节\n\n正文", "theme": "warm"})["article"]["id"]
+        art = m._load_article(aid)
+        assert art["theme"] == "warm"
+        assert "PingFang SC" in art["content_html"] and "-apple-system" not in art["content_html"]
+        h = m.action_get_html(None, {"id": aid})
+        assert h["ok"] and h["theme"] == "warm" and h["html"] == art["content_html"]
+        c = m.action_check_article(None, {"id": aid})
+        assert c["theme"] == "warm"
+        fp = m.action_capability_pub(None, {"action": "format_preview", "article_id": aid})
+        assert fp["ok"] and fp["theme"] == "warm" and fp["html"] == art["content_html"]
+        # 显式传 theme 仍可覆盖文章主题
+        assert m.action_get_html(None, {"id": aid, "theme": "minimal"})["theme"] == "minimal"
+    finally:
+        m.action_save_settings(None, {"default_theme": "minimal"})
+
+
+def test_theme_priority_draft_and_export_use_article_theme(m, wx, tmp_path):
+    m.action_save_settings(None, {"default_theme": "minimal"})
+    aid = m.action_save_article(None, {"title": "主题草稿", "content": "## 小节\n\n正文", "theme": "green"})["article"]["id"]
+    art = m._load_article(aid)
+    art["cover_path"] = _png(tmp_path, "theme.png")
+    m._save_article(art)
+    r = m.action_create_draft(None, {"id": aid})
+    assert r["ok"] and r["article"]["theme"] == "green"
+    sent = [c for c in wx.calls if c[0] == "/cgi-bin/draft/add"][-1][1]["articles"][0]["content"]
+    saved = m._load_article(aid)
+    preview = m.action_get_html(None, {"id": aid})
+    assert sent == saved["content_html"] == preview["html"]
+    assert "PingFang SC" in sent and "-apple-system" not in sent
+    ex = m.action_export_article(None, {"id": aid})
+    exported = io.open(ex["html_path"], encoding="utf-8").read()
+    assert sent in exported
+
+
+def test_callout_plain_text_and_chars(m):
+    md = "开头文字\n\n> [!TIP]\n> 技巧正文内容\n\n结尾文字"
+    r = m.render_mod.render_markdown(md, "minimal")
+    assert r["ok"] and "WTCALLOUT" not in r["plain_text"]
+    assert "技巧正文内容" in r["plain_text"] and "开头文字" in r["plain_text"] and "结尾文字" in r["plain_text"]
+    assert r["chars"] == len(r["plain_text"])
+    assert "[!TIP]" not in m.render_mod.plain_text_of(md)
+    assert "技巧正文内容" in m.render_mod.plain_text_of(md)
+    assert "> [!WARNING]" not in m._plain(md)
+    # callout 内标题进入 outline
+    r2 = m.render_mod.render_markdown("> [!NOTE]\n> ## 块内标题\n> 内容", "minimal")
+    assert any(x["text"] == "块内标题" for x in r2["outline"])
+    # callout 内段落使用更紧凑的间距，不套用正文段落的 16px 下边距
+    r3 = m.render_mod.render_markdown("> [!NOTE]\n> 段落一\n>\n> 段落二", "minimal")
+    assert "margin:0 0 8px" in r3["html"] and "margin:0 0 16px" not in r3["html"]
+
+
+def test_capability_save_article_by_article_id_does_not_duplicate(m):
+    r = m.action_capability_pub(None, {"action": "save_article", "title": "幂等保存", "content": "正文一"})
+    assert r["ok"]
+    aid = r["article_id"]
+    n0 = len(m._list_articles_sorted())
+    r2 = m.action_capability_pub(None, {"action": "save_article", "article_id": aid, "content": "正文二"})
+    assert r2["ok"] and r2["article_id"] == aid
+    assert len(m._list_articles_sorted()) == n0
+    assert "正文二" in m._load_article(aid)["content_md"]
+
+
+def test_publish_with_content_override_applies_new_content(m, wx):
+    aid = m.action_capability_pub(None, {"action": "save_draft", "title": "覆盖发布", "content": "旧正文", "theme": "warm"})["article_id"]
+    r = m.action_capability_pub(None, {"action": "publish", "article_id": aid, "confirm": True, "content": "新正文内容"})
+    assert r["ok"], r
+    a = m._load_article(aid)
+    assert "新正文内容" in a["content_md"] and "旧正文" not in a["content_md"]
+
+
+def test_draft_update_detects_remote_edit_and_requires_force(m, wx, tmp_path):
+    aid = _new_ready(m, tmp_path, "冲突检测")
+    r = m.action_create_draft(None, {"id": aid})
+    assert r["ok"] and r["created"]
+    # 模拟用户在公众号后台手工改了草稿
+    wx.drafts["mid_1"]["title"] = "后台手改标题"
+    wx.drafts["mid_1"]["content"] = "<p>后台手改内容</p>"
+    wx.calls.clear()
+    r2 = m.action_create_draft(None, {"id": aid})
+    assert r2["ok"] is False and r2.get("needs_force") is True and r2.get("code") == "DRAFT_CONFLICT"
+    assert not any(c[0] == "/cgi-bin/draft/update" for c in wx.calls)
+    # 确认覆盖才更新
+    r3 = m.action_update_draft(None, {"id": aid, "force": True})
+    assert r3["ok"] and r3["updated"]
+    # 另存为新草稿不覆盖后台版本
+    wx.drafts["mid_1"]["content"] = "<p>后台又改了</p>"
+    r4 = m.action_create_draft(None, {"id": aid, "force_new": True})
+    assert r4["ok"] and r4["created"]
+
+
+def test_draft_remote_check_failure_does_not_block_update(m, wx, tmp_path):
+    aid = _new_ready(m, tmp_path, "远端读取失败")
+    assert m.action_create_draft(None, {"id": aid})["ok"]
+    wx.fail_get = True
+    r = m.action_create_draft(None, {"id": aid})
+    assert r["ok"] and r["updated"]
+
+
+def test_draft_inline_flag_not_persisted(m, wx, tmp_path):
+    aid = _new_ready(m, tmp_path, "临时标记")
+    assert m.action_create_draft(None, {"id": aid})["ok"]
+    raw = json.load(io.open(m._article_path(aid), encoding="utf-8"))
+    assert "_draft_inline" not in raw
+    r = m.action_create_draft(None, {"title": "内联草稿", "content": "## 小节\n\n正文"})
+    assert r["ok"]
+    raw2 = json.load(io.open(m._article_path(r["article"]["id"]), encoding="utf-8"))
+    assert "_draft_inline" not in raw2
+
+
+def test_title_inference_strips_first_line_and_duplicate_h1(m):
+    r = m.action_save_article(None, {"content": "我的标题\n\n正文第一段"})
+    assert r["ok"] and r["article"]["title"] == "我的标题"
+    assert "我的标题" not in r["article"]["content_md"] and "正文第一段" in r["article"]["content_md"]
+    # 显式标题 + 正文重复 H1：新建时就 strip
+    r2 = m.action_save_article(None, {"title": "重复标题", "content": "# 重复标题\n\n正文"})
+    assert r2["ok"] and r2["article"]["content_md"].lstrip().startswith("正文")
+    # 首行是 H2 时不删正文结构
+    r3 = m.action_save_article(None, {"content": "## 小节标题\n\n正文"})
+    assert r3["ok"] and "## 小节标题" in r3["article"]["content_md"]
+    # 单行正文不被标题推断删空
+    r4 = m.action_save_article(None, {"content": "只有一行正文"})
+    assert r4["ok"] and r4["article"]["title"] == "只有一行正文" and "只有一行正文" in r4["article"]["content_md"]
+
+
+def test_cover_text_max_enforced(m, tmp_path):
+    m.action_save_settings(None, {"cover_text_max": 6})
+    try:
+        r = m.action_save_article(None, {"title": "封面截断", "content": "正文", "cover_text": "一二三四五六七八九十"})
+        assert r["ok"] and r["article"]["cover_text"] == "一二三四五六"
+        aid = r["article"]["id"]
+        art = m._load_article(aid)
+        art["cover_path"] = _png(tmp_path, "cv.png")
+        m._save_article(art)
+        r2 = m.action_make_cover(None, {"id": aid, "cover_text": "ABCDEFGHIJ"})
+        assert r2["ok"] and r2["article"]["cover_text"] == "ABCDEF"
+    finally:
+        m.action_save_settings(None, {"cover_text_max": 14})
+
+
+def test_old_cover_material_recycled_after_draft_success(m, wx, tmp_path):
+    aid = _new_ready(m, tmp_path, "封面回收")
+    r = m.action_create_draft(None, {"id": aid})
+    assert r["ok"] and r["article"]["thumb_media_id"] == "thumb_1"
+    # 新封面必须放在工作区内
+    ws = m._workspace_dir()
+    os.makedirs(os.path.join(ws, "covers"), exist_ok=True)
+    new_cover = _png(tmp_path, "newcover.png", size=(120, 50))
+    import shutil
+    shutil.copyfile(new_cover, os.path.join(ws, "covers", "newcover.png"))
+    r2 = m.action_make_cover(None, {"id": aid, "cover_path": "covers/newcover.png"})
+    assert r2["ok"], r2
+    assert not r2["article"]["thumb_media_id"]
+    wx.calls.clear()
+    r3 = m.action_create_draft(None, {"id": aid})
+    assert r3["ok"] and r3["article"]["thumb_media_id"] == "thumb_2"
+    dels = [c for c in wx.calls if c[0] == "/cgi-bin/material/del_material"]
+    assert dels and dels[-1][1]["media_id"] == "thumb_1"
+    assert r3["article"].get("pending_material_del") == []
+
+
+def test_export_front_matter_escapes_and_unique_filenames(m):
+    title = 'AI 评测: "冒号" 与 #井号'
+    digest = "第一行摘要\n第二行: 带冒号"
+    a1 = m.action_save_article(None, {"title": title, "digest": digest, "content": "正文A"})["article"]
+    a2 = m.action_save_article(None, {"title": title, "digest": digest, "content": "正文B"})["article"]
+    e1 = m.action_export_article(None, {"id": a1["id"]})
+    e2 = m.action_export_article(None, {"id": a2["id"]})
+    assert e1["ok"] and e2["ok"]
+    assert e1["md_path"] != e2["md_path"]
+    assert a1["id"] in os.path.basename(e1["md_path"])
+    assert e1["md_path"].endswith(".md")
+    im = m.action_import_article(None, {"path": e1["md_path"]})
+    assert im["ok"] and im["article"]["title"] == title
+    assert im["article"]["digest"] == digest
+    assert "正文A" in im["article"]["content_md"]
+
+
+def test_export_dir_cannot_escape_workspace(m):
+    ws = m._workspace_dir()
+    outside = os.path.abspath(os.path.join(ws, "..", "evil_out"))
+    m.action_save_settings(None, {"export_dir": outside})
+    try:
+        d = m._export_dir()
+        assert os.path.abspath(d).startswith(os.path.abspath(ws))
+        rel = m._export_dir({"export_dir": "custom_out"})
+        assert rel == os.path.join(ws, "custom_out")
+    finally:
+        m.action_save_settings(None, {"export_dir": ""})
+
+
+def test_save_asset_inline_import_and_prepare_copy(m, wx):
+    import base64
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (1, 2, 3)).save(buf, "PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    r = m.action_save_asset(None, {"name": "我的图.png", "data": data_url})
+    assert r["ok"] and r["path"].startswith("wechat_pub_assets/")
+    assert os.path.isfile(m._safe_ws_path(r["path"]))
+    assert m.action_save_asset(None, {"name": "x.exe", "data": data_url})["ok"] is False
+    assert m.action_save_asset(None, {"name": "bad.png", "data": "not-base64!!"})["ok"] is False
+    im = m.action_import_article(None, {"filename": "粘贴.md", "content": "---\ntitle: 内联导入标题\n---\n\n## 节\n\n正文"})
+    assert im["ok"] and im["article"]["title"] == "内联导入标题"
+    # 复制 HTML 前上传本地图
+    ws = m._workspace_dir()
+    os.makedirs(os.path.join(ws, "images"), exist_ok=True)
+    Image.new("RGB", (10, 10), (9, 9, 9)).save(os.path.join(ws, "images", "copy.png"))
+    aid = m.action_save_article(None, {"title": "复制上传", "content": "正文\n\n![图](images/copy.png)"})["article"]["id"]
+    assert m.action_get_html(None, {"id": aid})["local_images"] == ["images/copy.png"]
+    pr = m.action_prepare_copy(None, {"id": aid})
+    assert pr["ok"] and "https://mmbiz.qpic.cn/uploaded.png" in pr["html"]
+    assert "images/copy.png" not in pr["html"] and pr["local_images"] == []
+    h = m.action_get_html(None, {"id": aid})
+    assert h["html"] == pr["html"] and h["local_images"] == []
+
+
+def test_upload_image_raw_rejects_gif_and_oversize(m, wx, tmp_path):
+    from PIL import Image
+    g = tmp_path / "a.gif"
+    Image.new("RGB", (8, 8)).save(g, "GIF")
+    with pytest.raises(m.WxError) as ei:
+        m._upload_image_raw(str(g))
+    assert ei.value.code == -205
+    big = tmp_path / "big.png"
+    big.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * (1024 * 1024 + 10))
+    with pytest.raises(m.WxError) as ei2:
+        m._upload_image_raw(str(big))
+    assert ei2.value.code == -203
+
+
+def test_safe_url_whitelist(m):
+    su = m.render_mod._safe_url
+    assert su("https://example.com") == "https://example.com"
+    assert su("mailto:a@b.com") == "mailto:a@b.com"
+    assert su("#fn1") == "#fn1" and su("images/a.png") == "images/a.png"
+    assert su("javascript:alert(1)") == "" and su("java\tscript:alert(1)") == ""
+    assert su("file:///C:/secret") == "" and su("ftp://x/y") == "" and su("vbscript:x") == ""
+    assert su("data:image/png;base64,AA", image=True).startswith("data:image/")
+    assert su("data:image/png;base64,AA") == ""
+
+
+def test_preflight_warns_html_external_image(m):
+    c = m.action_check_article(None, {"title": "外链图", "content": '正文\n\n<img src="https://cdn.example.com/a.png">'})
+    assert c["ok"] and any("外链图片" in w for w in c["warnings"])
+
+
+def test_wrap_lines_keeps_chars_and_ellipsis(m):
+    class _Draw:
+        def textlength(self, text, font=None):
+            return len(text) * 10
+
+    lines = m._wrap_lines(_Draw(), "abcdef", None, 30, max_lines=2)
+    assert lines == ["abc", "def"]
+    lines2 = m._wrap_lines(_Draw(), "abcdefgh", None, 30, max_lines=2)
+    assert lines2 == ["abc", "de…"]

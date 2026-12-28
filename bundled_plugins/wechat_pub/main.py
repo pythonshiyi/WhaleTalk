@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""公众号编辑器与发布助手 v3.1（wechat_pub）。
+"""公众号编辑器与发布助手 v3.2（wechat_pub）。
 
 定位：接收已经写好的文章 → 确定性 Markdown→公众号内联样式 HTML 排版 → 本地保存/版本
 → 图片与封面 → 公众号草稿箱（新增/更新/列表/删除）→ 发布前体检 → 用户确认后发布。
@@ -57,10 +57,11 @@ WX_API = "https://api.weixin.qq.com"
 MAX_HTML_CHARS = 20000
 MAX_TITLE_CHARS = 64
 MAX_DIGEST_CHARS = 120
-VERSION = "3.1.0"
+VERSION = "3.2.0"
 
 _IO_LOCK = threading.RLock()
 _LOG_LOCK = threading.Lock()
+_TOKEN_LOCK = threading.Lock()
 _RUN_LOG: list = []
 _RUN_LOG_MAX = 200
 
@@ -148,7 +149,14 @@ def _load_json(path, default=None):
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
+    except FileNotFoundError:
+        return default
     except Exception:  # noqa: BLE001
+        # 配置/数据文件损坏时保留一份 .corrupt 现场，便于排查，同时不阻塞启动
+        with contextlib.suppress(Exception):
+            if os.path.isfile(path) and not path.endswith(".corrupt"):
+                import shutil
+                shutil.copyfile(path, path + ".corrupt")
         return default
 
 
@@ -250,7 +258,8 @@ def _load_settings():
     out["auto_digest"] = bool(out.get("auto_digest", True))
     out["digest_max"] = _int_setting(out.get("digest_max"), 120, 10, MAX_DIGEST_CHARS)
     out["auto_upload_images"] = bool(out.get("auto_upload_images", True))
-    out["upload_image_max_mb"] = _int_setting(out.get("upload_image_max_mb"), 1, 1, 10)
+    # 微信 media/uploadimg 官方硬上限 1MB，配置不再允许放大
+    out["upload_image_max_mb"] = 1
     out["auto_cover"] = bool(out.get("auto_cover", True))
     out["cover_text_max"] = _int_setting(out.get("cover_text_max"), 14, 2, 40)
     out["version_keep"] = _int_setting(out.get("version_keep"), 10, 1, 50)
@@ -313,6 +322,15 @@ def _normalize_article(a):
     a.setdefault("dirty", False)
     a.setdefault("content_html", "")
     a.setdefault("content_source_url", "")
+    a.setdefault("draft_snapshot", {})
+    if not isinstance(a.get("draft_snapshot"), dict):
+        a["draft_snapshot"] = {}
+    try:
+        a["draft_index"] = max(0, int(a.get("draft_index") or 0))
+    except (TypeError, ValueError):
+        a["draft_index"] = 0
+    if not isinstance(a.get("pending_material_del"), list):
+        a["pending_material_del"] = []
     # 兼容旧状态
     st = str(a.get("status") or "").strip()
     if st == "written":
@@ -382,16 +400,25 @@ def _save_article(art, settings=None):
                 art["thumb_media_id"] = ""
                 art["cover_uploaded"] = False
         art["content"] = art.get("content_md") or ""
-        # 保存时缓存与草稿/发布完全同一份 HTML（同一渲染器 + 同一主题），预览不另算一套
+        # 保存时缓存与草稿/发布完全同一份 HTML（同一渲染器 + 文章主题 + 图片映射），预览不另算一套
         try:
-            _r = render_mod.render_article(art, settings=s)
+            _r = _render_article(art, s)
             if _r.get("ok"):
                 art["content_html"] = _r.get("html") or ""
         except Exception:  # silent-except: 缓存 HTML 失败不影响保存正文
             pass
         art["updated_at"] = _now()
-        _save_json(_article_path(art["id"]), art)
+        # 以下划线开头的键是运行时临时状态（如 _draft_inline），不落盘
+        payload = {k: v for k, v in art.items() if not str(k).startswith("_")}
+        _save_json(_article_path(art["id"]), payload)
     return art
+
+
+def _cover_text_limit(settings):
+    try:
+        return max(2, min(40, int((settings or {}).get("cover_text_max") or 14)))
+    except (TypeError, ValueError):
+        return 14
 
 
 def _add_history(art, action_text, detail=""):
@@ -407,7 +434,10 @@ def _new_article(fields, settings=None):
     content = fields.get("content_md")
     if content is None:
         content = fields.get("content") or ""
-    title = str(fields.get("title") or "").strip()[:80]
+    title = re.sub(r"\s+", " ", str(fields.get("title") or "")).strip()[:80]
+    if title and content:
+        # 正文以与标题相同的 # 标题开头时去掉，避免与公众号标题字段重复（新建/再次保存行为一致）
+        content = render_mod.strip_leading_title(content, title)
     digest = str(fields.get("digest") or "").strip()[:MAX_DIGEST_CHARS]
     if not digest and s.get("auto_digest"):
         digest = _plain(content)[: int(s.get("digest_max") or MAX_DIGEST_CHARS)]
@@ -423,7 +453,7 @@ def _new_article(fields, settings=None):
         "content_md": content,
         "content": content,
         "theme": theme,
-        "cover_text": str(fields.get("cover_text") or "").strip()[:40],
+        "cover_text": str(fields.get("cover_text") or "").strip()[: _cover_text_limit(s)],
         "cover_path": str(fields.get("cover_path") or ""),
         "content_source_url": str(fields.get("content_source_url") or "").strip()[:200],
         "status": "local",
@@ -456,7 +486,7 @@ def _article_brief(a):
 
 def _article_full(a, settings=None):
     s = settings or _load_settings()
-    out = dict(a)
+    out = {k: v for k, v in a.items() if not str(k).startswith("_")}
     out["content"] = a.get("content_md") or ""
     out["content_md"] = a.get("content_md") or ""
     st = a.get("status") or "local"
@@ -504,7 +534,14 @@ def _parse_front_matter(raw):
                     if ":" in ln:
                         k, v = ln.split(":", 1)
                         k = k.strip().lower()
-                        v = v.strip().strip('"').strip("'")
+                        v = v.strip()
+                        if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+                            try:
+                                v = json.loads(v)
+                            except ValueError:
+                                v = v[1:-1]
+                        elif len(v) >= 2 and v[0] == "'" and v[-1] == "'":
+                            v = v[1:-1].replace("''", "'")
                         if k:
                             meta[k] = v
                 text = "\n".join(lines[end + 1:])
@@ -548,6 +585,29 @@ def _read_text_file(full):
         return f.read()
 
 
+def _infer_title_and_strip(content):
+    """无显式标题时，取正文首个 # 标题或首个非空行当标题，并把它从正文移除，避免标题在正文里重复出现。"""
+    body = str(content or "")
+    m = re.match(r"^\s*#\s+(.+?)\s*#*\s*(?:\n+|$)", body)
+    if m:
+        return m.group(1).strip()[:80], body[m.end():].lstrip("\n")
+    lines = body.splitlines()
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if not s:
+            continue
+        title = re.sub(r"^[#>*\-\s]+", "", s).strip()[:80]
+        if re.match(r"^(#{2,6}\s|[-*+]\s|\d+[.)]\s|>|```|---|\|)", s):
+            # 首行是 Markdown 结构（H2+、列表、引用、代码块、表格、分割线）：只推断标题，不删正文
+            return title, body
+        rest = lines[:i] + lines[i + 1:]
+        if any(x.strip() for x in rest):
+            return title, "\n".join(rest).lstrip("\n")
+        # 正文只有这一行：不能把正文删空，仍保留为正文
+        return title, body
+    return "", body
+
+
 def _fields_from_args(args, s):
     """从 action 参数提取文章字段（不落盘）。"""
     fields = {}
@@ -567,17 +627,12 @@ def _fields_from_args(args, s):
         content = args.get("content")
     if content is not None and not path:
         fields["content_md"] = str(content)
-        # 没有显式标题时从正文首个 # 标题/首行推断
+        # 没有显式标题时从正文首个 # 标题/首行推断（并把标题行从正文移除）
         if not str(args.get("title") or "").strip():
-            body = str(content)
-            m = re.match(r"^\s*#\s+(.+?)\s*#*\s*(?:\n+|$)", body)
-            if m:
-                fields["title"] = m.group(1).strip()[:80]
-                fields["content_md"] = body[m.end():].lstrip("\n")
-            else:
-                first = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
-                if first:
-                    fields["title"] = re.sub(r"^[#>*\-\s]+", "", first)[:80]
+            inferred, stripped = _infer_title_and_strip(content)
+            if inferred:
+                fields["title"] = inferred
+                fields["content_md"] = stripped
     if path and content is not None:
         fields["content_md"] = str(content)
     for k in ("title", "digest", "author", "theme", "cover_text", "cover_path", "content_source_url"):
@@ -589,14 +644,10 @@ def _fields_from_args(args, s):
     if not fields.get("content_md") and content is not None:
         fields["content_md"] = str(content)
     if not fields.get("title") and fields.get("content_md"):
-        m = re.match(r"^\s*#\s+(.+?)\s*#*\s*(?:\n+|$)", fields["content_md"])
-        if m:
-            fields["title"] = m.group(1).strip()[:80]
-            fields["content_md"] = fields["content_md"][m.end():].lstrip("\n")
-        else:
-            first = next((ln.strip() for ln in fields["content_md"].splitlines() if ln.strip()), "")
-            if first:
-                fields["title"] = re.sub(r"^[#>*\-\s]+", "", first)[:80]
+        inferred, stripped = _infer_title_and_strip(fields["content_md"])
+        if inferred:
+            fields["title"] = inferred
+            fields["content_md"] = stripped
     if "digest" not in fields and fields.get("content_md") is None and "content" in args:
         fields["digest"] = str(args.get("digest") or "")
     if not fields.get("digest") and s.get("auto_digest") and fields.get("content_md"):
@@ -660,6 +711,12 @@ def _request_retry(fn, retries=2):
 
 
 def _get_token(force=False):
+    # 串行化首次取 token，避免并发请求重复换 token / 互相覆盖缓存
+    with _TOKEN_LOCK:
+        return _get_token_locked(force)
+
+
+def _get_token_locked(force=False):
     s = _load_settings()
     appid, secret = s["appid"], s["appsecret"]
     if not appid or not secret:
@@ -704,13 +761,20 @@ def _wx_call(path, method="POST", params=None, body=None, files=None, timeout=40
         except ValueError:
             raise WxError(-999, "微信接口返回非 JSON：" + r.text[:150]) from None
 
-    data = _send(_get_token())
-    code = int(data.get("errcode") or 0)
-    if code in (40001, 42001):
-        with contextlib.suppress(OSError):
-            os.remove(TOKEN_FILE)
-        data = _send(_get_token(force=True))
+    data, code = None, 0
+    for attempt in range(2):
+        data = _send(_get_token())
         code = int(data.get("errcode") or 0)
+        if code in (40001, 42001):
+            with contextlib.suppress(OSError):
+                os.remove(TOKEN_FILE)
+            data = _send(_get_token(force=True))
+            code = int(data.get("errcode") or 0)
+        if code == -1 and attempt == 0:
+            # 微信侧“系统繁忙”属于瞬时错误，重试一次
+            time.sleep(0.6)
+            continue
+        break
     if code:
         raise WxError(code, str(data.get("errmsg") or ""))
     return data
@@ -769,14 +833,16 @@ def _publish_list(offset=0, count=20):
 def _upload_image_raw(path, max_mb=1):
     if not path or not os.path.exists(path):
         raise WxError(-202, "图片文件不存在")
-    if os.path.getsize(path) > int(max_mb) * 1024 * 1024:
-        raise WxError(-203, "正文图片需小于 %dMB（请先压缩）" % int(max_mb))
+    # 微信 media/uploadimg 官方限制：仅 jpg/png，且 ≤1MB
+    limit_mb = 1
+    if os.path.getsize(path) > limit_mb * 1024 * 1024:
+        raise WxError(-203, "正文图片需小于 %dMB（微信正文图上限，请先压缩）" % limit_mb)
     ext = os.path.splitext(path)[1].lower()
-    if ext not in (".png", ".jpg", ".jpeg", ".gif", ".bmp"):
-        raise WxError(-205, "不支持的图片格式：%s（请用 PNG/JPG/GIF）" % ext)
+    if ext not in (".png", ".jpg", ".jpeg"):
+        raise WxError(-205, "不支持的图片格式：%s（公众号正文图仅支持 PNG / JPG）" % (ext or "未知"))
     with open(path, "rb") as f:
         raw = f.read()
-    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else ("image/gif" if ext == ".gif" else "image/png")
+    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
     data = _wx_call("/cgi-bin/media/uploadimg",
                     files={"media": (os.path.basename(path), raw, mime)}, timeout=60)
     url = str(data.get("url") or "")
@@ -871,7 +937,14 @@ def _wrap_lines(draw, text, font, max_w, max_lines=2):
         lines.append(cur)
     if len(lines) > max_lines:
         lines = lines[:max_lines]
-        lines[-1] = lines[-1][:-1] + "…"
+        last = lines[-1]
+        # 末行加省略号且不超出宽度；保留原字符，不再丢一个字
+        try:
+            while last and draw.textlength(last + "…", font=font) > max_w:
+                last = last[:-1]
+        except Exception:  # noqa: BLE001
+            pass
+        lines[-1] = (last + "…") if len(last) < len(lines[-1]) or not lines[-1].endswith("…") else last
     return lines
 
 
@@ -939,9 +1012,23 @@ def _import_cover_image(art, src_path):
     return path
 
 
+def _queue_material_delete(art, mid):
+    """旧封面永久素材待回收：等草稿更新成功后再删除，避免旧封面在被引用时失效。"""
+    mid = str(mid or "")
+    if not mid:
+        return
+    lst = art.setdefault("pending_material_del", [])
+    if not isinstance(lst, list):
+        lst = []
+        art["pending_material_del"] = lst
+    if mid not in lst:
+        lst.append(mid)
+    del lst[:-10]
+
+
 def _ensure_cover(art, settings, cover_path="", cover_text=None):
     if cover_text is not None:
-        art["cover_text"] = str(cover_text or "").strip()[:40]
+        art["cover_text"] = str(cover_text or "").strip()[: _cover_text_limit(settings)]
     src = str(cover_path or "").strip()
     if src:
         full = _safe_ws_path(src)
@@ -1000,9 +1087,12 @@ def _ensure_thumb(art, settings):
     if not p or not os.path.exists(p):
         raise WxError(-200, "没有封面：请上传封面图或开启「自动生成封面」")
     sha = _file_sha(p)
-    if art.get("thumb_media_id") and art.get("cover_hash") == sha:
-        return p, art["thumb_media_id"]
+    old_mid = str(art.get("thumb_media_id") or "")
+    if old_mid and art.get("cover_hash") == sha:
+        return p, old_mid
     mid = _upload_cover_file(p)
+    if old_mid:
+        _queue_material_delete(art, old_mid)
     art["thumb_media_id"] = mid
     art["cover_hash"] = sha
     art["cover_uploaded"] = True
@@ -1017,14 +1107,60 @@ def _md_to_html(md, theme=None, settings=None):
     return res.get("html") or ""
 
 
+def _image_map(art):
+    """正文本地图片 src → 已上传的公众号 URL 映射（来自 article.images）。
+
+    若本地源文件仍在且哈希与上传时不一致（用户换了图但还没重新存草稿），
+    暂不使用旧 URL，让预览显示新图并在下次存草稿时自动重传。
+    """
+    out = {}
+    for e in (art or {}).get("images") or []:
+        if not (isinstance(e, dict) and e.get("src") and e.get("wechat_url")):
+            continue
+        src = str(e["src"])
+        sha = e.get("sha")
+        if sha:
+            full = _resolve_local_image(src)
+            if full and os.path.isfile(full):
+                try:
+                    if _file_sha(full) != sha:
+                        continue
+                except OSError:
+                    pass
+        out[src] = str(e["wechat_url"])
+    return out
+
+
+def _apply_image_map(html, mapping):
+    """渲染产物中把已上传本地图片的 src 替换为微信永久 URL（只替换完整 src 属性，不做子串误伤）。"""
+    out = str(html or "")
+    for src, url in (mapping or {}).items():
+        repl = html_mod.escape(str(url), quote=True)
+        for needle in {src, html_mod.escape(src, quote=True)}:
+            out = out.replace('src="%s"' % needle, 'src="%s"' % repl)
+    return out
+
+
+def _render_article(art, settings=None, theme=None):
+    """统一渲染入口：显式 theme > 文章主题 > 默认主题；本地图片按 images 映射替换为微信 URL。"""
+    s = settings or _load_settings()
+    tid = theme or art.get("theme") or s.get("default_theme") or render_mod.DEFAULT_THEME
+    res = render_mod.render_article(art, theme=tid, settings=s)
+    if res.get("ok"):
+        html = _apply_image_map(res.get("html") or "", _image_map(art))
+        res["html"] = html
+        res["html_chars"] = len(html)
+    return res
+
+
 def _article_html(art, settings, theme=None):
-    res = render_mod.render_article(art, theme=theme or art.get("theme"), settings=settings)
+    res = _render_article(art, settings, theme=theme)
     return res.get("html") or ""
 
 
 def _quick_stats(art, settings=None):
     content = art.get("content_md") or art.get("content") or ""
-    rendered = render_mod.render_article(art, settings=settings)
+    rendered = _render_article(art, settings=settings)
     return {
         "chars": int(rendered.get("chars") or 0),
         "html_chars": int(rendered.get("html_chars") or 0),
@@ -1066,7 +1202,7 @@ def _preview_html_with_local_images(html, content_md, s=None):
 
 def _preflight(art, s, *, for_publish=False):
     """确定性发布前体检（不调 AI、不调微信）。"""
-    rendered = render_mod.render_article(art, settings=s)
+    rendered = _render_article(art, s)
     if not rendered.get("ok"):
         return {"ok": False, "errors": [rendered.get("error") or "排版失败"], "warnings": [],
                 "stats": {}, "outline": [], "theme": rendered.get("theme") or s.get("default_theme"),
@@ -1095,16 +1231,29 @@ def _preflight(art, s, *, for_publish=False):
         else:
             (errors if for_publish else warnings).append("没有封面：请上传封面图或开启「自动生成封面」")
     # 正文图片
+    img_map = _image_map(art)
     for src in render_mod.local_image_srcs(content):
         full = _resolve_local_image(src)
+        if src in img_map:
+            # 已有上传映射：即使本地源文件被移走也能正常发；文件若变更会在存草稿时自动重传
+            if not full or not os.path.isfile(full):
+                warnings.append("本地图片已上传，但源文件已不在工作区（沿用已上传的公众号 URL）：%s" % src)
+            continue
         if not full or not os.path.isfile(full):
             errors.append("正文图片不存在或不在工作区内：%s" % src)
         elif not s.get("auto_upload_images", True):
             errors.append("正文含本地图片但已关闭自动上传：%s" % src)
         else:
             warnings.append("本地图片将在存草稿/发布时自动上传：%s" % os.path.basename(src))
+    seen_ext = set()
     for m in re.finditer(r"!\[[^\]]*\]\((https?://[^)\s]+)", content):
-        warnings.append("外链图片可能无法在公众号显示，建议下载到工作区后使用本地图片：%s" % m.group(1)[:80])
+        if m.group(1) not in seen_ext:
+            seen_ext.add(m.group(1))
+            warnings.append("外链图片可能无法在公众号显示，建议下载到工作区后使用本地图片：%s" % m.group(1)[:80])
+    for m in re.finditer(r'<img[^>]+src=["\'](https?://[^"\']+)["\']', content, flags=re.I):
+        if m.group(1) not in seen_ext:
+            seen_ext.add(m.group(1))
+            warnings.append("外链图片可能无法在公众号显示，建议下载到工作区后使用本地图片：%s" % m.group(1)[:80])
     warnings.extend(rendered.get("warnings") or [])
     stats = {
         "title_len": len(title), "digest_len": len(digest),
@@ -1127,43 +1276,114 @@ def _public_preflight(pf):
 # ───────────────────────── 图片上传 / 草稿 / 发布 ─────────────────────────
 
 def _prepare_article_images(ctx, art, s):
+    """上传正文本地图片，只写 article.images 映射，永不改写 content_md（源稿永远保留本地路径）。
+
+    文件哈希未变且已有 wechat_url 时跳过上传；源文件被移走但已有映射时沿用旧 URL。
+    """
     content = art.get("content_md") or ""
     srcs = render_mod.local_image_srcs(content)
     if not srcs:
         return {"ok": True, "uploaded": 0, "errors": []}
     if not s.get("auto_upload_images", True):
         return {"ok": False, "error": "正文含本地图片但已关闭自动上传：%s" % srcs[0]}
-    errors, uploaded, mapping = [], 0, {}
-    max_mb = int(s.get("upload_image_max_mb") or 1)
+    errors, uploaded = [], 0
+    images = art.get("images")
+    if not isinstance(images, list):
+        images = []
+        art["images"] = images
+    existing = {str(x.get("src")): x for x in images if isinstance(x, dict) and x.get("src")}
     for src in srcs:
         full = _resolve_local_image(src)
+        entry = existing.get(src)
+        sha = ""
+        if full and os.path.isfile(full):
+            try:
+                sha = _file_sha(full)
+            except OSError:
+                sha = ""
+        if entry and entry.get("wechat_url"):
+            if not sha or entry.get("sha") == sha:
+                # 已有映射且文件未变（或源文件已移走）：无需重传
+                continue
         if not full or not os.path.isfile(full):
             errors.append("%s（文件不存在或不在工作区）" % src)
             continue
         try:
-            url = _upload_image(full, max_mb=max_mb)
+            url = _upload_image(full, max_mb=1)
         except WxError as e:
             errors.append("%s（%s）" % (src, getattr(e, "msg", str(e))))
             continue
         except Exception as e:  # noqa: BLE001
             errors.append("%s（%s: %s）" % (src, type(e).__name__, e))
             continue
-        mapping[src] = url
+        new_entry = {"src": src, "wechat_url": url, "sha": sha,
+                     "name": os.path.basename(src), "uploaded_at": _now()}
+        images[:] = [x for x in images if not (isinstance(x, dict) and x.get("src") == src)]
+        images.append(new_entry)
+        existing[src] = new_entry
         uploaded += 1
     if errors:
         return {"ok": False, "error": "正文图片上传失败：" + "；".join(errors[:4]), "errors": errors}
-    new_content = content
-    images = art.setdefault("images", [])
-    for src, url in mapping.items():
-        new_content = new_content.replace(src, url)
-        entry = {"src": src, "wechat_url": url, "name": os.path.basename(src), "uploaded_at": _now()}
-        images[:] = [x for x in images if isinstance(x, dict) and x.get("src") != src]
-        images.append(entry)
-    art["content_md"] = new_content
-    art["content"] = new_content
-    if mapping:
+    if uploaded:
         _log(ctx, "正文图片已上传 %d 张" % uploaded)
     return {"ok": True, "uploaded": uploaded, "errors": []}
+
+
+def _draft_get(media_id):
+    """读取公众号草稿当前内容（用于检测后台手工修改）。"""
+    data = _wx_call("/cgi-bin/draft/get", body={"media_id": media_id})
+    items = []
+    for n in data.get("news_item") or []:
+        if not isinstance(n, dict):
+            continue
+        content = str(n.get("content") or "")
+        items.append({
+            "title": str(n.get("title") or ""),
+            "digest": str(n.get("digest") or ""),
+            "content_hash": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "update_time": n.get("update_time") or data.get("update_time") or 0,
+        })
+    return {"media_id": media_id, "items": items, "update_time": data.get("update_time") or 0}
+
+
+def _draft_remote_state(ctx, media_id):
+    try:
+        return _draft_get(media_id)
+    except Exception as e:  # noqa: BLE001 - 读不到远端状态不阻塞正常更新
+        with contextlib.suppress(Exception):
+            _log(ctx, "读取草稿远端状态失败（跳过冲突检测）：%s" % getattr(e, "msg", e), "warn")
+        return None
+
+
+def _draft_remote_changed(art, remote):
+    """公众号后台草稿与上次同步基线是否不一致（只比较本插件更新的第 index 篇）。"""
+    if not isinstance(remote, dict) or not remote.get("items"):
+        return False
+    snap = art.get("draft_snapshot")
+    if not isinstance(snap, dict) or not snap.get("items"):
+        return False  # 旧文章没有基线：不阻塞，本次更新成功后建立基线
+    if snap.get("estimated"):
+        return False  # 上次同步后没读到远端内容，基线只是估算，不能据此判定后台被改
+    try:
+        idx = max(0, int(art.get("draft_index") or 0))
+    except (TypeError, ValueError):
+        idx = 0
+    old = snap["items"][idx] if idx < len(snap["items"]) else snap["items"][0]
+    new = remote["items"][idx] if idx < len(remote["items"]) else remote["items"][0]
+    key = lambda x: (x.get("title"), x.get("digest"), x.get("content_hash"))
+    return key(old) != key(new)
+
+
+def _draft_snapshot_from(remote, payload, html):
+    if isinstance(remote, dict) and remote.get("items"):
+        return {"items": remote["items"], "synced_at": _now()}
+    # 读不到远端时退回记录本次发送内容，作为下次比对的基线
+    return {"items": [{
+        "title": str(payload.get("title") or ""),
+        "digest": str(payload.get("digest") or ""),
+        "content_hash": hashlib.sha256(str(html or "").encode("utf-8")).hexdigest(),
+        "update_time": 0,
+    }], "synced_at": _now(), "estimated": True}
 
 
 def _article_payload(art, s, html, thumb_media_id):
@@ -1179,8 +1399,12 @@ def _article_payload(art, s, html, thumb_media_id):
     }
 
 
-def _do_create_draft(ctx, art, s, force_new=False):
-    """新建或更新公众号草稿：自动上传正文图 → 封面 → draft/add / draft/update。"""
+def _do_create_draft(ctx, art, s, force_new=False, force=False):
+    """新建或更新公众号草稿：自动上传正文图 → 封面 → draft/add / draft/update。
+
+    更新已有草稿前会读取公众号后台当前草稿并与上次同步基线比对；若后台被手工改过，
+    默认不覆盖并返回 needs_force=True（force=True 才覆盖，force_new=True 另存为新草稿）。
+    """
     try:
         if not str(art.get("title") or "").strip():
             return {"ok": False, "error": "标题不能为空"}
@@ -1192,10 +1416,21 @@ def _do_create_draft(ctx, art, s, force_new=False):
         hard_errors = [e for e in pf["errors"] if not e.startswith("没有封面")]
         if hard_errors:
             return {"ok": False, "error": "；".join(hard_errors), "preflight": _public_preflight(pf)}
+        old_mid = str(art.get("media_id") or "")
+        overwrite = bool(force)
+        if old_mid and not force_new and not overwrite:
+            remote = _draft_remote_state(ctx, old_mid)
+            if remote is not None and _draft_remote_changed(art, remote):
+                return {"ok": False, "code": "DRAFT_CONFLICT", "needs_force": True,
+                        "media_id": old_mid, "conflict": True,
+                        "error": "公众号后台的草稿已被修改（与上次同步时不一致），为避免覆盖手工修改，本次未更新。"
+                                 "确认仍要覆盖请传 force=true；想保留后台版本请传 force_new=true 另存为新草稿。",
+                        "remote": {"update_time": remote.get("update_time") or 0,
+                                   "titles": [i.get("title") for i in remote.get("items") or []]}}
         up = _prepare_article_images(ctx, art, s)
         if not up.get("ok"):
             return {"ok": False, "error": up.get("error") or "正文图片上传失败"}
-        rendered = render_mod.render_article(art, settings=s)
+        rendered = _render_article(art, s)
         if not rendered.get("ok"):
             return {"ok": False, "error": rendered.get("error") or "排版失败"}
         html = rendered.get("html") or ""
@@ -1209,12 +1444,15 @@ def _do_create_draft(ctx, art, s, force_new=False):
             return {"ok": False, "error": str(e)}
         art["content_html"] = html
         payload = _article_payload(art, s, html, thumb)
-        old_mid = str(art.get("media_id") or "")
+        try:
+            idx = max(0, int(art.get("draft_index") or 0))
+        except (TypeError, ValueError):
+            idx = 0
         updated = False
         if old_mid and not force_new:
             try:
                 _wx_call("/cgi-bin/draft/update",
-                         body={"media_id": old_mid, "index": 0, "articles": payload})
+                         body={"media_id": old_mid, "index": idx, "articles": payload})
                 updated = True
                 art["media_id"] = old_mid
                 _add_history(art, "更新草稿箱", "media_id=" + old_mid)
@@ -1237,11 +1475,20 @@ def _do_create_draft(ctx, art, s, force_new=False):
         art["status"] = "wechat_draft"
         art["dirty"] = False
         art["draft_updated_at"] = _now()
-        if not art.get("_draft_inline"):
-            _save_article(art, s)
-        else:
-            _save_article(art, s)
-            art.pop("_draft_inline", None)
+        art["draft_snapshot"] = _draft_snapshot_from(_draft_remote_state(ctx, art["media_id"]), payload, html)
+        # 草稿已指向新封面后再回收旧永久素材，避免旧封面仍被引用时被删
+        pending = [m for m in (art.get("pending_material_del") or []) if m and m != art.get("thumb_media_id")]
+        keep = []
+        for m in pending:
+            try:
+                _wx_call("/cgi-bin/material/del_material", body={"media_id": m})
+            except Exception as e:  # noqa: BLE001
+                keep.append(m)
+                with contextlib.suppress(Exception):
+                    _log(ctx, "回收旧封面素材失败（保留待下次重试）：%s" % getattr(e, "msg", e), "warn")
+        art["pending_material_del"] = keep
+        art.pop("_draft_inline", None)
+        _save_article(art, s)
         return {"ok": True, "media_id": art["media_id"], "updated": bool(updated),
                 "created": not updated, "article": _article_full(art, s),
                 "html_chars": len(html)}
@@ -1292,10 +1539,14 @@ def _workspace_dir():
 
 def _export_dir(settings=None):
     s = settings or _load_settings()
+    default = os.path.join(_workspace_dir(), "wechat_pub_exports")
     custom = str(s.get("export_dir") or "").strip()
     if custom:
-        return custom if os.path.isabs(custom) else os.path.join(_workspace_dir(), custom)
-    return os.path.join(_workspace_dir(), "wechat_pub_exports")
+        # 导出目录必须落在工作区内；绝对路径或越界路径一律拒绝并回退默认目录
+        full = _safe_ws_path(custom)
+        if full:
+            return full
+    return default
 
 
 def _safe_ws_path(p):
@@ -1379,7 +1630,7 @@ def _load_settings_from_dict(d):
     tid = str(out.get("default_theme") or render_mod.DEFAULT_THEME).strip().lower()
     out["default_theme"] = tid if tid in render_mod.THEMES else render_mod.DEFAULT_THEME
     out["digest_max"] = _int_setting(out.get("digest_max"), 120, 10, MAX_DIGEST_CHARS)
-    out["upload_image_max_mb"] = _int_setting(out.get("upload_image_max_mb"), 1, 1, 10)
+    out["upload_image_max_mb"] = 1
     out["cover_text_max"] = _int_setting(out.get("cover_text_max"), 14, 2, 40)
     out["version_keep"] = _int_setting(out.get("version_keep"), 10, 1, 50)
     for k in ("open_comment", "only_fans_can_comment", "auto_digest", "auto_upload_images", "auto_cover"):
@@ -1443,7 +1694,8 @@ def action_get_article(ctx, args):
 @_guard
 def action_save_article(ctx, args):
     s = _load_settings()
-    aid = str(args.get("id") or "").strip()
+    # 对话能力文档用 article_id，界面用 id；两者都支持，避免传 article_id 时新建重复文章
+    aid = str(args.get("id") or args.get("article_id") or "").strip()
     art = _load_article(aid) if aid else None
     is_new = art is None
     if is_new:
@@ -1469,9 +1721,11 @@ def action_save_article(ctx, args):
         title_now = str(args.get("title") if args.get("title") is not None else art.get("title") or "").strip()
         if title_now and art.get("content_md"):
             art["content_md"] = render_mod.strip_leading_title(art["content_md"], title_now)
-        for key in ("title", "digest", "author", "cover_text", "cover_path", "content_source_url"):
+        for key in ("title", "digest", "author", "cover_path", "content_source_url"):
             if key in args and args.get(key) is not None:
                 art[key] = str(args.get(key) or "").strip()
+        if "cover_text" in args and args.get("cover_text") is not None:
+            art["cover_text"] = str(args.get("cover_text") or "").strip()[: _cover_text_limit(s)]
         if "theme" in args and args.get("theme") is not None:
             tid = str(args.get("theme") or "").strip().lower()
             if tid and tid not in render_mod.THEMES:
@@ -1479,12 +1733,13 @@ def action_save_article(ctx, args):
             art["theme"] = tid or s["default_theme"]
     if not str(art.get("title") or "").strip():
         return {"ok": False, "error": "标题不能为空"}
-    art["title"] = str(art.get("title") or "").strip()[:80]
+    art["title"] = re.sub(r"\s+", " ", str(art.get("title") or "")).strip()[:80]
     art["digest"] = str(art.get("digest") or "").strip()[:MAX_DIGEST_CHARS]
     if not art["digest"] and s.get("auto_digest"):
         art["digest"] = _plain(art.get("content_md") or "")[: int(s.get("digest_max") or MAX_DIGEST_CHARS)]
     if art.get("theme") not in render_mod.THEMES:
         art["theme"] = s["default_theme"]
+    art["cover_text"] = str(art.get("cover_text") or "").strip()[: _cover_text_limit(s)]
     _save_article(art, s)
     _log(ctx, ("新建" if is_new else "保存") + "文章：%s（%s）" % (art["title"], art["id"]))
     return {"ok": True, "is_new": is_new, "article": _article_full(art, s)}
@@ -1585,18 +1840,55 @@ def action_get_html(ctx, args):
         return {"ok": False, "error": "未知主题：%s" % theme}
     if art.get("theme") not in render_mod.THEMES:
         art["theme"] = theme or s.get("default_theme") or render_mod.DEFAULT_THEME
-    res = render_mod.render_article(art, theme=theme, settings=s)
+    res = _render_article(art, s, theme=theme)
     if not res.get("ok"):
         return {"ok": False, "error": res.get("error") or "排版失败"}
     html = res.get("html") or ""
+    content_md = art.get("content_md") or ""
+    img_map = _image_map(art)
+    local_unmapped = [src for src in render_mod.local_image_srcs(content_md) if src not in img_map]
     return {"ok": True, "html": html,
-            "preview_html": _preview_html_with_local_images(html, art.get("content_md") or "", s),
+            "preview_html": _preview_html_with_local_images(html, content_md, s),
+            "local_images": local_unmapped,
             "title": art.get("title") or "", "author": str(art.get("author") or s.get("author") or ""),
             "digest": art.get("digest") or "",
             "theme": res.get("theme"), "theme_name": res.get("theme_name"),
             "outline": res.get("outline") or [], "plain_text": res.get("plain_text") or "",
             "warnings": res.get("warnings") or [], "chars": res.get("chars") or 0,
             "html_chars": len(html)}
+
+
+@plugin.action("prepare_copy")
+@_guard
+def action_prepare_copy(ctx, args):
+    """复制 HTML 前准备：上传正文本地图片并返回带公众号 URL 的 HTML（供无接口权限时手动粘贴）。"""
+    s = _load_settings()
+    if not (args.get("id") or args.get("article_id") or args.get("content") is not None
+            or args.get("content_md") is not None or args.get("path")):
+        return {"ok": False, "error": "缺少文章内容"}
+    art = _resolve_article_args(args, s)
+    theme = str(args.get("theme") or "").strip().lower() or None
+    if theme and theme not in render_mod.THEMES:
+        return {"ok": False, "error": "未知主题：%s" % theme}
+    if theme:
+        art["theme"] = theme
+    up = _prepare_article_images(ctx, art, s)
+    if not up.get("ok"):
+        return {"ok": False, "error": up.get("error") or "图片上传失败", "code": "UPLOAD_FAILED"}
+    # 文章已有本地记录且正文未被临时改写时，把图片映射持久化，后续存草稿直接复用
+    disk = _load_article(art.get("id")) if art.get("id") else None
+    if disk and (disk.get("content_md") or "") == (art.get("content_md") or ""):
+        disk["images"] = art.get("images") or []
+        _save_article(disk, s)
+    res = _render_article(art, s)
+    if not res.get("ok"):
+        return {"ok": False, "error": res.get("error") or "排版失败"}
+    html = res.get("html") or ""
+    local_left = [src for src in render_mod.local_image_srcs(art.get("content_md") or "")
+                  if src not in _image_map(art)]
+    return {"ok": True, "html": html, "uploaded": int(up.get("uploaded") or 0),
+            "local_images": local_left, "theme": res.get("theme"),
+            "title": art.get("title") or "", "html_chars": len(html)}
 
 
 @plugin.action("check_article")
@@ -1623,6 +1915,7 @@ def action_make_cover(ctx, args):
         if not aid:
             return {"ok": False, "error": "文章不存在，请先保存"}
         return {"ok": False, "error": "文章不存在，请先保存"}
+    old_thumb = str(art.get("thumb_media_id") or "")
     try:
         p = _ensure_cover(art, s, cover_path=cover_path,
                           cover_text=args.get("cover_text") if "cover_text" in args else None)
@@ -1630,6 +1923,8 @@ def action_make_cover(ctx, args):
         return {"ok": False, "error": str(e)}
     if not p:
         return {"ok": False, "error": "没有生成封面（请检查封面图或开启自动封面）"}
+    # _ensure_cover 可能已清空 thumb_media_id，旧永久素材用调用前记录的值排队回收
+    _queue_material_delete(art, old_thumb)
     art["thumb_media_id"] = ""
     art["cover_uploaded"] = False
     art["cover_hash"] = ""
@@ -1688,28 +1983,43 @@ def action_create_draft(ctx, args):
     if args.get("id") is None and args.get("article_id") is None:
         # 内联内容：先落本地文章再存草稿
         _save_article(art, s)
-    return _do_create_draft(ctx, art, s, force_new=_bool(args.get("force_new"), False))
+    return _do_create_draft(ctx, art, s, force_new=_bool(args.get("force_new"), False),
+                            force=_bool(args.get("force") or args.get("overwrite"), False))
 
 
 @plugin.action("update_draft")
 @_guard
 def action_update_draft(ctx, args):
     s = _load_settings()
-    art = _load_article(args.get("id"))
+    aid = str(args.get("id") or args.get("article_id") or "").strip()
+    if not aid:
+        return {"ok": False, "error": "缺少文章 id"}
+    art = _load_article(aid)
     if not art:
         return {"ok": False, "error": "文章不存在"}
     if not art.get("media_id"):
         return {"ok": False, "error": "这篇文章还没有草稿，请先用 create_draft 新建草稿"}
-    return _do_create_draft(ctx, art, s, force_new=False)
+    # 允许 update_draft 同时带上最新正文/主题等覆盖（与 save_article 字段一致）
+    art = _resolve_article_args(args, s)
+    return _do_create_draft(ctx, art, s, force_new=False,
+                            force=_bool(args.get("force") or args.get("overwrite"), False))
 
 
 @plugin.action("publish")
 @_guard
 def action_publish(ctx, args):
     s = _load_settings()
-    art = _load_article(args.get("id"))
+    aid = str(args.get("id") or args.get("article_id") or "").strip()
+    if not aid:
+        return {"ok": False, "error": "缺少文章 id"}
+    art = _load_article(aid)
     if not art:
         return {"ok": False, "error": "文章不存在"}
+    overridden = any(args.get(k) is not None for k in (
+        "content_md", "content", "title", "digest", "author", "theme", "cover_text", "cover_path", "content_source_url"))
+    if overridden:
+        art = _resolve_article_args(args, s)
+        _save_article(art, s)
     confirm = args.get("confirm") is True or str(args.get("confirm") or "").strip().lower() in ("1", "true", "yes")
     return _do_publish(ctx, art, s, confirm=confirm)
 
@@ -1836,13 +2146,21 @@ def action_export_article(ctx, args):
     s = _load_settings()
     d = _export_dir(s)
     os.makedirs(d, exist_ok=True)
-    safe = re.sub(r'[\\/:*?"<>|]', "_", art.get("title") or "article")[:40] or "article"
-    md_path = os.path.join(d, safe + ".md")
-    html_path = os.path.join(d, safe + ".html")
-    json_path = os.path.join(d, safe + ".json")
+    safe = re.sub(r'[\\/:*?"<>|\r\n\t\x00-\x1f]', "_", art.get("title") or "article")[:40].strip(" ._") or "article"
+    # 文件名带文章 id 后缀：同名文章不会互相覆盖
+    base = "%s_%s" % (safe, art.get("id"))
+    md_path = os.path.join(d, base + ".md")
+    html_path = os.path.join(d, base + ".html")
+    json_path = os.path.join(d, base + ".json")
+
+    def _yaml_str(v):
+        # JSON 字符串是合法的 YAML 双引号标量：冒号/换行/引号都能安全往返
+        return json.dumps(str(v or ""), ensure_ascii=False)
+
     md = ("---\ntitle: %s\ndigest: %s\nauthor: %s\ntheme: %s\n---\n\n%s\n"
-          % (art.get("title") or "", art.get("digest") or "", art.get("author") or "",
-             art.get("theme") or "", art.get("content_md") or ""))
+          % (_yaml_str(art.get("title")), _yaml_str(art.get("digest")),
+             _yaml_str(art.get("author")), _yaml_str(art.get("theme")),
+             art.get("content_md") or ""))
     html = ("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>%s</title>"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
             "<style>body{max-width:680px;margin:0 auto;padding:28px 20px;background:#fff;}"
@@ -1857,26 +2175,21 @@ def action_export_article(ctx, args):
     return {"ok": True, "md_path": md_path, "html_path": html_path, "json_path": json_path}
 
 
-@plugin.action("import_article")
-@_guard
-def action_import_article(ctx, args):
-    s = _load_settings()
-    path = str(args.get("path") or "").strip()
-    full = _safe_ws_path(path)
-    if not full or not os.path.exists(full):
-        return {"ok": False, "error": "文件不存在，或不在工作区内：" + path}
-    ext = os.path.splitext(full)[1].lower()
-    raw = _read_text_file(full)
+def _article_from_import(raw, ext, filename, s):
+    """把导入的 .md/.txt/.html/.json 文本解析成新文章（不落盘）。"""
     if ext == ".json":
-        data = _load_json(full, None)
+        try:
+            data = json.loads(str(raw or ""))
+        except ValueError:
+            data = None
         if not isinstance(data, dict):
-            return {"ok": False, "error": "JSON 文章文件解析失败"}
+            raise ValueError("JSON 文章文件解析失败")
         fields = {k: data.get(k) for k in ("title", "digest", "author", "theme", "cover_text", "content_source_url") if data.get(k) is not None}
         fields["content_md"] = data.get("content_md") if data.get("content_md") is not None else data.get("content") or ""
         if not str(fields.get("title") or "").strip():
-            fields["title"] = os.path.splitext(os.path.basename(full))[0]
-        art = _new_article(fields, s)
-    elif ext in (".html", ".htm"):
+            fields["title"] = os.path.splitext(filename)[0]
+        return _new_article(fields, s)
+    if ext in (".html", ".htm"):
         title = ""
         m = re.search(r"<title[^>]*>(.*?)</title>", raw, re.I | re.S)
         if m:
@@ -1885,17 +2198,107 @@ def action_import_article(ctx, args):
             m = re.search(r"<h1[^>]*>(.*?)</h1>", raw, re.I | re.S)
             if m:
                 title = re.sub(r"\s+", " ", html_mod.unescape(re.sub(r"<[^>]+>", "", m.group(1)))).strip()
-        title = title or os.path.splitext(os.path.basename(full))[0]
-        art = _new_article({"title": title[:80], "content_md": raw, "digest": _plain(raw)[: int(s.get("digest_max") or 120)]}, s)
-    else:
-        parsed = _parse_markdown_source(raw, os.path.basename(full), s)
-        if not parsed.get("title"):
-            parsed["title"] = os.path.splitext(os.path.basename(full))[0]
-        art = _new_article(parsed, s)
+        title = title or os.path.splitext(filename)[0]
+        return _new_article({"title": title[:80], "content_md": raw,
+                             "digest": _plain(raw)[: int(s.get("digest_max") or 120)]}, s)
+    parsed = _parse_markdown_source(raw, filename, s)
+    if not parsed.get("title"):
+        parsed["title"] = os.path.splitext(filename)[0]
+    return _new_article(parsed, s)
+
+
+@plugin.action("import_article")
+@_guard
+def action_import_article(ctx, args):
+    s = _load_settings()
+    path = str(args.get("path") or "").strip()
+    inline = args.get("content")
+    if not path and inline is not None:
+        # 界面文件选择器直接传文本（不要求先落到工作区）
+        filename = _safe_asset_name(args.get("filename") or "article.md")
+        ext = os.path.splitext(filename)[1].lower() or ".md"
+        if ext not in (".md", ".markdown", ".txt", ".html", ".htm", ".json"):
+            return {"ok": False, "error": "仅支持 .md / .txt / .html / .json 文件"}
+        try:
+            art = _article_from_import(str(inline), ext, filename, s)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        _add_history(art, "导入文件", filename)
+        _save_article(art, s)
+        _log(ctx, "导入文章：%s" % filename)
+        return {"ok": True, "article": _article_full(art, s)}
+    full = _safe_ws_path(path)
+    if not full or not os.path.exists(full):
+        return {"ok": False, "error": "文件不存在，或不在工作区内：" + path}
+    ext = os.path.splitext(full)[1].lower()
+    raw = _read_text_file(full)
+    try:
+        art = _article_from_import(raw, ext, os.path.basename(full), s)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
     _add_history(art, "导入文件", os.path.basename(full))
     _save_article(art, s)
     _log(ctx, "导入文章：%s" % os.path.basename(full))
     return {"ok": True, "article": _article_full(art, s)}
+
+
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+
+
+def _safe_asset_name(name):
+    name = os.path.basename(str(name or "").replace("\\", "/")).strip()
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name).strip(" .")
+    return name[:80] or "asset"
+
+
+def _asset_rel_for(blob, name):
+    """保存素材到工作区 wechat_pub_assets/，返回工作区相对路径（正斜杠）。"""
+    safe = _safe_asset_name(name)
+    stem, ext = os.path.splitext(safe)
+    if not stem:
+        stem = "asset"
+    stem = _safe_asset_name(stem)[:60] or "asset"
+    fname = datetime.now().strftime("%y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:4] + "_" + stem + ext
+    d = os.path.join(_workspace_dir(), "wechat_pub_assets")
+    os.makedirs(d, exist_ok=True)
+    full = os.path.join(d, fname)
+    with open(full, "wb") as f:
+        f.write(blob)
+    return "wechat_pub_assets/" + fname
+
+
+@plugin.action("save_asset")
+@_guard
+def action_save_asset(ctx, args):
+    """界面文件选择/粘贴图片：base64 data URL → 工作区 wechat_pub_assets/ 文件，返回相对路径。"""
+    raw = str(args.get("data") or args.get("data_url") or "")
+    name = _safe_asset_name(args.get("name") or "image.png")
+    ext = os.path.splitext(name)[1].lower()
+    if not ext:
+        ext = ".png"
+        name += ext
+    if ext not in _IMAGE_EXTS:
+        return {"ok": False, "error": "仅支持图片文件：PNG / JPG / GIF / WEBP / BMP"}
+    if raw.startswith("data:"):
+        m = re.match(r"^data:[^;,]*;base64,(.*)$", raw, re.S)
+        if not m:
+            return {"ok": False, "error": "图片数据格式不正确"}
+        b64 = m.group(1)
+    else:
+        b64 = raw
+    try:
+        blob = base64.b64decode(b64)
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "error": "图片数据解码失败"}
+    if not blob:
+        return {"ok": False, "error": "图片内容为空"}
+    if len(blob) > 10 * 1024 * 1024:
+        return {"ok": False, "error": "图片超过 10MB，请先压缩"}
+    if not os.path.splitext(name)[0]:
+        name = "image" + ext
+    rel = _asset_rel_for(blob, name)
+    _log(ctx, "保存图片到工作区：%s" % rel)
+    return {"ok": True, "path": rel, "name": os.path.basename(rel), "size": len(blob)}
 
 
 # ───────────────────────── actions：观测 ─────────────────────────
@@ -1953,7 +2356,7 @@ def action_capability_pub(ctx, args):
         theme = str(args.get("theme") or "").strip().lower() or None
         if theme and theme not in render_mod.THEMES:
             return {"ok": False, "error": "未知主题：%s（可用：%s）" % (theme, "、".join(render_mod.THEMES))}
-        res = render_mod.render_article(art, theme=theme, settings=s)
+        res = _render_article(art, s, theme=theme)
         if not res.get("ok"):
             return {"ok": False, "error": res.get("error") or "排版失败"}
         pf = _preflight({**art, "theme": res.get("theme")}, s, for_publish=False)
@@ -1975,13 +2378,14 @@ def action_capability_pub(ctx, args):
     if act in ("save_draft", "draft", "create_draft", "update_draft"):
         art = _resolve_article_args(args, s)
         inline_new = not (args.get("id") or args.get("article_id"))
+        force = _bool(args.get("force") or args.get("overwrite"), False)
         if inline_new:
             _save_article(art, s)
-            r = _do_create_draft(ctx, art, s, force_new=_bool(args.get("force_new"), False))
+            r = _do_create_draft(ctx, art, s, force_new=_bool(args.get("force_new"), False), force=force)
         else:
             if act == "update_draft" and not art.get("media_id"):
                 return {"ok": False, "error": "这篇文章还没有草稿，请先用 save_draft 新建"}
-            r = _do_create_draft(ctx, art, s, force_new=_bool(args.get("force_new"), False))
+            r = _do_create_draft(ctx, art, s, force_new=_bool(args.get("force_new"), False), force=force)
         if not r.get("ok"):
             return r
         a = r["article"]
@@ -2002,6 +2406,12 @@ def action_capability_pub(ctx, args):
             art = _load_article(aid)
             if not art:
                 return {"ok": False, "error": "文章不存在"}
+            # publish 同时带新正文/标题/主题时，先覆盖并落盘，再发布，避免忽略 content
+            if any(args.get(k) is not None for k in (
+                    "content_md", "content", "title", "digest", "author", "theme",
+                    "cover_text", "cover_path", "content_source_url")):
+                art = _resolve_article_args(args, s)
+                _save_article(art, s)
         confirm = args.get("confirm") is True or args.get("publish") is True or str(args.get("confirm") or "").strip().lower() in ("1", "true", "yes")
         r = _do_publish(ctx, art, s, confirm=confirm)
         if not r.get("ok"):

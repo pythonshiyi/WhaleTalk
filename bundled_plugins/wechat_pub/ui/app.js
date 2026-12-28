@@ -14,6 +14,7 @@
   var state = {
     articles: [], art: null, settings: {}, hasSecret: false, busy: false,
     sideTab: "mine", filter: "", keyword: "", drafts: [], published: [],
+    draftTotal: 0, pubTotal: 0,
     themes: [], defaultTheme: "minimal", previewTimer: null, dirtyUi: false
   };
 
@@ -359,22 +360,35 @@
     };
   }
 
-  function openArticle(id) {
-    return invoke("get_article", { id: id }).then(function (r) {
-      if (!r || !r.ok) throw new Error(fmtErr(r));
-      state.art = r.article;
-      state.dirtyUi = false;
-      fillEditor();
-      switchSideTab("mine");
+  // 有未保存修改时先确认，避免切文章/新建/导入时静默丢稿
+  function confirmDiscard() {
+    if (!state.dirtyUi) return Promise.resolve(true);
+    return confirmDialog("未保存的修改", "当前文章有未保存的修改，继续操作将丢失这些修改。确定继续吗？", "放弃修改并继续");
+  }
+
+  function openArticle(id, skipDiscardConfirm) {
+    var guard = skipDiscardConfirm ? Promise.resolve(true) : confirmDiscard();
+    return guard.then(function (ok) {
+      if (!ok) return;
+      return invoke("get_article", { id: id }).then(function (r) {
+        if (!r || !r.ok) throw new Error(fmtErr(r));
+        state.art = r.article;
+        state.dirtyUi = false;
+        fillEditor();
+        switchSideTab("mine");
+      });
     }).catch(function (e) { toast("打开文章失败：" + e.message); });
   }
 
   function newArticle() {
-    state.art = null;
-    state.dirtyUi = false;
-    fillEditor();
-    $("#titleInput").focus();
-    switchSideTab("mine");
+    return confirmDiscard().then(function (ok) {
+      if (!ok) return;
+      state.art = null;
+      state.dirtyUi = false;
+      fillEditor();
+      $("#titleInput").focus();
+      switchSideTab("mine");
+    });
   }
 
   // 手机预览：与草稿/发布使用同一份内联 HTML；外壳仅模拟公众号文章页（375px 视口 + 标题/作者 + #js_content 容器）
@@ -604,9 +618,57 @@
     });
   }
 
+  function isLocalSrc(src) {
+    return !/^(https?:|data:|\/\/)/i.test(String(src || ""));
+  }
+
+  // 去掉仍未上传的本地图片（公众号编辑器里相对路径必然裂图），只保留文字排版
+  function stripLocalImages(html) {
+    return String(html || "").replace(/<img\b[^>]*>/gi, function (tag) {
+      var m = tag.match(/\bsrc\s*=\s*"([^"]*)"/i);
+      if (m && isLocalSrc(m[1])) return "";
+      return tag;
+    });
+  }
+
+  function copyHtmlWithNotice(html, notice) {
+    return copyRich(html).then(function () {
+      toast(notice || "已复制排版好的 HTML，可直接粘贴到公众号后台编辑器");
+    });
+  }
+
+  function copyTextOnly(html, reason) {
+    return copyHtmlWithNotice(stripLocalImages(html), "已复制文字排版（本地图片已跳过" + (reason ? "：" + reason : "") + "，请在公众号后台手动插入）");
+  }
+
   function doCopy() {
-    getHtmlForEditor().then(function (r) { return copyRich(r.html); }).then(function () {
-      toast("已复制排版好的 HTML，可直接粘贴到公众号后台编辑器");
+    getHtmlForEditor().then(function (r) {
+      var locals = r.local_images || [];
+      if (!locals.length) return copyHtmlWithNotice(r.html);
+      return confirmDialog("正文含未上传的本地图片",
+        "正文有 " + locals.length + " 张本地图片尚未上传到公众号，直接复制粘贴到公众号编辑器会裂图。\n\n" +
+        "「上传后复制」：先上传图片到公众号再复制（需要接口权限）；\n" +
+        "「仅复制文字版」：跳过这些图片，图片需在公众号后台手动插入。",
+        "上传后复制").then(function (uploadFirst) {
+        if (!uploadFirst) return copyTextOnly(r.html);
+        var p = readEditor();
+        var args = { title: p.title, content: p.content, theme: p.theme };
+        if (p.id) args.id = p.id;
+        return invoke("prepare_copy", args).then(function (pr) {
+          if (!pr || !pr.ok) throw new Error(fmtErr(pr));
+          var left = (pr.local_images || []).length;
+          return copyRich(pr.html).then(function () {
+            toast(left ? ("已复制，但仍有 " + left + " 张本地图片未上传，粘贴后可能需要手动补图")
+              : "已上传图片并复制排版 HTML，可直接粘贴到公众号后台编辑器");
+          });
+        }).catch(function (e) {
+          return confirmDialog("图片上传失败", e.message + "\n\n是否改为复制不含本地图片的文字排版？", "复制文字版")
+            .then(function (ok2) {
+              if (!ok2) return;
+              return copyTextOnly(r.html, "上传失败");
+            });
+        });
+      });
     }).catch(function (e) { toast("复制失败：" + e.message); });
   }
 
@@ -625,12 +687,34 @@
       .then(function () { setBusy(false); });
   }
 
+  function submitDraft(art, extra) {
+    var base = { id: art.id, force_new: false };
+    if (extra) Object.keys(extra).forEach(function (k) { base[k] = extra[k]; });
+    return invoke("create_draft", base).then(function (r) {
+      if (r && !r.ok && r.needs_force) {
+        // 公众号后台草稿被手工修改：默认不覆盖，让用户选择覆盖 / 另存为新草稿 / 取消
+        return confirmDialog("公众号草稿已被修改",
+          (r.error || "公众号后台草稿与上次同步时不一致。") + "\n\n用当前内容覆盖公众号后台草稿吗？",
+          "覆盖草稿").then(function (overwrite) {
+          if (overwrite) return invoke("create_draft", { id: art.id, force: true });
+          return confirmDialog("另存为新草稿",
+            "不覆盖后台已修改的草稿，把当前内容另存为一份新的公众号草稿？", "另存为新草稿").then(function (asNew) {
+            if (asNew) return invoke("create_draft", { id: art.id, force_new: true });
+            return { ok: false, cancelled: true, error: "已取消，公众号草稿未改动" };
+          });
+        });
+      }
+      return r;
+    });
+  }
+
   function doDraft() {
     if (state.busy) return;
     setBusy(true, "正在排版并保存草稿…");
     saveArticle().then(function (art) {
-      return invoke("create_draft", { id: art.id, force_new: false });
+      return submitDraft(art, { force_new: false });
     }).then(function (r) {
+      if (r && r.cancelled) { toast(r.error || "已取消"); return; }
       if (!r || !r.ok) throw new Error(fmtErr(r));
       state.art = r.article;
       state.dirtyUi = false;
@@ -714,13 +798,35 @@
       .then(function () { setBusy(false); });
   }
 
+  function readFile(file, mode) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () { resolve(fr.result); };
+      fr.onerror = function () { reject(new Error("读取文件失败")); };
+      if (mode === "dataurl") fr.readAsDataURL(file);
+      else fr.readAsText(file, "utf-8");
+    });
+  }
+
   function doImport() {
-    var p = window.prompt("工作区内文件路径（.md / .txt / .html / .json），例如 wechat_topics/article.md：", "");
-    if (!p) return;
-    invoke("import_article", { path: p.trim() }).then(function (r) {
+    confirmDiscard().then(function (ok) {
+      if (!ok) return;
+      var inp = $("#importFile");
+      if (inp) inp.click();
+    });
+  }
+
+  function onImportPicked(ev) {
+    var file = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (!file) return;
+    readFile(file, "text").then(function (text) {
+      return invoke("import_article", { filename: file.name, content: text });
+    }).then(function (r) {
       if (!r || !r.ok) throw new Error(fmtErr(r));
-      toast("已导入：" + (r.article.title || ""));
-      return loadArticles().then(function () { return openArticle(r.article.id); });
+      toast("已导入：" + (r.article.title || file.name));
+      state.dirtyUi = false;
+      return loadArticles().then(function () { return openArticle(r.article.id, true); });
     }).catch(function (e) { toast("导入失败：" + e.message); });
   }
 
@@ -733,13 +839,10 @@
     el.focus();
   }
 
-  function doInsertImg() {
-    var p = window.prompt("图片路径（工作区内相对路径，如 images/photo.png；存草稿/发布时会自动上传到公众号）：", "");
-    if (!p) return;
-    var rel = p.trim().replace(/\\/g, "/");
-    var alt = window.prompt("图片说明（可选，留空直接回车）：", "");
-    var md = "![" + (alt || "图片").replace(/[\[\]]/g, "") + "](" + rel + ")";
+  function insertImageMarkdown(rel, alt) {
     var el = $("#contentInput");
+    if (!el) return;
+    var md = "![" + String(alt || "图片").replace(/[\[\]]/g, "") + "](" + rel + ")";
     var v = el.value || "";
     var start = el.selectionStart || 0;
     var pre = v.slice(0, start);
@@ -747,7 +850,57 @@
     var suffix = v.slice(start) && !v.slice(start).startsWith("\n") ? "\n" : "";
     insertAtCursor(el, prefix + md + suffix);
     schedulePreview();
-    toast("图片已插入正文（预览已内嵌本地图，存草稿/发布时自动上传）");
+  }
+
+  function savePickedImage(file, onDone) {
+    return readFile(file, "dataurl").then(function (data) {
+      return invoke("save_asset", { name: file.name || ("pasted_" + Date.now() + ".png"), data: data });
+    }).then(function (r) {
+      if (!r || !r.ok) throw new Error(fmtErr(r));
+      onDone(r.path, file);
+    });
+  }
+
+  function doInsertImg() {
+    var inp = $("#imageFile");
+    if (inp) inp.click();
+  }
+
+  function onImagePicked(ev) {
+    var file = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (!file) return;
+    savePickedImage(file, function (rel, f) {
+      insertImageMarkdown(rel, (f.name || "").replace(/\.[^.]+$/, "") || "图片");
+      toast("图片已保存到工作区并插入正文（预览已内嵌，存草稿/发布时自动上传）");
+    }).catch(function (e) { toast("插入图片失败：" + e.message); });
+  }
+
+  function onPasteImage(ev) {
+    var items = (ev.clipboardData && ev.clipboardData.items) || [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it || !it.type || it.type.indexOf("image/") !== 0) continue;
+      var file = it.getAsFile && it.getAsFile();
+      if (!file) continue;
+      ev.preventDefault();
+      savePickedImage(file, function (rel) {
+        insertImageMarkdown(rel, "粘贴图片");
+        toast("已保存并插入粘贴的图片");
+      }).catch(function (e) { toast("插入粘贴图片失败：" + e.message); });
+      break;
+    }
+  }
+
+  function onCoverPicked(ev) {
+    var file = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (!file) return;
+    savePickedImage(file, function (rel) {
+      var inp = $("#coverPathInput");
+      if (inp) inp.value = rel;
+      toast("已选择封面图片，点击「生成/应用封面」生效");
+    }).catch(function (e) { toast("选择封面失败：" + e.message); });
   }
 
   // ── 封面 ────────────────────────────────────────────────
@@ -777,9 +930,15 @@
   }
 
   // ── 草稿箱 / 已发布 ──────────────────────────────────────
+  function toggleMore(btnSel, shown, total) {
+    var b = $(btnSel);
+    if (b) b.classList.toggle("hidden", !total || shown >= total);
+  }
+
   function renderDrafts(total) {
     $("#draftCount").textContent = (total || 0) + " 篇";
     var items = state.drafts;
+    toggleMore("#btnDraftMore", items.length, state.draftTotal);
     var box = $("#draftList");
     if (!items.length) {
       box.innerHTML = '<div class="empty-tip">草稿箱为空（或未配置公众号接口权限）。</div>';
@@ -817,21 +976,27 @@
     });
   }
 
-  function loadDrafts() {
+  function loadDrafts(append) {
+    append = append === true;
+    var offset = append ? state.drafts.length : 0;
     $("#draftCount").textContent = "加载中…";
-    return invoke("draft_list", { count: 30 }).then(function (r) {
+    return invoke("draft_list", { count: 30, offset: offset }).then(function (r) {
       if (!r || !r.ok) throw new Error(fmtErr(r));
-      state.drafts = r.items || [];
-      renderDrafts(r.total_count || state.drafts.length);
+      var items = r.items || [];
+      state.drafts = append ? state.drafts.concat(items) : items;
+      state.draftTotal = r.total_count || state.drafts.length;
+      renderDrafts(state.draftTotal);
     }).catch(function (e) {
       $("#draftCount").textContent = "";
       $("#draftList").innerHTML = '<div class="empty-tip">读取草稿箱失败：' + esc(e.message) + "</div>";
+      toggleMore("#btnDraftMore", 0, 0);
     });
   }
 
   function renderPublished(total) {
     $("#pubCount").textContent = (total || 0) + " 篇";
     var items = state.published;
+    toggleMore("#btnPubMore", items.length, state.pubTotal);
     var box = $("#publishedList");
     if (!items.length) {
       box.innerHTML = '<div class="empty-tip">还没有已发布文章（或未配置公众号接口权限）。</div>';
@@ -868,15 +1033,20 @@
     });
   }
 
-  function loadPublished() {
+  function loadPublished(append) {
+    append = append === true;
+    var offset = append ? state.published.length : 0;
     $("#pubCount").textContent = "加载中…";
-    return invoke("publish_list", { count: 30 }).then(function (r) {
+    return invoke("publish_list", { count: 30, offset: offset }).then(function (r) {
       if (!r || !r.ok) throw new Error(fmtErr(r));
-      state.published = r.items || [];
-      renderPublished(r.total_count || state.published.length);
+      var items = r.items || [];
+      state.published = append ? state.published.concat(items) : items;
+      state.pubTotal = r.total_count || state.published.length;
+      renderPublished(state.pubTotal);
     }).catch(function (e) {
       $("#pubCount").textContent = "";
       $("#publishedList").innerHTML = '<div class="empty-tip">读取已发布失败：' + esc(e.message) + "</div>";
+      toggleMore("#btnPubMore", 0, 0);
     });
   }
 
@@ -919,6 +1089,12 @@
     $("#btnExport").onclick = doExport;
     $("#btnImport").onclick = doImport;
     $("#btnInsertImg").onclick = doInsertImg;
+    if ($("#importFile")) $("#importFile").onchange = onImportPicked;
+    if ($("#imageFile")) $("#imageFile").onchange = onImagePicked;
+    if ($("#coverFile")) $("#coverFile").onchange = onCoverPicked;
+    if ($("#btnPickCover")) $("#btnPickCover").onclick = function () { if ($("#coverFile")) $("#coverFile").click(); };
+    $("#btnDraftMore").onclick = function () { loadDrafts(true); };
+    $("#btnPubMore").onclick = function () { loadPublished(true); };
     $$("#formatBar [data-md]").forEach(function (b) {
       b.onclick = function () { applyMarkdown(b.getAttribute("data-md")); };
     });
@@ -926,8 +1102,8 @@
     $("#viewEdit").onclick = function () { setViewMode("edit"); };
     $("#viewPreview").onclick = function () { setViewMode("preview"); };
     $("#btnCoverMake").onclick = doCoverMake;
-    $("#btnDraftRefresh").onclick = loadDrafts;
-    $("#btnPubRefresh").onclick = loadPublished;
+    $("#btnDraftRefresh").onclick = function () { loadDrafts(false); };
+    $("#btnPubRefresh").onclick = function () { loadPublished(false); };
     $("#btnLogs").onclick = doLogs;
     $("#btnConn").onclick = doConn;
     $("#btnConn2").onclick = doConn;
@@ -963,6 +1139,13 @@
         ev.preventDefault();
         replaceRange(this, this.selectionStart || 0, this.selectionEnd || 0, "  ");
       }
+    });
+    $("#contentInput").addEventListener("paste", onPasteImage);
+    window.addEventListener("beforeunload", function (ev) {
+      if (!state.dirtyUi) return undefined;
+      ev.preventDefault();
+      ev.returnValue = "当前文章有未保存的修改";
+      return ev.returnValue;
     });
     $("#themeSelect").onchange = function () { state.dirtyUi = true; renderPreview(); renderEditorMeta(); };
 

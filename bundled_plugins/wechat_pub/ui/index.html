@@ -29,8 +29,10 @@
       <div id="paneMine" class="side-pane">
         <div class="side-tools">
           <input id="searchInput" class="input search" placeholder="搜索标题/摘要…">
-          <button id="btnImport" class="btn tiny" type="button">导入</button>
-          <input id="importFile" type="hidden">
+          <button id="btnImport" class="btn tiny" type="button">导入文件</button>
+          <input id="importFile" type="file" class="hidden" accept=".md,.markdown,.txt,.html,.htm,.json">
+          <input id="imageFile" type="file" class="hidden" accept="image/*">
+          <input id="coverFile" type="file" class="hidden" accept="image/*">
         </div>
         <div id="filterChips" class="chips">
           <button class="chip active" data-filter="" type="button">全部</button>
@@ -45,11 +47,13 @@
         <div class="side-head"><span class="hint">公众号草稿箱</span><span id="draftCount" class="hint"></span>
           <button id="btnDraftRefresh" class="btn tiny" type="button">刷新</button></div>
         <div id="draftList" class="article-list"></div>
+        <button id="btnDraftMore" class="btn tiny hidden more-btn" type="button">加载更多</button>
       </div>
       <div id="panePublished" class="side-pane hidden">
         <div class="side-head"><span class="hint">已发布</span><span id="pubCount" class="hint"></span>
           <button id="btnPubRefresh" class="btn tiny" type="button">刷新</button></div>
         <div id="publishedList" class="article-list"></div>
+        <button id="btnPubMore" class="btn tiny hidden more-btn" type="button">加载更多</button>
       </div>
     </aside>
 
@@ -162,8 +166,8 @@
       <div class="section-title">图片与封面</div>
       <label class="chk"><input id="sAutoUpload" type="checkbox"> 存草稿/发布前自动上传正文本地图片</label>
       <div class="row2">
-        <label>正文图片上限（MB，微信接口通常 ≤1）<input id="sImgMax" class="input" type="number" min="1" max="10"></label>
-        <label>封面短句上限<input id="sCoverMax" class="input" type="number" min="2" max="40"></label>
+        <label>正文图片上限（MB，微信接口固定 ≤1）<input id="sImgMax" class="input" type="number" min="1" max="1" value="1" readonly></label>
+        <label>封面短句上限（超出截断）<input id="sCoverMax" class="input" type="number" min="2" max="40"></label>
       </div>
       <label class="chk"><input id="sAutoCover" type="checkbox"> 没有封面时自动生成 900×383 模板封面</label>
       <label>导出目录（留空 = 工作区 wechat_pub_exports/）<input id="sExportDir" class="input" placeholder="wechat_pub_exports"></label>
@@ -202,8 +206,13 @@
     <div class="modal-head"><h2>封面（900×383）</h2><button class="x" data-close="coverModal" type="button">✕</button></div>
     <div class="modal-body">
       <div id="coverPreviewWrap" class="cover-preview-wrap"><img id="coverPreviewImg" alt="封面"></div>
-      <label>封面短句（模板生成用）<input id="coverTextInput" class="input" placeholder="留空用标题"></label>
-      <label>本地封面图片路径（工作区内，可选；上传后自动裁成 900×383）<input id="coverPathInput" class="input" placeholder="例如 covers/my-cover.png"></label>
+      <label>封面短句（模板生成用，超出上限会截断）<input id="coverTextInput" class="input" placeholder="留空用标题"></label>
+      <label>封面图片（可选；选择本地图片后自动裁成 900×383）
+        <span class="cover-pick-row">
+          <input id="coverPathInput" class="input" placeholder="例如 covers/my-cover.png（可留空用模板生成）">
+          <button id="btnPickCover" class="btn tiny" type="button">选择本地图片</button>
+        </span>
+      </label>
     </div>
     <div class="modal-foot">
       <button id="btnCoverMake" class="btn primary" type="button">生成/应用封面</button>

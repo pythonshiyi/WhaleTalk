@@ -130,3 +130,8 @@ button, input, select, textarea { font-family: inherit; }
 @media (max-width: 900px) {
   .phone-shell { flex-basis: 375px; }
 }
+
+/* v3.2: 封面本地图片选择 / 列表加载更多 */
+.cover-pick-row { display: flex; gap: 6px; align-items: center; }
+.cover-pick-row .input { flex: 1; min-width: 0; }
+.more-btn { margin: 8px auto 4px; display: block; }

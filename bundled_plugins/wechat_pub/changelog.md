@@ -1,5 +1,18 @@
 # 更新日志
 
+## v3.2.0 — 预览=草稿=发布保真修复与数据安全
+
+- **主题优先级修复**：排版主题改为「显式 theme > 文章自身 theme > 全局默认 default_theme」，保存缓存 / `get_html` / 体检 / 草稿 / 发布 / 导出全部走同一入口 `_render_article`；文章选 warm/green 等不再被默认主题 minimal 覆盖（补 article.theme != default_theme 一致性测试）。
+- **源稿不再被改写**：正文本地图片上传后只写 `article.images`（src / wechat_url / sha）映射，`content_md` 永远保留原始本地路径；保存/预览/草稿/导出时按映射把 `<img src>` 替换为公众号 URL，文件哈希未变不重复上传，换图自动重传。
+- **草稿覆盖保护**：更新草稿前读取公众号后台当前草稿并与上次同步基线比对；后台被手工改过时默认拒绝更新并返回 `needs_force=true`（UI 提供「覆盖草稿 / 另存为新草稿 / 取消」）；`force=true` 才覆盖，`force_new=true` 另存新草稿；`draft/update` 使用文章的 `draft_index`。
+- **旧封面素材回收**：封面更换后旧 `thumb_media_id` 排队，在下次草稿更新成功后调用 `material/del_material` 回收，避免永久素材配额无声消耗。
+- **复制 HTML 不再静默裂图**：`get_html` 返回未上传的 `local_images`；界面复制前明确提示，可选「上传后复制」（`prepare_copy` → `media/uploadimg`）或「仅复制文字版」（移除本地图片）；上传失败时再次确认，不再悄悄复制带坏图的 HTML。
+- **草稿页/图片交互**：导入、插入图片、选择封面改为文件选择器（`save_asset` base64 → 工作区 `wechat_pub_assets/`），正文支持直接粘贴剪贴板图片；未保存修改在切换文章/新建/导入/关闭页面前会确认（`beforeunload`）。
+- **导出修复**：front matter 用 JSON 字符串转义（标题/摘要含冒号、引号、换行可无损再导入）；导出文件名追加文章 id 后缀避免同名覆盖；导出目录强制约束在工作区内。
+- **诚实配置**：`cover_text_max` 真正生效（保存/生成封面时截断）；正文图片上限固定 1MB 且仅允许 PNG/JPG（与微信 `media/uploadimg` 官方限制一致）。
+- **正确性修补**：callout 正文计入字数/`plain_text` 且不再出现 `WTCALLOUTTOKEN` 残留（自动摘要不再带 `[!TIP]`）；callout 内段落间距收紧、块内标题进入 outline；`save_article` 能力兼容 `article_id`（不再重复建文章），`publish` 带新 `content` 时生效；`_draft_inline` 等临时键不再落盘；标题推断与首行/H1 去重行为统一；`_wrap_lines` 截断不再吞字；外链图体检覆盖 HTML `<img>`；删除未使用的 `render.preflight` 死代码；链接/图片 URL 改协议白名单；token 获取加锁、`-1 系统繁忙` 重试一次；损坏 JSON 保留 `.corrupt` 备份；草稿/已发布列表支持加载更多；表格横向滚动、长链接断行；`plugin.json` 声明 Python 依赖（markdown / Pillow）。
+- 测试由 22 条扩充到 40 条，覆盖主题穿透、callout 字数、图片映射、草稿冲突、导出转义、能力参数、素材回收、文件选择素材等。
+
 ## v3.1.0 — 编辑器体验与手机预览保真
 
 - 预览改为 375px 手机 iframe 真预览：外壳只模拟公众号文章页（标题 + 作者 + `#js_content` 容器），不再叠加预览页自己的字体/间距样式，避免「预览好看、发出去变样」。

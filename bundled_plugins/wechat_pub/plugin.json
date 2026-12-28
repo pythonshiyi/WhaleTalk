@@ -1,7 +1,10 @@
 {
   "api": "whaletalk.plugin/1",
   "name": "公众号排版与发布",
-  "version": "3.1.0",
+  "version": "3.2.0",
+  "dependencies": {
+    "python": ["markdown>=3.5", "Pillow>=10"]
+  },
   "enabled": true,
   "description": "公众号编辑器与发布助手：接收已经写好的文章（对话成稿 / 本地文件 / 粘贴），以编辑器方式完成 Markdown 编辑与快捷排版（5 套主题）、375px 手机真预览（与草稿/发布同一份内联 HTML）、本地保存与版本、正文图片与封面上传、草稿箱新建/更新、发布前体检与用户确认后发布。不生成文章、不做联网调研/AI 审稿/润色改写。",
   "runtime": {
@@ -101,10 +104,10 @@
       "upload_image_max_mb": {
         "type": "integer",
         "title": "正文图片大小上限（MB）",
-        "description": "公众号正文图片 media/uploadimg 需 ≤1MB，可按需下调/上调提示阈值",
+        "description": "公众号正文图片 media/uploadimg 官方硬上限 1MB（仅 PNG/JPG），该值固定为 1",
         "default": 1,
         "minimum": 1,
-        "maximum": 10
+        "maximum": 1
       },
       "auto_cover": {
         "type": "boolean",
@@ -115,7 +118,7 @@
       "cover_text_max": {
         "type": "integer",
         "title": "封面短句上限",
-        "description": "模板封面使用的标题/短句建议长度",
+        "description": "模板封面短句的最大长度：保存/生成封面时超出会被截断",
         "default": 14,
         "minimum": 2,
         "maximum": 40
@@ -190,6 +193,10 @@
             "force_new": {
               "type": "boolean",
               "description": "save_draft 时：true=即使已有草稿也强制新建一份（默认更新已有草稿）"
+            },
+            "force": {
+              "type": "boolean",
+              "description": "update_draft/save_draft 时：公众号后台草稿已被手工修改时，true=仍然覆盖（默认拒绝并返回 needs_force=true）"
             },
             "keyword": {
               "type": "string",
