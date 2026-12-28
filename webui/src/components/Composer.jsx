@@ -54,19 +54,21 @@ const ComposerInner = React.forwardRef(function Composer({ busy, onSend, onStop,
   const histIdxRef = React.useRef(-1);
   const histDraftRef = React.useRef("");
   const attachmentsRef = React.useRef([]);
-  // 发送回调 / 待发队列：busy 时先停止生成，待 busy 回落后用**最新**的 onSend 发出
-  // （旧实现 setTimeout 调用的是 busy=true 那次的闭包，onSend 首行 `if(busy)return`
-  //   会把消息静默丢掉）。
+  // 发送回调 / 待发队列：busy 时追加到 FIFO 队列、不打断当前任务，待 busy 回落后用
+  // **最新**的 onSend 逐条发出（旧实现 setTimeout 调用的是 busy=true 那次的闭包，
+  // onSend 首行 `if(busy)return` 会把消息静默丢掉；且此前会先 onStop() 停止当前生成）。
   const onSendRef = React.useRef(onSend);
-  const pendingSendRef = React.useRef(null);
+  const pendingQueueRef = React.useRef([]);
   React.useEffect(() => { onSendRef.current = onSend; });
   React.useEffect(() => {
-    if (!busy && pendingSendRef.current) {
-      const p = pendingSendRef.current;
-      pendingSendRef.current = null;
+    if (busy) return;
+    const p = pendingQueueRef.current[0];
+    // 只发回原会话：切到别的会话时不误把队列消息发到新会话
+    if (p && (!p.draftKey || p.draftKey === draftKeyRef.current)) {
+      pendingQueueRef.current.shift();
       try { onSendRef.current && onSendRef.current(p.text, p.atts); } catch (e) { silentWarn(e, "Composer"); }
     }
-  }, [busy]);
+  }, [busy, draftKey]);
 
   React.useEffect(() => { attachmentsRef.current = attachments; }, [attachments]);
 
@@ -321,13 +323,13 @@ const ComposerInner = React.forwardRef(function Composer({ busy, onSend, onStop,
     const v = text.trim();
     // 允许「只发附件不发文字」：只要有图片/文件即可发送
     if (!v && attachments.length === 0) return;
-    // 发送即打断：busy 时先停止当前生成，挂入待发队列——待 busy 回落后再发出
+    // busy 时不再自动打断/停止当前任务：消息进入待发队列，当前任务完成后再自动发出。
+    // 只有用户主动点「停止」按钮才会中止当前生成。
     if (busy) {
-      onStop && onStop();
-      pendingSendRef.current = { text: v, atts: attachments };
+      pendingQueueRef.current.push({ text: v, atts: attachments, draftKey: draftKeyRef.current });
       setText("");
       clearAttachments();
-      toast("⏹ 已停止当前生成，稍后发送新消息…");
+      toast("⏳ 当前任务仍在执行，消息已加入待发队列，完成后自动发送（如需中止请点停止按钮）");
       return;
     }
     setText("");
