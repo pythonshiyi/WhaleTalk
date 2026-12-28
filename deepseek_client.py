@@ -4517,7 +4517,7 @@ def _env_int(name, default):
 MAX_TOOL_ROUNDS = _env_int("MAX_TOOL_ROUNDS", 24)          # 0 = 不限轮数；默认 24 轮防无限碎片循环
 TOOL_HISTORY_SOFT_CHARS = _env_int("TOOL_HISTORY_SOFT_CHARS", 300000)  # 工具循环上下文压缩软阈值（字符）
 TASK_TIME_BUDGET = _env_int("TASK_TIME_BUDGET", 600)      # 单任务墙钟软预算（秒）；0 = 关闭
-MAX_EMPTY_RETRIES = _env_int("MAX_EMPTY_RETRIES", 1)
+MAX_EMPTY_RETRIES = _env_int("MAX_EMPTY_RETRIES", 2)
 # 循环「提醒」阈值：相同参数连续调用达到该轮数时，在工具结果尾部附一句轻量提示
 # （请模型自查是否空转）。**不再拦截、不再终止**——判断权交给模型。0 = 关闭提醒。
 MAX_SAME_TOOL_REPEATS = _env_int("MAX_SAME_TOOL_REPEATS", 3)
@@ -5866,6 +5866,7 @@ class DeepSeekClient:
         time_warned = False
         pending_lang_notice = ""
         pending_code_notice = ""
+        pending_empty_notice = ""
         try:
             for _round_idx in range(rounds):
                 if stop_event and stop_event.is_set():
@@ -5891,6 +5892,9 @@ class DeepSeekClient:
                 if pending_code_notice:
                     extra_notices.append(pending_code_notice)
                     pending_code_notice = ""
+                if pending_empty_notice:
+                    extra_notices.append(pending_empty_notice)
+                    pending_empty_notice = ""
                 # 轮次预算透明化：首轮即告知总可用轮数，让模型按预算决定精读/粗读，
                 # 不写入 work 历史，只影响本轮请求。（标签避开旧测试断言的「轮次预算」收尾提示）
                 if (isinstance(rounds, int) and 2 <= rounds < 10 ** 6
@@ -5990,6 +5994,11 @@ class DeepSeekClient:
                     on_refusal=on_refusal, on_truncated=on_truncated,
                 )
                 if verdict == "retry_empty":
+                    # 明确告诉模型上一轮只想了没输出；否则同样的上下文容易再次只返回 reasoning
+                    pending_empty_notice = (
+                        "[空响应重试] 上一轮只输出了思考过程，没有输出任何给用户的正文，也没有发起工具调用。"
+                        "请立即直接输出最终回答/结论；如果确实还需要操作工具，请立刻发起工具调用，不要只思考不输出。"
+                    )
                     continue
                 if verdict in ("stop_refusal", "stop_empty", "stop_resource", "stop_aborted"):
                     _reason = {"stop_refusal": "refusal", "stop_empty": "empty",

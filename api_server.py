@@ -9318,6 +9318,11 @@ class _Handler(BaseHTTPRequestHandler):
             if _slot_ok:
                 send("stage", {"phase": "awaiting", "text": "模型正在思考并准备响应", "detail": "首字即将到达"})
             ok = client.chat(messages, **kwargs) if _slot_ok else False
+            if ok and _slot_ok and not "".join(reply_parts).strip():
+                # 防御：任何「没有给用户正文」的回合都不能当正常完成（否则前端显示已完成但空白）
+                _trunc["seen"] = True
+                send("notice", {"text": "模型本轮没有输出可显示的回复正文，已标记为未完成；可点「继续」重试。", "level": "warn"})
+                ok = False
             if (_slot_ok and task_plan_obj is not None and not ok
                     and not job.stop_event.is_set()):
                 # 429 / 超时 / 断网等生成层异常：记录退避，交给续跑循环换方法重试。

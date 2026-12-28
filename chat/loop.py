@@ -91,14 +91,16 @@ def precheck_response(
         if on_truncated:
             dc._safe_cb(on_truncated, "本轮生成被中断")
         return "stop_aborted", empty_retries
-    if not tool_calls and not content.strip() and not reasoning.strip():
+    # 只输出思考过程（reasoning_content）但没有任何正文、也没有工具调用：这不是可用回复。
+    # 此前把 reasoning 算作「非空」导致直接当成功收尾，用户只看到“已完成”却看不到任何回复内容。
+    if not tool_calls and not content.strip():
         if empty_retries < dc.MAX_EMPTY_RETRIES:
             empty_retries += 1
-            logger.warning("收到空响应（无内容/思考/工具调用），自动重试第 %s 次", empty_retries)
+            logger.warning("收到空响应（只有思考/无正文/无工具调用），自动重试第 %s 次", empty_retries)
             return "retry_empty", empty_retries
         logger.warning("空响应重试已达上限，按失败返回（不写入空历史）")
         if on_truncated:
-            dc._safe_cb(on_truncated, "模型连续返回空响应，本轮生成失败")
+            dc._safe_cb(on_truncated, "模型只返回了思考过程，没有输出正文或工具调用，本轮生成失败，请重试或点「继续」")
         return "stop_empty", empty_retries
     return "ok", 0  # 本轮有内容 → 重置空响应预算（按轮重置，不共享额度）
 
