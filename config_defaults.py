@@ -101,6 +101,7 @@ BUILTIN_TOOL_NAMES = [
     "telegram_poll_updates",
     "email_summary",
     "agent_mail",
+    "tencent_drive",
     "secret_store",
     "rpa_screen_size",
     "rpa_click",

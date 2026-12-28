@@ -57,6 +57,7 @@ __all__ = [
     'fetch_url_smart',
     'rss_fetch',
     'webdav',
+    'tencent_drive',
     'call_api',
     'track_web',
     'run_python',

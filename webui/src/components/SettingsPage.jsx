@@ -314,6 +314,7 @@ function ServicesTab({ cfg, onTip }) {
       image: svc.image || {},
       inbound: svc.inbound || {},
       search: svc.search || {},
+      tencent_drive: svc.tencent_drive || {},
     }).catch(() => null);
     if (r && r.ok) onTip("外部服务已保存（敏感字段加密存储）");
     setSaving(false);
@@ -432,6 +433,21 @@ function ServicesTab({ cfg, onTip }) {
             </button>
           </Row>
         ) : null}
+      </div>
+      <div className="svc-group">
+        <div className="svc-title">☁️ 腾讯网盘（tdrive CLI / 腾讯网盘 Skill）</div>
+        <Toggle
+          on={!!(svc.tencent_drive || {}).enabled}
+          label="启用腾讯网盘通道与 AI 工具 tencent_drive"
+          desc="授权与登录在「接入通道 → 腾讯网盘」中发起；这里配置默认 Agent 名与默认云端目录"
+          onClick={() => setField("tencent_drive", "enabled", !(svc.tencent_drive || {}).enabled)}
+        />
+        <EmRow label="授权 Agent 名称" group="tencent_drive" name="agent_name" placeholder="鲸语AI" desc="调用 tdrive CLI 时使用的当前 Agent 名称（已授权为「鲸语AI」）" />
+        <EmRow label="tdrive 路径" group="tencent_drive" name="cli_path" placeholder="留空自动查找（%LOCALAPPDATA%\\Programs\\tdrive\\tdrive.exe）" desc={`当前检测：${(svc.tencent_drive || {}).cli_found ? ((svc.tencent_drive || {}).cli_exe || "已找到") : "未找到 tdrive"}`} />
+        <EmRow label="默认云端目录" group="tencent_drive" name="default_remote_dir" placeholder="/ 或 /鲸语AI" desc="AI 上传未指定目标时默认放到这里（如 /鲸语AI/插件）" />
+        <div className="pm-hint">
+          当前授权状态：{(svc.tencent_drive || {}).connected ? ("已连接 " + ((svc.tencent_drive || {}).account || "")) : "尚未连接（请到「接入通道 → 腾讯网盘」发起授权）"}
+        </div>
       </div>
       <div className="svc-group">
         <div className="svc-title">✈️ Agent Mail（CLI 邮件代理）</div>

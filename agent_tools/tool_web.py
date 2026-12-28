@@ -1698,4 +1698,150 @@ def _run_fetch_blocked(url, proxy=None, **kwargs):
 fetch_blocked = _run_fetch_blocked
 
 
-__all__ = ['fetch_blocked', '_run_fetch_blocked', 'fetch_url', 'download_file', 'search_web', 'search_github', 'search_realtime', 'browser_navigate', 'web_screenshot', 'net_diagnose', 'fetch_url_smart', 'rss_fetch', 'webdav', 'call_api', 'track_web']
+@tool(
+    {
+        "type": "function",
+        "function": {
+            "name": "tencent_drive",
+            "description": (
+                "腾讯网盘（tdrive CLI）文件通道：查看授权状态、列云端目录、上传本地文件/目录到腾讯网盘、"
+                "从网盘下载、新建云端目录、删除云端文件、发起授权登录。用户说「传到网盘 / 保存到腾讯网盘 / "
+                "备份到网盘 / 看看网盘里有什么 / 从网盘下载」时使用。上传/建目录/删除等云端写操作自动带当前 Agent 名；"
+                "删除必须显式 confirm=true；授权登录返回腾讯官方授权链接，需用户亲自点击完成。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["status", "ls", "upload", "download", "mkdir", "delete", "login", "version"],
+                        "description": "操作：status 查授权与账户；ls 列目录；upload 上传本地文件/目录；download 下载云端文件；mkdir 新建云端目录；delete 删除（需 confirm=true）；login 发起授权；version 查版本",
+                    },
+                    "local_path": {"type": "string", "description": "upload/download 时的本地路径（工作区相对或绝对路径）"},
+                    "remote_path": {"type": "string", "description": "云端路径，如 tdrive:/鲸语AI/插件 或 tdrive:/；ls 不传则列出配置的默认云端目录"},
+                    "overwrite": {"type": "boolean", "description": "upload 同名是否覆盖（默认 false 自动改名保留旧文件）；download 本地已存在时是否覆盖（默认 false）"},
+                    "confirm": {"type": "boolean", "description": "delete 删除云端文件时必须显式传 true"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    groups=['🌐 浏览器与网页'],
+    phrases='腾讯网盘 tdrive 上传网盘 下载网盘文件 网盘目录 备份到网盘 云端文件 发起网盘授权',
+    preactivate=(('网盘', '腾讯网盘', 'tdrive', '微云', '云端目录', '上传到网盘', '传到网盘', '存到网盘', '保存到网盘', '备份到网盘', '网盘里有什么', '网盘下载'),),
+)
+def tencent_drive(action="status", local_path="", remote_path="", overwrite=False, confirm=False):
+    import os
+    import json
+    import deepseek_client as _dc
+    import permissions
+    import tencent_drive_cli as tdc
+
+    act = str(action or "status").strip().lower()
+    data_dir = str(getattr(_dc, "DATA_DIR", "") or "")
+    cfg = tdc.load_config(data_dir)
+    exe = tdc.find_cli(cfg)
+    if not exe:
+        return "错误：未找到腾讯网盘 tdrive CLI，请先安装并授权腾讯网盘 Skill（tdrive.exe 默认在 %LOCALAPPDATA%\\Programs\\tdrive）"
+    if act == "status":
+        res = tdc.account(data_dir)
+        if res.get("connected"):
+            return "腾讯网盘已连接：%s（Agent：%s，云端默认目录：%s）" % (
+                res.get("agent_display") or res.get("agent_name"), res.get("agent_name"), cfg.get("default_remote_dir"))
+        return "腾讯网盘尚未完成授权（Agent：%s）：%s。可调用 tencent_drive(action='login') 获取授权链接。" % (
+            res.get("agent_name"), res.get("message") or res.get("error") or "请先登录")
+    if act == "login":
+        res = tdc.login_start(data_dir)
+        if not res.get("ok"):
+            return "错误：发起腾讯网盘授权失败：%s" % res.get("error")
+        return "请在浏览器打开以下链接完成腾讯网盘授权（授权完成后无需其它操作，本机会在后台自动完成登录）：\n%s\n完成后告诉我，我再用 tencent_drive(action='status') 确认。" % res.get("link")
+    if act == "version":
+        res = tdc.run_cli(data_dir, ["version"], timeout=20)
+        return res.get("raw") or res.get("error") or ("exit %s" % res.get("code"))
+
+    def _remote(p):
+        s = str(p or "").strip() or cfg.get("default_remote_dir") or "tdrive:/"
+        if s.startswith("/"):
+            return "tdrive:" + s
+        if not s.startswith("tdrive:") and not __import__("re").match(r"^[A-Za-z0-9_-]+:/", s):
+            return "tdrive:/" + s
+        return s
+
+    agent = cfg.get("agent_name") or tdc.DEFAULT_AGENT
+    if act == "ls":
+        remote = _remote(remote_path)
+        res = tdc.run_cli(data_dir, ["ls", remote], agent_name=agent)
+        if not res.get("ok"):
+            return "错误：列腾讯网盘目录失败：%s%s" % (res.get("error") or res.get("message"),
+                                                ("（" + res["hint"] + "）") if res.get("hint") else "")
+        data = res.get("data") if isinstance(res.get("data"), dict) else {}
+        files = data.get("files") if isinstance(data.get("files"), list) else []
+        if not files:
+            return "云端目录 %s 为空。" % remote
+        lines = ["云端目录 %s 共 %d 项：" % (remote, len(files))]
+        for it in files[:50]:
+            if not isinstance(it, dict):
+                continue
+            kind = "目录" if str(it.get("file_type")) in ("1", "2", "folder", "dir") else "文件"
+            lines.append("- [%s] %s  (id=%s%s)" % (
+                kind, it.get("name") or it.get("title") or "未命名", it.get("file_id") or "",
+                (", " + str(it.get("size")) + " 字节") if it.get("size") else ""))
+        if data.get("has_next") and data.get("next_command"):
+            lines.append("还有下一页，可继续调用 ls。")
+        return "\n".join(lines)
+    if act == "mkdir":
+        if not str(remote_path or "").strip():
+            return "错误：mkdir 需要 remote_path（如 tdrive:/鲸语AI/插件）"
+        remote = _remote(remote_path)
+        res = tdc.run_cli(data_dir, ["mkdir", remote, "--agent-name", agent], agent_name=agent)
+        if not res.get("ok"):
+            return "错误：新建云端目录失败：%s" % (res.get("error") or res.get("message"))
+        return "已创建云端目录：%s" % remote
+    if act == "upload":
+        src = permissions.resolve(str(local_path or "").strip())
+        if not src or not os.path.exists(src):
+            return "错误：本地路径不存在或不在工作区：%s" % local_path
+        ok, reason = permissions.check_filesystem(src, write=False)
+        if not ok:
+            return reason
+        remote = _remote(remote_path)
+        args = ["cp", src, remote, "--agent-name", agent, "--conflict",
+                "replace" if overwrite else "rename", "--sync"]
+        res = tdc.run_cli(data_dir, args, agent_name=agent, timeout=180)
+        if not res.get("ok"):
+            return "错误：上传到腾讯网盘失败：%s%s" % (res.get("error") or res.get("message"),
+                                              ("（" + res["hint"] + "）") if res.get("hint") else "")
+        data = res.get("data") if isinstance(res.get("data"), dict) else {}
+        return "已上传到腾讯网盘：%s（mode=%s, file_id=%s, source_agent=%s）" % (
+            data.get("dst") or remote, data.get("mode") or "", data.get("file_id") or "",
+            data.get("source_agent") if data.get("source_agent") is not None else agent)
+    if act == "download":
+        remote = _remote(remote_path)
+        dst = permissions.resolve(str(local_path or "").strip()) if str(local_path or "").strip() else ""
+        if not dst:
+            name = str(remote).rstrip("/").rsplit("/", 1)[-1] or "tdrive_download"
+            dst = os.path.join(getattr(permissions, "WORKSPACE_DIR", "") or "", name)
+        if os.path.exists(dst) and not overwrite:
+            return "错误：本地已存在同名路径 %s；确认覆盖请传 overwrite=true" % dst
+        ok, reason = permissions.check_filesystem(os.path.dirname(dst) or dst, write=True)
+        if not ok:
+            return reason
+        res = tdc.run_cli(data_dir, ["cp", remote, dst, "--agent-name", agent], agent_name=agent, timeout=180)
+        if not res.get("ok"):
+            return "错误：从腾讯网盘下载失败：%s%s" % (res.get("error") or res.get("message"),
+                                                ("（" + res["hint"] + "）") if res.get("hint") else "")
+        return "已从腾讯网盘下载到本地：%s" % dst
+    if act == "delete":
+        if not confirm:
+            return "需要确认：删除云端文件不可撤销，请先与用户确认，再传 confirm=true 重试"
+        if not str(remote_path or "").strip():
+            return "错误：delete 需要 remote_path"
+        remote = _remote(remote_path)
+        res = tdc.run_cli(data_dir, ["rm", remote, "--agent-name", agent, "-y"], agent_name=agent)
+        if not res.get("ok"):
+            return "错误：删除云端文件失败：%s" % (res.get("error") or res.get("message"))
+        return "已删除云端路径：%s" % remote
+    return "错误：未知 action：%s（可用：status / ls / upload / download / mkdir / delete / login / version）" % act
+
+
+__all__ = ['fetch_blocked', '_run_fetch_blocked', 'fetch_url', 'download_file', 'search_web', 'search_github', 'search_realtime', 'browser_navigate', 'web_screenshot', 'net_diagnose', 'fetch_url_smart', 'rss_fetch', 'webdav', 'call_api', 'track_web', 'tencent_drive']

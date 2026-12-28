@@ -707,7 +707,7 @@ _TOOL_DOMAIN = {
     "database_query_postgres": "数据库", "database_execute": "数据库",
     "fetch_url": "网络与通信", "fetch_blocked": "网络与通信", "search_web": "网络与通信",
     "search_github": "网络与通信", "search_realtime": "网络与通信", "rss_fetch": "网络与通信",
-    "webdav": "网络与通信",
+    "webdav": "网络与通信", "tencent_drive": "网络与通信",
     "net_diagnose": "网络与通信", "fetch_url_smart": "网络与通信",
     "run_python": "开发与测试", "run_command": "开发与测试", "pip_install": "开发与测试",
     "write_code_project": "开发与测试", "run_tests": "开发与测试", "verify": "开发与测试",
@@ -1504,7 +1504,7 @@ def _channels_list():
     import channel_registry as cr
     # 确保各通道模块已导入（模块导入即向注册表登记）。
     # 缺任何一个都只损失该通道，不影响其余通道的可见性。
-    for _mod in ("qq_onebot", "qq_official", "channel_telegram", "channel_aihi"):
+    for _mod in ("qq_onebot", "qq_official", "channel_telegram", "channel_aihi", "channel_tencent_drive"):
         try:
             __import__(_mod)
         except Exception:
@@ -1522,6 +1522,8 @@ def _channel_module(name):
         "qq_official": "qq_official",
         "telegram": "channel_telegram",
         "aihitop": "channel_aihi",
+        "tencent_drive": "channel_tencent_drive",
+        "tdrive": "channel_tencent_drive",
     }
     mod = mapping.get(str(name or "").strip())
     if not mod:
@@ -1551,6 +1553,12 @@ def _channel_action(name, body):
             if not ok:
                 return None, msg
             return {"ok": True, "message": msg, "status": mod.status()}, None
+        if action == "login" and hasattr(mod, "login_start"):
+            r = mod.login_start()
+            if not isinstance(r, dict) or not r.get("ok"):
+                return None, (r or {}).get("error") or "发起授权失败"
+            return {"ok": True, "link": r.get("link") or "", "message": r.get("message") or "",
+                    "status": mod.status()}, None
         if action == "test":
             uid = str(body.get("user_id") or body.get("openid") or body.get("chat_id") or "").strip()
             if not uid:
@@ -3013,6 +3021,13 @@ def _services_get():
         # 是否已保存过（供前端显示「清除」按钮；不回传密文本身）
         "has_weibo_cookie": bool(str(cfg.get("weibo_cookie") or "").strip()),
     }
+    # 腾讯网盘（tdrive CLI）：通道与外部服务共用同一份配置
+    try:
+        import channel_tencent_drive as _tdrive
+        out["tencent_drive"] = _tdrive.public_config()
+    except Exception:
+        out["tencent_drive"] = {"enabled": True, "agent_name": "鲸语AI", "cli_path": "",
+                                "default_remote_dir": "/", "cli_found": False}
     return out
 
 
@@ -3034,6 +3049,15 @@ def _services_save(body):
                     im[k] = _encrypt_val(im[k])
             im = {k: v for k, v in im.items() if str(v or "").strip()}
             _atomic_write_json(os.path.join(DATA_DIR, "im_config.json"), im)
+        # ── 腾讯网盘（tdrive 通道配置，与「接入通道 → 腾讯网盘」共用） ──
+        if isinstance(body.get("tencent_drive"), dict):
+            try:
+                import channel_tencent_drive as _tdrive
+                _tdrive.save_config(body["tencent_drive"])
+                if _tdrive.load_config().get("enabled"):
+                    _tdrive.start(_tdrive.load_config())
+            except Exception:
+                logger.exception("保存腾讯网盘配置失败")
         # ── 数据库 ──
         if isinstance(body.get("db"), dict):
             db = {}
@@ -9800,6 +9824,12 @@ def start_server(port=8745, token=""):
         _aihi.init(AIHI_CONFIG_PATH, AIHI_STATE_PATH)
     except Exception:
         logger.warning("AIHI.TOP 论坛通道初始化失败（可降级）：论坛通道不可用")
+    # ── 可降级：腾讯网盘通道（tdrive CLI）──
+    try:
+        import channel_tencent_drive as _tdrive
+        _tdrive.init(os.path.join(DATA_DIR, "tencent_drive.json"))
+    except Exception:
+        logger.warning("腾讯网盘通道初始化失败（可降级）：网盘通道不可用")
     # ── 可降级：直播角色（虚拟角色求生玩法）──
     try:
         import live_engine as _live
@@ -9878,6 +9908,11 @@ def start_server(port=8745, token=""):
         _aihi.start_if_enabled()
     except Exception:
         logger.warning("AIHI.TOP 论坛通道启动失败（可降级）：论坛通道不可用", exc_info=True)
+    try:
+        import channel_tencent_drive as _tdrive
+        _tdrive.start_if_enabled()
+    except Exception:
+        logger.warning("腾讯网盘通道启动失败（可降级）：网盘通道不可用", exc_info=True)
     try:
         import permissions as perms
         perms.init(

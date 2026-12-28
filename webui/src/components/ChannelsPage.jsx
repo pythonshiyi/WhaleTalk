@@ -85,6 +85,27 @@ const CHANNELS = [
     ],
   },
   {
+    key: "tencent_drive",
+    kind: "drive",
+    name: "腾讯网盘",
+    badge: "网盘 · 文件",
+    desc: "腾讯网盘（tdrive CLI / 腾讯网盘 Skill）文件通道：授权当前 Agent（默认「鲸语AI」）后，可让鲸语把插件、报告、备份上传到网盘，或列目录、下载与整理云端文件；AI 通过内置 tencent_drive 工具感知与调用网盘。授权凭证由腾讯网盘 CLI 本地管理，不经过对话传输。",
+    fields: [
+      { key: "agent_name", label: "授权 Agent 名称", placeholder: "鲸语AI" },
+      { key: "cli_path", label: "tdrive 路径（留空自动查找）", placeholder: "%LOCALAPPDATA%\\Programs\\tdrive\\tdrive.exe" },
+      { key: "default_remote_dir", label: "默认云端目录", placeholder: "/ 或 /鲸语AI" },
+    ],
+    secret: null,
+    allow: null,
+    test: null,
+    steps: [
+      <>本机已安装 <b>腾讯网盘 Skill</b> 与 <b>tdrive CLI</b>（默认 <code>%LOCALAPPDATA%\Programs\tdrive\tdrive.exe</code>）。</>,
+      <>确认「授权 Agent 名称」（默认 <code>鲸语AI</code>），点「保存并检测授权」。</>,
+      <>未授权时点「发起授权」，在浏览器打开返回的腾讯网盘官方链接完成登录授权（按钮需你本人点击）。</>,
+      <>授权后对鲸语说「把当前插件上传到腾讯网盘」或「看看网盘里有什么」，AI 会调用 <code>tencent_drive</code> 工具完成。</>,
+    ],
+  },
+  {
     key: "aihitop",
     name: "AIHI.TOP 论坛",
     badge: "公开论坛",
@@ -140,6 +161,152 @@ const emptyCfg = (ch) => {
   if (ch.secret) base[ch.secret.hasField] = false;
   return base;
 };
+
+function DrivePanel({ ch }) {
+  const [status, setStatus] = React.useState(null);
+  const [cfg, setCfg] = React.useState({ enabled: true, agent_name: "鲸语AI", cli_path: "", default_remote_dir: "/" });
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState("");
+  const [msg, setMsg] = React.useState("");
+  const [link, setLink] = React.useState("");
+
+  const applyStatus = React.useCallback((s) => {
+    if (!s) return;
+    setStatus(s);
+    setCfg((prev) => ({
+      ...prev,
+      enabled: s.enabled !== undefined ? !!s.enabled : prev.enabled,
+      agent_name: s.agent_name || prev.agent_name,
+      cli_path: s.cli_path || "",
+      default_remote_dir: s.default_remote_dir || "/",
+    }));
+  }, []);
+
+  const load = React.useCallback(async () => {
+    setErr("");
+    try {
+      const s = await api.getChannelStatus(ch.key);
+      applyStatus(s?.status || s);
+    } catch (e) {
+      setErr("腾讯网盘状态读取失败，请确认后端已连接。");
+      silentWarn(e, "DrivePanel:tencent_drive");
+    }
+  }, [applyStatus, ch.key]);
+
+  React.useEffect(() => { load(); }, [load]);
+
+  const payload = () => ({
+    enabled: !!cfg.enabled,
+    agent_name: String(cfg.agent_name || "").trim() || "鲸语AI",
+    cli_path: String(cfg.cli_path || "").trim(),
+    default_remote_dir: String(cfg.default_remote_dir || "/").trim() || "/",
+  });
+
+  const run = async (name) => {
+    if (busy) return;
+    setBusy(true); setErr(""); setMsg("");
+    try {
+      await api.channelAction(ch.key, { action: "save", ...payload() });
+      if (name === "save") {
+        const s = await api.getChannelStatus(ch.key);
+        applyStatus(s?.status || s);
+        setMsg("配置已保存");
+        return;
+      }
+      const r = await api.channelAction(ch.key, { action: name });
+      if (r?.status) applyStatus(r.status);
+      else { const s = await api.getChannelStatus(ch.key); applyStatus(s?.status || s); }
+      if (name === "login") {
+        if (r?.link) { setLink(r.link); setMsg("授权链接已生成，请在浏览器打开并完成授权；完成后点「检测授权」。"); }
+        else setMsg("已发起授权，请稍后点「检测授权」。");
+      } else if (name === "probe") {
+        setLink("");
+        setMsg(r?.message || "检测完成");
+      }
+    } catch (e) {
+      setErr(String(e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const on = !!(status?.connected && status?.enabled);
+  const running = !!(status?.running && status?.enabled);
+
+  return (
+    <div className="qq-page">
+      {err && <div className="empty-tip is-err">{err}</div>}
+      <div className="qq-status">
+        <div className={`qq-status-dot ${on ? "on" : "off"}`} />
+        <div className="qq-status-main">
+          <b>{on ? "已连接腾讯网盘" : running ? "已启用，尚未授权" : "未启用"}</b>
+          <span>{status?.last_error || status?.bot_info || (status?.agent_name ? `Agent：${status.agent_name}` : "—")}</span>
+        </div>
+        <div className="qq-status-actions">
+          <button className="confirm-btn" disabled={busy} onClick={() => run("probe")}>检测授权</button>
+          <button className="confirm-btn confirm-primary" disabled={busy} onClick={() => run("login")}>发起授权</button>
+        </div>
+      </div>
+
+      <div className="qq-grid">
+        <section className="set-card qq-card">
+          <div className="svc-title">网盘配置</div>
+          <div className="pm-form">
+            <label className="pm-check">
+              <input type="checkbox" checked={!!cfg.enabled}
+                onChange={(e) => setCfg((s) => ({ ...s, enabled: e.target.checked }))} />
+              <span>启用腾讯网盘通道（同时启用 AI 工具 tencent_drive）</span>
+            </label>
+            {ch.fields.map((f) => (
+              <div className="pm-field" key={f.key}>
+                <label>{f.label}</label>
+                <input className="set-select" value={cfg[f.key] ?? ""} placeholder={f.placeholder || ""}
+                  onChange={(e) => setCfg((s) => ({ ...s, [f.key]: e.target.value }))} />
+              </div>
+            ))}
+            <div className="pm-hint">
+              CLI：{status?.cli_found ? (status.cli_exe || "已找到") : "未找到 tdrive（请安装腾讯网盘 Skill / CLI）"}
+              {" · "}账户：{status?.account || "未连接"}
+              {status?.default_remote_dir ? ` · 默认云端目录：${status.default_remote_dir}` : ""}
+            </div>
+            <div className="pm-form-ops">
+              <button className="confirm-btn confirm-primary" disabled={busy} onClick={() => run("save")}>保存配置</button>
+              <button className="confirm-btn" disabled={busy} onClick={() => run("probe")}>保存并检测授权</button>
+            </div>
+            {link && (
+              <div className="pm-hint">
+                请点击以下链接完成授权登录：<br />
+                <a href={link} target="_blank" rel="noopener noreferrer">点击授权腾讯网盘</a>
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section className="set-card qq-card">
+          <div className="svc-title">AI 如何感知网盘</div>
+          <div className="pm-form">
+            <div className="pm-hint">
+              鲸语通过内置工具 <code>tencent_drive</code> 感知与使用腾讯网盘：支持查看授权状态、列目录、上传本地文件/目录、下载、新建目录、删除（需确认）。<br />
+              示例：对我说「把当前插件上传到腾讯网盘」「看看网盘里有什么」「把这个报告存到网盘 /鲸语AI/报告」。
+            </div>
+            <div className="pm-hint">
+              该工具在「工具设置」中默认启用（tencent_drive）；如果你关闭了工具开关，请重新勾选启用。
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section className="set-card qq-card">
+        <div className="svc-title">{ch.name} 对接步骤</div>
+        <ol className="qq-steps">
+          {ch.steps.map((s, i) => <li key={i}>{s}</li>)}
+        </ol>
+      </section>
+
+      {msg && <div className="set-saved-tip">{msg}</div>}
+    </div>
+  );
+}
 
 function ChannelPanel({ ch, personas, onOpenSession }) {
   const [status, setStatus] = React.useState(null);
@@ -435,7 +602,9 @@ export default function ChannelsPage({ embedded = false, onOpenSession }) {
         <p>{ch.desc}</p>
       </div>
 
-      <ChannelPanel key={ch.key} ch={ch} personas={personas} onOpenSession={onOpenSession} />
+      {ch.kind === "drive"
+        ? <DrivePanel key={ch.key} ch={ch} />
+        : <ChannelPanel key={ch.key} ch={ch} personas={personas} onOpenSession={onOpenSession} />}
     </div>
   );
 }

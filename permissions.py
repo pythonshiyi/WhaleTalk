@@ -114,6 +114,7 @@ ACTION_TOOLS = (
     "qrcode",
     "media_ffmpeg",
     "webdav",
+    "tencent_drive",
     "create_capability",
     "create_plugin",
     "plugin_manage",
