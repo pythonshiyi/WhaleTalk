@@ -1653,6 +1653,16 @@ export async function getUpdateCheck() {
   return api("/v1/update/check");
 }
 
+/** @returns {Promise<{state:string, stage:string, progress:{done:number,total:number}, error?:string, result?:Object}>} 自动更新任务状态 */
+export async function getUpdateStatus() {
+  return api("/v1/update/status");
+}
+
+/** 启动应用内自动更新（后台下载校验安装，需轮询 getUpdateStatus） @returns {Promise<{ok:boolean, started?:boolean, error?:string}>} */
+export async function installUpdate() {
+  return api("/v1/update/install", { method: "POST", body: JSON.stringify({}) });
+}
+
 /** @param {Array<string>} items @returns {Promise<{ok?:boolean, removed?:Array<string>}>} 清理数据 */
 export async function cleanupItems(items) {
   return api("/v1/cleanup", { method: "POST", body: JSON.stringify({ items }) });

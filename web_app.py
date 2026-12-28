@@ -25,7 +25,9 @@
 - 终端 Ctrl+C（--server 模式）
 """
 import argparse
+import contextlib
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -44,6 +46,9 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--plugin-wor
 APP_NAME = "鲸语 WhaleTalk"
 API_PORT = 8745
 WEBUI_DIR = os.path.join(BASE_DIR, "webui")
+
+# 依赖清单单一来源：deps.py（硬核心 = 主模块顶层 import 的 CORE_DEPS）。
+import deps as _deps_manifest  # noqa: E402
 
 
 def _declare_dpi_aware():
@@ -81,16 +86,119 @@ def _start_api(port):
     return api_server.start_server(port=port, token=tok)
 
 
-def _probe_existing(port):
-    """探测端口是否已是鲸语 API（/v1/token 可访问）。"""
+def _probe_existing(port, timeout=1.5):
+    """探测端口是否已是鲸语 API（/v1/token 可访问）。timeout 可缩短单次探测耗时。"""
     try:
         import socket
-        with socket.create_connection(("127.0.0.1", port), timeout=1.5):
+        t = max(0.2, float(timeout))
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=t):
             import urllib.request
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/token", timeout=2) as r:
+            with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/v1/token",
+                                        timeout=max(0.5, t)) as r:
                 return r.status == 200
     except Exception:
         return False
+
+
+# ── 单实例信息（P2-4）：把已启动实例的端口写到共享文件，新启动器据此定位既有实例 ──
+def _instance_info_path():
+    """单实例信息文件：%LOCALAPPDATA%\\WhaleTalk\\instance.json（跨便携/安装版共享）。"""
+    import runtime
+    return os.path.join(runtime.installed_root(), "instance.json")
+
+
+def _write_instance_info(port, pid=None):
+    """原子写入当前实例信息 {pid, port, started_at, base_dir}；写失败不影响启动。"""
+    path = _instance_info_path()
+    info = {
+        "pid": int(pid if pid is not None else os.getpid()),
+        "port": int(port),
+        "started_at": time.time(),
+        "base_dir": BASE_DIR,
+    }
+    with contextlib.suppress(Exception):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(info, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    return info
+
+
+def _read_instance_info():
+    """读取单实例信息；文件缺失/损坏/端口非法返回 None。"""
+    try:
+        with open(_instance_info_path(), encoding="utf-8") as f:
+            info = json.load(f)
+        port = int(info.get("port"))
+        if not (1 <= port <= 65535):
+            return None
+        info["port"] = port
+        return info
+    except Exception:  # silent-except: 信息文件缺失/损坏按无记录处理
+        return None
+
+
+def _clear_instance_info(port=None):
+    """退出时清理当前实例信息（仅当记录端口匹配或未指定端口时删除）。"""
+    try:
+        path = _instance_info_path()
+        if port is not None:
+            info = _read_instance_info()
+            if info and int(info.get("port")) != int(port):
+                return
+        os.remove(path)
+    except Exception:  # silent-except: 文件已不在/无权限时忽略
+        pass
+
+
+def _candidate_instance_ports(requested_port=None):
+    """定位既有实例时依次尝试的端口：请求端口 → 信息文件端口 → 默认端口（去重）。"""
+    cands = []
+    for p in (requested_port,
+              (_read_instance_info() or {}).get("port"),
+              API_PORT):
+        try:
+            p = int(p)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= p <= 65535 and p not in cands:
+            cands.append(p)
+    return cands
+
+
+def _find_running_instance(requested_port=None):
+    """返回已在运行的鲸语实例端口（请求端口 / 信息文件端口 / 默认端口），没有则 None。"""
+    for p in _candidate_instance_ports(requested_port):
+        if _probe_existing(p, timeout=1.0):
+            return p
+    return None
+
+
+def _instance_wait_timeout():
+    """等待另一启动器就绪的最长时间（默认 10s；WHALETALK_INSTANCE_WAIT 可覆盖）。"""
+    try:
+        v = float(os.environ.get("WHALETALK_INSTANCE_WAIT", "10") or 10)
+        return max(0.0, v)
+    except Exception:  # silent-except: 非法环境变量回退默认值
+        return 10.0
+
+
+def _wait_for_other_instance(requested_port, timeout=None, interval=0.4):
+    """另一启动器持有单实例锁时，有限等待其服务就绪并返回端口；超时返回 None。
+
+    旧实现固定 40×2s≈80s 空等；现改为有界等待（默认 10s）+ 每轮先查信息文件/默认端口，
+    既能在同端口正常等待首个启动器，也不会因「已有实例占着别的端口」空等 80s。
+    """
+    limit = _instance_wait_timeout() if timeout is None else max(0.0, float(timeout))
+    deadline = time.monotonic() + limit
+    while True:
+        for p in _candidate_instance_ports(requested_port):
+            if _probe_existing(p, timeout=0.6):
+                return p
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(interval)
 
 
 def _hide_console():
@@ -411,14 +519,29 @@ def _candidate_node_dirs():
     return out
 
 
+# npm 镜像源：与 pip 默认清华源同理，国内直连 registry.npmjs.org 经常超时/卡死。
+# 用户已显式配置 npm_config_registry 时尊重用户；可用 WHALETALK_NPM_REGISTRY 覆盖默认值。
+NPM_REGISTRY = os.environ.get("WHALETALK_NPM_REGISTRY", "https://registry.npmmirror.com")
+
+
+def _with_npm_registry(env):
+    """给 npm 子进程环境补上默认镜像源（不覆盖用户已设置的 npm_config_registry）。"""
+    if env is None:
+        env = {}
+    if not env.get("npm_config_registry") and NPM_REGISTRY:
+        env["npm_config_registry"] = NPM_REGISTRY
+    return env
+
+
 def resolve_node_env():
     """定位可用的 npm 并返回 (npm_cmd, env)。
 
     优先 PATH 上的 node+npm；否则从 nvm/常见目录探测 node.exe，并把其目录加入
     子进程 PATH（npm.cmd 内部依赖同目录/同 PATH 的 node）。
+    返回的 env 默认带 npm 国内镜像源（见 NPM_REGISTRY）。
     """
     npm_name = "npm.cmd" if os.name == "nt" else "npm"
-    env = dict(os.environ)
+    env = _with_npm_registry(dict(os.environ))
     if shutil.which("node") and shutil.which("npm"):
         return shutil.which(npm_name) or npm_name, env
     for d in _candidate_node_dirs():
@@ -524,126 +647,20 @@ def _run_npm_stream(args, on_line, timeout=1200, on_idle=None):
     return p.returncode == 0, "\n".join(tail_buf[-60:])
 
 
-# ── 首次初始化友好进度窗（tkinter）─────────────────────────────
+# ── 首次初始化友好进度窗（tkinter，单一实现在 install_ui.run_progress_window）──
 # 服务未起、浏览器尚不可用时，用系统窗口展示安装阶段与实时日志，
-# 让用户明确感知"正在自动准备"而非干等黑屏。装完自动进入程序。
-def _setup_progress_window(title, subtitle, run_steps):
-    """展示一个带阶段标题 + 实时日志 + 活动条的安装窗。
+# 让用户明确感知"正在自动准备"而非干等黑屏。装完自动进入程序；
+# 失败时停留显示中文操作指引 + 「复制诊断」按钮（复用 bootstrap doctor 报告）。
+def _setup_progress_window(title, subtitle, run_steps, progress_fn=None):
+    """统一安装进度窗薄封装（实现见 install_ui.run_progress_window）。
 
-    run_steps(on_stage, on_log) 在工作线程执行：
-      - on_stage(label) 切换阶段标题（如"正在下载前端依赖…"）
-      - on_log(line)    追加一行日志
-    返回 True=成功 / False=失败（run_steps 应返回 bool）。tkinter 不可用返回 None。"""
-    import queue as _queue
-    import threading as _th
-    import tkinter as tk
-    from tkinter import ttk
-    root = tk.Tk()
-    root.title(title)
-    root.geometry("560x360")
-    root.resizable(False, False)
-    try:
-        root.attributes("-topmost", True)
-    except Exception:
-        pass
-    tk.Label(root, text=subtitle, font=("Microsoft YaHei", 12, "bold")).pack(pady=(14, 2))
-    stage = tk.StringVar(value="正在准备…")
-    tk.Label(root, textvariable=stage, font=("Microsoft YaHei", 10), fg="#1a4e8a").pack(pady=(6, 2))
-    bar = ttk.Progressbar(root, length=500, mode="indeterminate")
-    bar.pack(pady=(4, 6))
-    bar.start(12)
-    # 日志框
-    log = tk.Text(root, height=12, width=62, font=("Consolas", 9), state="disabled",
-                  relief="solid", borderwidth=1, wrap="word")
-    log.pack(padx=18, pady=(2, 6), fill="both", expand=True)
-    sc = ttk.Scrollbar(log, command=log.yview)
-    log.configure(yscrollcommand=sc.set)
-    sc.pack(side="right", fill="y")
-    tip = tk.StringVar(value="首次准备可能需要几分钟，请耐心等待；完成后将自动进入")
-    tk.Label(root, textvariable=tip, font=("Microsoft YaHei", 8), fg="#999").pack(pady=(0, 8))
-
-    q = _queue.Queue()
-    result = {"ok": None}
-    # 落盘 install.log：卡住/异常时可查真实卡点（进度条不动 ≠ 程序无响应）
-    logf = None
-    try:
-        lp = os.path.join(WEBUI_DIR, "install.log")
-        logf = open(lp, "a", encoding="utf-8")
-    except Exception:
-        logf = None
-
-    def _write(txt):
-        if logf:
-            try:
-                logf.write(txt + "\n")
-                logf.flush()
-            except Exception:
-                pass
-
-    def worker():
-        _write("=== WebUI 准备开始 ===")
-        # idle: npm 静默超 5s → 刷新阶段文案为"仍在进行/已等待 Ns"（防"看似卡死"）
-        def _idle(secs):
-            cur = stage.get()
-            q.put(("idle", f"{cur}（仍在进行，已等待 {secs}s）"))
-        try:
-            result["ok"] = bool(run_steps(
-                lambda s: (q.put(("stage", s)), _write("[阶段] " + s)),
-                lambda line: (q.put(("log", line)), _write(line)),
-                _idle,
-            ))
-        except Exception as e:
-            import traceback as _tb
-            result["ok"] = False
-            q.put(("log", f"[错误] {e}"))
-            _write("[异常]\n" + _tb.format_exc())
-        finally:
-            _write(f"=== WebUI 准备结束：{'成功' if result['ok'] else '失败'} ===")
-            if logf:
-                try:
-                    logf.close()
-                except Exception:
-                    pass
-            q.put(("done", None))
-
-    _th.Thread(target=worker, daemon=True).start()
-
-    def poll():
-        try:
-            while True:
-                kind, payload = q.get_nowait()
-                if kind == "stage":
-                    stage.set(payload)
-                    log.configure(state="normal")
-                    log.insert("end", f"\n── {payload}\n")
-                    log.configure(state="disabled")
-                    log.see("end")
-                elif kind == "idle":
-                    # npm 静默中：仅刷新阶段文案（"仍在进行，已等待 Ns"），不刷日志防刷屏
-                    stage.set(payload)
-                elif kind == "log":
-                    log.configure(state="normal")
-                    log.insert("end", payload + "\n")
-                    log.configure(state="disabled")
-                    log.see("end")
-                elif kind == "done":
-                    bar.stop()
-                    if result["ok"]:
-                        stage.set("✅ 准备完成！正在启动鲸语…")
-                        tip.set("即将自动打开主界面")
-                        root.after(1200, root.destroy)
-                    else:
-                        stage.set("⚠ 准备未完成（详见上方日志与 install.log）")
-                        tip.set("可关闭本窗口后查看详情，或检查网络后重试")
-                        root.after(6000, root.destroy)
-                    return
-        except _queue.Empty:
-            pass
-        root.after(100, poll)
-
-    root.after(100, poll)
-    root.mainloop()
-    return result["ok"]
+    run_steps(on_stage, on_log, on_idle) 在工作线程执行，返回 True/False。
+    progress_fn: 可选 () -> {running, done, total, current}（core 依赖安装用可显示进度条）。
+    tkinter 不可用返回 None，由调用方退回控制台。"""
+    import install_ui
+    return install_ui.run_progress_window(
+        title, subtitle, run_steps, progress_fn=progress_fn, base_dir=BASE_DIR,
+    )
 
 
 def _webui_install_steps(on_stage, on_log, on_idle=None):
@@ -664,7 +681,7 @@ def _webui_install_steps(on_stage, on_log, on_idle=None):
         else:
             ok, tail = npm_stream(["install"], "正在下载前端依赖（npm install）…")
         if not ok:
-            on_stage("❌ 依赖安装失败")
+            on_stage("WebUI 前端依赖安装失败")
             return False
     on_stage("正在编译前端界面（npm run build）…")
     ok, tail = _run_npm_stream(["run", "build"], on_log, on_idle=on_idle)
@@ -686,6 +703,25 @@ def _can_show_tk():
         return False
 
 
+def _is_prebuilt_bundle():
+    """发行包形态（安装版 / 便携版 / 冻结 exe）：前端应随包分发，不主动 npm 构建。
+
+    判定：冻结 exe；程序目录含 `.installed`（Inno Setup 安装版写入）；
+    或含 `portable/python/python.exe`（release 工作流产出的便携 zip）。
+    源码/开发目录三者皆无 → 保持「dist 缺失或源码更新时自动 npm 构建」行为。
+    """
+    if getattr(sys, "frozen", False):
+        return True
+    try:
+        if os.path.isfile(os.path.join(BASE_DIR, ".installed")):
+            return True
+        if os.path.isfile(os.path.join(BASE_DIR, "portable", "python", "python.exe")):
+            return True
+    except OSError:  # silent-except: 路径探测失败按非发行包处理
+        return False
+    return False
+
+
 def _ensure_webui_build():
     """确保 WebUI 构建产物就绪（开箱即用）：
     - 依赖过期（package.json 顶层依赖缺失，如新增了渲染库）→ 无论 dist 新旧都
@@ -694,9 +730,13 @@ def _ensure_webui_build():
     - 未构建或源码有更新 → 自动 npm run build。
     桌面环境（tkinter 可真正驱动）弹友好进度窗实时展示安装/构建；无 GUI 环境退回
     控制台打印。打包 exe 与 WHALETALK_NO_WEBUI_BUILD=1 时跳过。
+    发行包（安装版/便携版/冻结 exe）自带预构建 dist 时直接跳过：用户机器无需 Node，
+    也不会因为缺少 node_modules 而误触发 npm 安装。
     返回 (ok, 说明)。"""
     if getattr(sys, "frozen", False):
         return _webui_built(), "打包模式：前端产物随程序分发，跳过构建"
+    if _is_prebuilt_bundle() and _webui_built():
+        return True, "发行包已内置预构建前端，跳过构建"
     if os.environ.get("WHALETALK_NO_WEBUI_BUILD") == "1":
         return _webui_built(), "WHALETALK_NO_WEBUI_BUILD=1：已跳过自动构建"
     # 依赖过期是独立于 mtime 的强信号：缺顶层包 ⇒ 现 dist 必非最新 ⇒ 强制重装重建，
@@ -717,7 +757,8 @@ def _ensure_webui_build():
         if window_ok:
             return True, "WebUI 自动构建成功（进度窗）"
         return False, "WebUI 自动构建失败（详见进度窗日志）"
-    # 控制台/无 GUI 回退：print 逐步输出
+    # 控制台/无 GUI 回退：print 逐步输出；失败时给出中文指引 + 落盘诊断报告
+    import install_ui
     if _webui_deps_stale():
         if os.path.isfile(os.path.join(WEBUI_DIR, "package-lock.json")):
             print("⏳ WebUI 依赖有更新，正在自动安装（npm ci）…")
@@ -727,12 +768,14 @@ def _ensure_webui_build():
                 ok, tail = _run_npm(["install"])
             if not ok:
                 print(f"❌ WebUI 依赖安装失败：\n{tail}")
+                install_ui.report_failure_console(tail, stage="WebUI 前端", base_dir=BASE_DIR)
                 return False, "WebUI 依赖安装失败"
         else:
             print("⏳ WebUI 依赖缺失，正在自动安装（npm install）…")
             ok, tail = _run_npm(["install"])
             if not ok:
                 print(f"❌ WebUI 依赖安装失败：\n{tail}")
+                install_ui.report_failure_console(tail, stage="WebUI 前端", base_dir=BASE_DIR)
                 return False, "WebUI 依赖安装失败"
     print("⏳ WebUI 未构建，正在自动构建（npm run build）…")
     ok, tail = _run_npm(["run", "build"])
@@ -740,32 +783,52 @@ def _ensure_webui_build():
         print("✅ WebUI 自动构建完成")
         return True, "WebUI 自动构建成功"
     print(f"❌ WebUI 自动构建失败：\n{tail}")
+    install_ui.report_failure_console(tail, stage="WebUI 前端", base_dir=BASE_DIR)
     return False, "WebUI 自动构建失败"
 
 
 def _serve_forever(port, open_browser=False, tray=True):
-    """启动 API 并常驻（默认带系统托盘；单实例：已有服务时只打开界面）。"""
+    """启动 API 并常驻（默认带系统托盘；单实例：已有服务时只打开界面）。
+
+    P2-4：先按「请求端口 → instance.json 记录端口 → 默认端口」定位已运行的鲸语实例
+    （即便它占着别的端口也直接打开其界面，不再空等）；若另一启动器正持有单实例锁，
+    只做有界等待（默认 10s）并在超时后给出明确中文提示，绝不空等约 80s。
+    """
     import api_server
+    started_here = False
     if not api_server.is_running():
-        if _probe_existing(port):
-            # 已有实例在运行（开机自启/前端已常驻）：本进程只负责打开界面后退出
+        running = _find_running_instance(port)
+        if running:
+            # 已有实例在运行（同端口或其它端口）：本进程只负责打开其界面后退出
             if open_browser:
-                _open_browser(port)
-                print(f"服务已在运行：http://127.0.0.1:{port}（已打开界面，本进程退出）")
+                _open_browser(running)
+            note = "" if running == port else f"（本请求端口 {port}，实际实例端口 {running}）"
+            print(f"已有鲸语实例在运行：http://127.0.0.1:{running}{note}（已打开界面，本进程退出）")
             return 0
         if _single_instance_held():
-            # 另一个启动器正在起服务（尚未就绪）：等待其就绪，仅打开界面后退出，避免双起
-            for _ in range(40):
-                if _probe_existing(port):
-                    if open_browser:
-                        _open_browser(port)
-                    print(f"另一实例正在启动，已定位到服务：http://127.0.0.1:{port}")
-                    return 0
-                time.sleep(0.5)
+            # 另一个启动器持有单实例锁（可能正在起服务，尚未写入 instance.json）
+            target = _wait_for_other_instance(port)
+            if target:
+                if open_browser:
+                    _open_browser(target)
+                print(f"另一实例正在启动，已定位到服务：http://127.0.0.1:{target}")
+                return 0
+            info = _read_instance_info() or {}
+            other = info.get("port")
+            if other and int(other) != int(port):
+                print(f"已有鲸语实例正在运行或启动中（端口 {other}）。为避免重复启动，本次退出；"
+                      f"请直接访问 http://127.0.0.1:{other}/ 或先关闭已有实例。")
+            else:
+                print(f"检测到另一个鲸语启动器正在启动，{int(_instance_wait_timeout())}s 内尚未就绪。"
+                      "为避免重复启动，本次退出；请稍候片刻重试，"
+                      "或结束残留的 pythonw.exe / WhaleTalk.exe 后再启动。")
+            return 0
         port, _, err = _start_api(port)
         if err:
             print(f"API 启动失败: {err}")
             return 1
+        started_here = True
+        _write_instance_info(port)
     if open_browser:
         _open_browser(port)
     print(f"鲸语 Web API 就绪：http://127.0.0.1:{port}（托盘常驻，关闭浏览器不退出）")
@@ -782,133 +845,68 @@ def _serve_forever(port, open_browser=False, tray=True):
         pass
     finally:
         api_server.stop_server()
+        if started_here:
+            _clear_instance_info(port)
     return 0
 
 
 # ── Python 依赖自检（首启自动安装，显式感知） ──────────────
 def _missing_auto_deps():
-    """返回缺失的自动安装依赖列表 [(pip包名, 显示名)]。"""
-    import importlib.util
-    try:
-        import deps
-    except Exception:
-        return []
-    miss = []
-    for imp, pkg, label in deps.AUTO_INSTALL_DEPS:
-        try:
-            if importlib.util.find_spec(imp) is None:
-                miss.append((pkg, label))
-        except Exception:
-            miss.append((pkg, label))
-    return miss
+    """返回缺失的自动安装依赖列表 [(pip包名, 显示名)]（探测实现见 deps.missing_packages）。"""
+    import deps
+    return deps.missing_packages()
 
 
 def _importable(name):
-    """检查模块是否可导入（依赖检测用）。"""
-    import importlib.util
-    try:
-        return importlib.util.find_spec(name) is not None
-    except Exception:
-        return False
+    """检查模块是否可导入（依赖检测用；实现见 deps.is_importable）。"""
+    import deps
+    return deps.is_importable(name)
 
 
-# 硬依赖：缺失时程序完全不可用（API 服务起不来），启动时同步静默安装
-HARD_DEPS = [
-    ("openai", "openai", "核心 API 网关"),
-    ("httpx", "httpx", "网络请求"),
-]
+# 硬依赖：缺失时程序完全不可用（API 服务起不来），启动时同步静默安装。
+# 清单单一来源：deps.CORE_DEPS（openai / httpx），不再在本文件重复维护。
+HARD_DEPS = list(_deps_manifest.CORE_DEPS)
 
 
 def _hard_deps_window(hard_miss):
-    """硬依赖（openai/httpx，API 必需）缺失时的初始化进度窗。
+    """核心组件（openai/httpx，API 必需）缺失时的初始化安装（复用统一进度窗）。
 
-    API 服务未起、前端尚不可用，用系统窗口让用户明确感知「正在安装」，
-    避免双击后无任何反馈的干等。装完自动关闭进入程序。
+    与 WebUI 准备共用 install_ui.run_progress_window：同一个窗口样式、同一份中文指引、
+    同一个「复制诊断」失败页；进度条通过 deps.install_state() 显示 (done/total)。
     """
-    import queue
-    import threading as _th
-    import tkinter as tk
-    from tkinter import ttk
-
     import deps
 
-    root = tk.Tk()
-    root.title("鲸语 · 正在初始化")
-    root.geometry("460x170")
-    root.resizable(False, False)
-    try:
-        root.attributes("-topmost", True)
-    except Exception:
-        pass
-    tk.Label(root, text="🐋 鲸语 · 首次启动初始化", font=("Microsoft YaHei", 13, "bold")).pack(pady=(16, 4))
-    tk.Label(root, text="正在安装核心组件（清华源镜像），完成后自动进入程序", font=("Microsoft YaHei", 9), fg="#666").pack()
-    status = tk.StringVar(value="正在准备…")
-    tk.Label(root, textvariable=status, font=("Microsoft YaHei", 10)).pack(pady=(10, 2))
-    bar = ttk.Progressbar(root, length=380, mode="determinate")
-    bar.pack(pady=(2, 4))
-    tip = tk.StringVar(value="首次安装可能需要几分钟，请耐心等待")
-    tk.Label(root, textvariable=tip, font=("Microsoft YaHei", 8), fg="#999").pack()
+    def run_steps(on_stage, on_log, on_idle=None):
+        on_stage("正在安装核心组件（清华源镜像）…")
+        ok, failed = deps.install_many(hard_miss, on_line=on_log)
+        ok = ok and not failed
+        on_stage("核心组件就绪，正在启动鲸语…" if ok else "核心组件安装失败")
+        return ok
 
-    result = {"ok": True}
-    q = queue.Queue()
-    # 落盘 python 安装日志（与 WebUI 窗同款，卡住可查真实卡点）
-    logf = None
-    try:
-        logf = open(os.path.join(WEBUI_DIR or ".", "install.log"), "a", encoding="utf-8")
-    except Exception:
-        logf = None
+    return _setup_progress_window(
+        "鲸语 · 正在初始化",
+        "🐋 鲸语 · 首次启动初始化（核心组件）",
+        run_steps,
+        progress_fn=deps.install_state,
+    )
 
-    def _write(txt):
-        if logf:
-            try:
-                logf.write(txt + "\n")
-                logf.flush()
-            except Exception:
-                pass
 
-    def worker():
-        import traceback as _tb
-        _write("=== Python 核心组件安装开始 ===")
-        try:
-            ok, failed = deps.install_many(hard_miss)
-            result["ok"] = ok and not failed
-        except Exception:
-            result["ok"] = False
-            _write("[异常]\n" + _tb.format_exc())
-            q.put(("log", "[异常] " + _tb.format_exc().splitlines()[-1]))
-        finally:
-            _write(f"=== Python 核心组件安装结束：{'成功' if result['ok'] else '失败'} ===")
-            if logf:
-                try:
-                    logf.close()
-                except Exception:
-                    pass
-            q.put("done")
+def _console_install_many(miss, stage="Python 核心组件"):
+    """控制台模式批量安装；失败时打印中文指引并落盘诊断报告（无黑窗堆栈）。"""
+    import deps
+    import install_ui
 
-    _th.Thread(target=worker, daemon=True).start()
+    lines = []
 
-    def poll():
-        st = deps.install_state()
-        if st["running"]:
-            status.set(f"({st['done']}/{st['total']}) 正在安装 {st['current']}…")
-            bar["maximum"] = max(st["total"], 1)
-            bar["value"] = st["done"]
-        else:
-            try:
-                q.get_nowait()
-                if result["ok"]:
-                    status.set("✅ 核心组件就绪，正在启动鲸语…")
-                else:
-                    status.set("⚠ 安装失败，请检查网络后重试")
-                root.after(1400, root.destroy)
-                return
-            except queue.Empty:
-                pass
-        root.after(120, poll)
+    def on_line(s):
+        lines.append(str(s))
+        print("    " + s, flush=True)
 
-    root.after(120, poll)
-    root.mainloop()
-    return result["ok"]
+    ok, failed = deps.install_many(miss, on_line=on_line)
+    ok = ok and not failed
+    if not ok:
+        install_ui.report_failure_console("\n".join(lines[-80:]), stage=stage, base_dir=BASE_DIR)
+    return ok
 
 
 def _hard_deps_missing():
@@ -929,19 +927,19 @@ def _ensure_python_deps():
       轮询展示进度（前端打开即可见「正在初始化组件 x/y」）；
     - 可选能力（重型）：完全静默，去设置页「可选能力」面板按需安装。
     """
-    import deps
     hard_miss = _hard_deps_missing()
     if hard_miss:
         print("⏳ 必需组件缺失，正在自动安装（清华源）…")
         if os.environ.get("WHALETALK_DEPS_CONSOLE") == "1":
-            ok = deps.install_many(hard_miss, on_line=lambda s: print("    " + s, flush=True))[0]
+            ok = _console_install_many(hard_miss)
         else:
             try:
                 ok = _hard_deps_window(hard_miss)
-            except Exception:  # noqa: BLE001 - 无 GUI 环境退回控制台
-                ok = deps.install_many(hard_miss)[0]
+            except Exception as e:  # noqa: BLE001 - 无 GUI 环境退回控制台
+                print(f"[提示] 桌面进度窗不可用（{e}），改用控制台安装")
+                ok = _console_install_many(hard_miss)
         if not ok:
-            print("❌ 核心 API 组件安装失败，请检查网络后重试。")
+            print("❌ 核心 API 组件安装失败，请按上方指引处理后重试。")
             return False
     miss = _missing_auto_deps()
     if miss:
@@ -972,6 +970,10 @@ def _install_silent(miss):
     ok, failed = deps.install_many(miss, on_line=lambda s: print("    " + s, flush=True))
     if failed:
         print(f"⚠️ 后台安装部分失败：{'、'.join(failed)}（可在 设置 → 可选能力 重试）")
+        with contextlib.suppress(Exception):
+            import install_ui
+            print(install_ui.format_guidance(
+                install_ui.diagnose(install_ui._tail_text(deps.install_log_path(BASE_DIR), 80))["kind"]))
     else:
         print("✅ 后台依赖安装完成")
 
@@ -988,6 +990,20 @@ def main():
     parser.add_argument("--port", type=int, default=API_PORT, help=f"API 端口（默认 {API_PORT}）")
     parser.add_argument("--no-deps-check", action="store_true", help="跳过 Python 依赖自检/自动安装")
     args = parser.parse_args()
+
+    # 数据/配置目录单一来源（runtime）：安装版（程序目录含 .installed）落
+    # %LOCALAPPDATA%\WhaleTalk\，便携/源码版落程序旁；首次启动自动迁移旧数据（复制、不删旧）。
+    # 必须在任何读取 config 的动作（如 silent_start）之前接线。
+    try:
+        import runtime as _runtime_mod
+        _rt = _runtime_mod.get_runtime()
+        import config_utils as _cu
+        _cu.DEFAULT_CONFIG_PATH = _rt.config_path
+        _mig = _runtime_mod.last_migration()
+        if _mig and _mig.get("migrated"):
+            print(f"✅ 已把旧数据迁移到新的用户目录：{_rt.data_dir}（旧数据保留未删除）")
+    except Exception as e:  # noqa: BLE001 - 接线失败时接口层仍会自行初始化，不阻断启动
+        print(f"[引导] 数据目录预接线失败（不影响启动）：{e}")
 
     # 硬依赖安装失败 = API 无法启动，明确报错退出，避免带病运行
     if not args.no_deps_check and not _ensure_python_deps():

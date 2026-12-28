@@ -580,13 +580,50 @@ function BackupBlock() {
 function UpdateBlock() {
   const [info, setInfo] = React.useState(null);
   const [err, setErr] = React.useState("");
+  const [job, setJob] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const timer = React.useRef(null);
+  const stopPoll = () => {
+    if (timer.current) { clearInterval(timer.current); timer.current = null; }
+  };
+  React.useEffect(() => () => stopPoll(), []);
   const check = async () => {
     setErr("");
     const d = await api.getUpdateCheck().catch(() => null);
     if (d) setInfo(d);
     else setErr("更新检查失败（后端未连接）");
   };
-  React.useEffect(() => { check(); }, []);
+  const poll = async () => {
+    const st = await api.getUpdateStatus().catch(() => null);
+    if (!st) return;
+    setJob(st);
+    if (st.state !== "running") {
+      stopPoll();
+      setBusy(false);
+      if (st.state === "done") check();
+    }
+  };
+  const startInstall = async () => {
+    setErr(""); setBusy(true);
+    const r = await api.installUpdate().catch((e) => ({ ok: false, error: e.message }));
+    if (!r || !r.ok) {
+      setBusy(false);
+      setErr((r && r.error) || "启动自动更新失败");
+      return;
+    }
+    poll();
+    stopPoll();
+    timer.current = setInterval(poll, 800);
+  };
+  React.useEffect(() => { check(); poll(); }, []);
+  const au = info && info.auto_update;
+  const pct = job && job.progress && job.progress.total > 0
+    ? Math.min(100, Math.round((job.progress.done / job.progress.total) * 100)) : 0;
+  const stageText = job && job.state === "running"
+    ? ({ fetch_manifest: "获取更新清单…", verify_manifest: "校验更新清单签名…", preflight: "检查安装环境…",
+         select_asset: "选择更新包…", downloading: `下载更新包 ${pct}%…`, backup: "备份当前版本…",
+         install: "安装更新…", rollback: "安装失败，正在回滚…" }[job.stage] || "正在更新…")
+    : "";
   return (
     <div className="svc-actions" style={{ display: "block" }}>
       <div className="sched-line1">
@@ -595,8 +632,24 @@ function UpdateBlock() {
           {info ? `当前 v${info.current} · ${info.has_update ? `新版 v${info.latest} 可用` : "已是最新"}` : err || "检查中…"}
         </span>
         <button className="msg-op" onClick={check}>检查</button>
+        {info && info.has_update && au && au.supported && (
+          <button className="msg-op" disabled={busy} onClick={startInstall}>
+            {busy ? "更新中…" : "下载并安装"}
+          </button>
+        )}
       </div>
       {info && info.has_update && <div className="sched-text">{info.notes.slice(0, 200)}</div>}
+      {info && info.has_update && au && !au.supported && au.reason && (
+        <div className="sched-text">⚠ {au.reason}</div>
+      )}
+      {stageText && <div className="sched-text">{stageText}</div>}
+      {job && job.state === "done" && job.result && (
+        <div className="sched-text">✅ {job.result.message || "更新已安装，请重启鲸语"}</div>
+      )}
+      {job && job.state === "error" && job.error && (
+        <div className="sched-text">❌ {job.error}{job.result && job.result.rolled_back ? "（已回滚到更新前版本）" : ""}</div>
+      )}
+      {err && (!info || err !== "") && <div className="sched-text">⚠ {err}</div>}
     </div>
   );
 }

@@ -130,16 +130,28 @@
 ```
 
 - **入口**：`web_app.py`（唯一入口）——启动本地 API + 自动打开浏览器 + 系统托盘常驻；`--server` 无头 API，`--no-tray` / `--no-browser` 可选。
-- **数据目录**：默认 `<程序目录>\data\`（可用 `WHALETALK_DATA_DIR` 覆盖；只读盘时回退 `~/Documents/WhaleTalk`），配置 / 会话 / 统计 / 快照都在此，API Key 经 DPAPI 加密。
+- **数据目录**：便携版 / 源码运行默认 `<程序目录>\data\`；**安装版**（程序目录含 `.installed` 标记）默认 `%LOCALAPPDATA%\WhaleTalk\data\`，配置在 `%LOCALAPPDATA%\WhaleTalk\config.json`——程序文件与用户数据分离，升级/卸载不丢数据；安装版首次启动会把旧 `<程序目录>\data\`、`config.json` 或 `~/Documents/WhaleTalk` 的数据**复制**过来（只复制不删旧、目标已有内容不覆盖、只迁一次）。`WHALETALK_DATA_DIR` / `WHALETALK_CONFIG` 可覆盖；只读盘时回退 `~/Documents/WhaleTalk`。API Key 经 DPAPI 加密。
 - **安全**：仅 `127.0.0.1` 监听 + Bearer token；默认自由权限（黑名单为唯一限制来源 + 一键全放行）。
-- **规模**：148 工具（11 组）· 113 个 `/v1` 路由 · 后端 146 个 pytest 文件 / 1457 用例 · 前端 49 个 node 套件（自动发现，`npm test` 全跑）。
+- **规模**：148 工具（11 组）· 113 个 `/v1` 路由 · 后端 148 个 pytest 文件 / 1485 用例 · 前端 49 个 node 套件（自动发现，`npm test` 全跑）。
 
 ---
 
 ## 🚀 快速开始
 
+### 零环境用户（推荐）：下载即用，无需预装 Python / Node
+
+1. 打开 [Releases](https://github.com/pythonshiyi/WhaleTalk/releases)，二选一：
+   - **安装版（推荐）**：下载 `WhaleTalk-Setup-<版本>.exe`，双击安装（无需管理员权限）→ 装完在完成页直接启动，桌面/开始菜单有「鲸语 WhaleTalk」快捷方式，可在系统设置里正常卸载；用户数据在 `%LOCALAPPDATA%\WhaleTalk`，卸载/升级不丢数据。
+   - **便携版**：下载 `WhaleTalk-v<版本>-win64-portable.zip`，解压到任意目录，双击 **`启动鲸语.cmd`**。
+2. 首次进入界面后，在设置里粘贴 DeepSeek API Key 即可开始对话。
+
+> 安装包与便携版都自带独立 Python 3.12、全部依赖的离线 wheel（`wheels/`）与预构建前端（`webui/dist`），**全程不需要联网，也不需要任何编程环境**。
+> 直接从仓库下载源码也可以双击 `启动鲸语.cmd`：本机没有 Python 3.11+ 时，脚本会自动下载 uv 与独立 Python 3.12 再继续；npm 自动走国内镜像，重复启动检测到依赖齐全直接跳过安装。
+
+### 方式一：一条命令自举（已装 Python 3.11+ 的开发者 / 手动）
+
 ```bash
-# 方式一：一条命令自举（建 .venv → 逐包装依赖 → 启动；死代理自动绕过）
+# 建 .venv → 逐包装依赖 → 启动；死代理自动绕过
 python bootstrap.py               # 推荐
 python bootstrap.py --server      # 透传参数给 web_app.py：仅 API 服务
 python bootstrap.py --no-venv     # 直接用当前解释器（CI / 已激活 venv）
@@ -157,7 +169,7 @@ python web_app.py --server        # 仅启动 API 服务（终端常驻，供远
 python web_app.py --no-tray       # 常驻但不启用系统托盘
 ```
 
-要求：**Python 3.11+，Windows 10/11**。首次启动会自动准备环境：
+要求：**Windows 10/11**；手动/开发者方式需要 **Python 3.11+**（零环境用户直接双击 `启动鲸语.cmd` 或使用上面的便携版）。首次启动会自动准备环境：
 
 - **`bootstrap.py` 逐包自举**：建 `.venv` → 按 `requirements.txt` **逐包**安装（单包失败不阻断其余，超时/重试兜底）→ 启动；安装前做代理预检，系统代理已配置但不可达时自动绕过直连（避免 pip 继承死代理导致全量失败）。
 - **核心组件**零操作自动安装（进度条 + 实时日志），装完自动进入主界面；`requirements.txt` 与 `deps.AUTO_INSTALL_DEPS` 严格一致（硬核心仅 `requirements-core.txt` 的 2 项，其余 32 项为按能力域分层的能力依赖，缺失时对应工具显式报错/引导安装）。
@@ -194,7 +206,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 
 - **版本单一源**：`config_defaults.VERSION`（当前 **3.35.0**），最新变更见 [CHANGELOG.md](CHANGELOG.md)。
 - **更新源**：GitHub Releases（`api.github.com/repos/pythonshiyi/WhaleTalk/releases/latest`，可自定义 `update_url`）。
-- **更新方式**：应用内「关于 → 检查更新」做版本比对与提示，**不自动下载安装**；配置 `update_public_key` 后对发布清单强制 Ed25519 验签（fail-closed：缺签名/验签失败不报告可更新），产物完整性用 `update_verify.py` 的 SHA-256 校验；源码备份/回滚见 `backup.py`（`backups/WhaleTalk_v<版本>_<时间戳>.zip`）。
+- **更新方式**：应用内「设置 → 更新检查」比对版本；**安装版/便携版**可点「下载并安装」自动完成：清单 Ed25519 验签（配置 `update_public_key` 时 fail-closed）→ 下载并校验 SHA-256 → `backup.py` 备份旧版本 → 静默运行 Setup exe / 覆盖便携版程序文件（保留用户数据）→ 失败自动回滚并提示重启；源码目录运行不自动覆盖，请 `git pull` 或手动下载发行包。未配置公钥时保持兼容（仅做 SHA-256 校验，`verified=false`）。
 - **兼容性**：旧配置自动迁移，旧数据目录无缝升级。
 - **分支**：`main`（稳定版）。
 
@@ -209,6 +221,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 | [docs/ROADMAP.md](docs/ROADMAP.md) | **升级路线**：从能力广度转向任务成功率的四阶段规划（含指标、验收与不做清单） |
 | [docs/eval/BASELINE.md](docs/eval/BASELINE.md) | **智能体评测基线**：30 个黄金任务的通过率、成本与失败样本 |
 | [docs/优化基线提案.md](docs/优化基线提案.md) | **优化基线**：可测试项、权限/网络/注入提案、待补统计指标 |
+| [docs/新用户启动改造-进度.md](docs/新用户启动改造-进度.md) | **新用户零环境启动改造进度板**：P0/P1/P2 任务清单、完成状态、验证记录与续作指引 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本历史 |
 | [TECH_NOTES.md](TECH_NOTES.md) | 架构笔记与踩坑记录 |
 | [MODULES.md](MODULES.md) | 模块拆分清单与职责边界 |

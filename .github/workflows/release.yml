@@ -1,0 +1,169 @@
+name: Release
+
+# 打 tag（v*）时自动产出两个发行物并挂到 GitHub Release：
+#   1) 免安装便携版 zip：解压后双击「启动鲸语.cmd」即用（自带 Python/离线 wheel/前端）；
+#   2) Inno Setup 安装包 WhaleTalk-Setup-<版本>.exe：per-user 安装，装完即有 .venv、
+#      开始菜单/桌面快捷方式、卸载器；用户数据与程序分离（%LOCALAPPDATA%\WhaleTalk）。
+# 两者共同内容：
+#   - 预构建前端 webui/dist（用户无需 Node.js）
+#   - 全部 34 项依赖的离线 wheel（wheels/，Python 3.12 / win_amd64）
+#   - 随包独立 Python 3.12（portable/python，用户无需预装 Python）
+# 也支持手动触发（workflow_dispatch）只构建并上传 artifact，便于发版前验证。
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  portable-win64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: webui/package-lock.json
+
+      - name: Resolve version
+        id: ver
+        shell: python
+        run: |
+          import os, re
+          text = open("config_defaults.py", encoding="utf-8").read()
+          v = re.search(r'^VERSION\s*=\s*"([^"]+)"', text, re.M).group(1)
+          print("VERSION =", v)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"version={v}\n")
+              f.write(f"zip=WhaleTalk-v{v}-win64-portable.zip\n")
+
+      - name: Build webui (prebuilt dist shipped in zip)
+        working-directory: webui
+        run: |
+          npm ci
+          npm run build
+
+      # pip wheel 而不是 pip download：pyautogui 等纯 Python 包只发 sdist，
+      # 这里统一构建成 wheel，保证离线安装（--no-index --find-links wheels）不需要源码构建。
+      - name: Build offline wheels (cp312 / win_amd64)
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip wheel -r requirements.txt -w wheels
+
+      - name: Bundle standalone Python 3.12
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --quiet uv
+          uv python install 3.12
+          $py = (uv python find 3.12).Trim()
+          Write-Host "standalone python: $py"
+          $src = Split-Path -Parent $py
+          New-Item -ItemType Directory -Force -Path portable | Out-Null
+          Copy-Item -LiteralPath $src -Destination portable\python -Recurse -Force
+          & portable\python\python.exe -c "import sys, ensurepip, venv; print('bundled', sys.version)"
+          # 安装包构建期用的 uv（单文件）：PostInstall 用它离线装 wheel，装完自动删除
+          $uvCmd = Get-Command uv -ErrorAction SilentlyContinue
+          if (-not $uvCmd) { throw 'uv not found on PATH' }
+          Copy-Item -LiteralPath $uvCmd.Source -Destination 'uv.exe' -Force
+          Get-Item uv.exe | Select-Object Name, Length
+
+      - name: Stage portable bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = '${{ steps.ver.outputs.zip }}'
+          $stage = 'stage'
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          # 用 zip 文件而不是管道传二进制（PowerShell 管道可能破坏 tar 字节流）
+          $srcZip = Join-Path $env:TEMP 'whaletalk-src.zip'
+          git archive --format=zip -o $srcZip HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
+          tar -xf $srcZip -C $stage
+          if ($LASTEXITCODE -ne 0) { throw 'tar extract failed' }
+          Remove-Item -Force $srcZip
+          function Copy-DirContent([string]$from, [string]$to) {
+            if (Test-Path -LiteralPath $to) { Remove-Item -LiteralPath $to -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $to | Out-Null
+            Copy-Item -Path (Join-Path $from '*') -Destination $to -Recurse -Force
+          }
+          Copy-DirContent 'webui\dist' (Join-Path $stage 'webui\dist')
+          Copy-DirContent 'wheels' (Join-Path $stage 'wheels')
+          Copy-DirContent 'portable' (Join-Path $stage 'portable')
+          $txt = @(
+            '鲸语 WhaleTalk 便携版（Windows 64 位 · 免安装）',
+            '',
+            '1. 先把整个压缩包解压到任意目录（不要只拖出其中某个文件）',
+            '2. 双击「启动鲸语.cmd」',
+            '3. 首次启动会自动准备运行环境并安装组件，完成后自动打开浏览器界面',
+            '4. 本便携包自带 Python 3.12 与全部离线依赖（wheels\），首次安装全程无需联网',
+            '',
+            '说明：本包由 GitHub Actions 自动构建，版本 v${{ steps.ver.outputs.version }}。',
+            '如需反馈问题，请附上根目录生成的 whaletalk-diagnose-*.txt 诊断报告。'
+          ) -join "`r`n"
+          Set-Content -LiteralPath (Join-Path $stage '便携版使用说明.txt') -Value $txt -Encoding UTF8
+          7z a -tzip "-mx=5" $zip ".\$stage\*"
+          if ($LASTEXITCODE -ne 0) { throw '7z failed' }
+          Get-Item $zip | Select-Object Name, Length
+
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe',
+            'C:\Program Files (x86)\Inno Setup 7\ISCC.exe',
+            'C:\Program Files\Inno Setup 7\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host '未检测到 ISCC.exe，正在安装 Inno Setup …'
+            choco install innosetup -y --no-progress
+            $iscc = @(
+              'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+              'C:\Program Files\Inno Setup 6\ISCC.exe',
+              'C:\Program Files (x86)\Inno Setup 7\ISCC.exe',
+              'C:\Program Files\Inno Setup 7\ISCC.exe'
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw '未找到 Inno Setup (ISCC.exe)' }
+          Write-Host "ISCC: $iscc"
+          $stage = (Resolve-Path stage).Path
+          $uvExe = (Resolve-Path uv.exe).Path
+          $outDir = Join-Path (Get-Location) 'dist'
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" "/DStageDir=$stage" "/DUvExe=$uvExe" "/O$outDir" 'installer\WhaleTalk.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+          Get-ChildItem dist -Filter 'WhaleTalk-Setup-*.exe' | Select-Object Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WhaleTalk-win64
+          path: |
+            ${{ steps.ver.outputs.zip }}
+            dist/WhaleTalk-Setup-${{ steps.ver.outputs.version }}.exe
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ steps.ver.outputs.zip }}
+            dist/WhaleTalk-Setup-${{ steps.ver.outputs.version }}.exe
+          generate_release_notes: true
+          fail_on_unmatched_files: true

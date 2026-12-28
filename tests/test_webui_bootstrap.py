@@ -191,3 +191,79 @@ def test_deps_stale_detects_missing_dev_dep(tmp_path, monkeypatch):
     (wd / "node_modules" / "@vitejs" / "plugin-react").mkdir(parents=True)
     assert web_app._webui_deps_stale() is False
 
+
+# ── P0 新用户启动：npm 默认走国内镜像 ────────────────────────────────
+def test_with_npm_registry_defaults_to_mirror(monkeypatch):
+    """未显式配置 npm_config_registry 时，注入默认国内镜像（与 pip 清华源同思路）。"""
+    monkeypatch.delenv("npm_config_registry", raising=False)
+    env = web_app._with_npm_registry({})
+    assert env["npm_config_registry"] == web_app.NPM_REGISTRY
+    assert "npmmirror" in web_app.NPM_REGISTRY
+
+
+def test_with_npm_registry_respects_existing(monkeypatch):
+    """用户已配置 npm_config_registry → 不覆盖。"""
+    env = web_app._with_npm_registry({"npm_config_registry": "https://registry.example.com"})
+    assert env["npm_config_registry"] == "https://registry.example.com"
+
+
+def test_resolve_node_env_injects_registry(monkeypatch):
+    """resolve_node_env 返回的子进程 env 必须带镜像源，npm ci / install 才会生效。"""
+    monkeypatch.delenv("npm_config_registry", raising=False)
+    monkeypatch.setattr(web_app.shutil, "which",
+                        lambda name: r"C:\fake\npm.cmd" if name in ("node", "npm", "npm.cmd") else None)
+    npm, env = web_app.resolve_node_env()
+    assert npm and env["npm_config_registry"] == web_app.NPM_REGISTRY
+
+
+# ── P1 安装版/便携版：自带预构建前端，不触发 npm 构建 ──────────────────
+def _mock_prebuilt_env(tmp_path, monkeypatch):
+    base = tmp_path / "app"
+    wd = base / "webui"
+    (wd / "dist").mkdir(parents=True)
+    (wd / "dist" / "index.html").write_text("built", encoding="utf-8")
+    (wd / "package.json").write_text('{"name":"t","dependencies":{"react":"^19"}}', encoding="utf-8")
+    monkeypatch.setattr(web_app, "BASE_DIR", str(base))
+    monkeypatch.setattr(web_app, "WEBUI_DIR", str(wd))
+    return base
+
+
+def test_installed_bundle_skips_npm_build(tmp_path, monkeypatch):
+    """安装版（.installed 标记）带 dist：即使没有 node_modules（依赖判定 stale）也不跑 npm。"""
+    base = _mock_prebuilt_env(tmp_path, monkeypatch)
+    (base / ".installed").write_text("installed=1\n", encoding="utf-8")
+    called = []
+    monkeypatch.setattr(web_app, "_run_npm", lambda *a, **k: called.append("npm") or (True, ""))
+    monkeypatch.setattr(web_app, "_run_npm_stream", lambda *a, **k: called.append("npm") or (True, ""))
+    monkeypatch.setattr(web_app, "_webui_deps_stale", lambda: True)
+    monkeypatch.setattr(web_app, "_can_show_tk", lambda: True)
+    monkeypatch.setattr(web_app, "_setup_progress_window", lambda *a, **k: called.append("window") or True)
+    ok, note = web_app._ensure_webui_build()
+    assert ok is True and "预构建" in note, note
+    assert called == [], "发行包不应触发 npm / 进度窗"
+
+
+def test_portable_bundle_skips_npm_build(tmp_path, monkeypatch):
+    """便携版（portable/python/python.exe 存在）带 dist：同样跳过 npm。"""
+    base = _mock_prebuilt_env(tmp_path, monkeypatch)
+    py = base / "portable" / "python" / "python.exe"
+    py.parent.mkdir(parents=True)
+    py.write_bytes(b"")
+    called = []
+    monkeypatch.setattr(web_app, "_run_npm", lambda *a, **k: called.append("npm") or (True, ""))
+    monkeypatch.setattr(web_app, "_webui_needs_build", lambda: True)
+    ok, note = web_app._ensure_webui_build()
+    assert ok is True and "预构建" in note, note
+    assert called == []
+
+
+def test_source_checkout_still_auto_builds(tmp_path, monkeypatch):
+    """源码目录（无标记）保持原行为：dist 缺失仍会走 npm 构建。"""
+    base = _mock_prebuilt_env(tmp_path, monkeypatch)
+    (base / "webui" / "dist" / "index.html").unlink()
+    monkeypatch.setattr(web_app, "_can_show_tk", lambda: False)
+    called = []
+    monkeypatch.setattr(web_app, "_run_npm", lambda args, **k: called.append(args) or (True, ""))
+    ok, note = web_app._ensure_webui_build()
+    assert ok is True and called, "源码目录缺 dist 时应自动 npm 构建"
+

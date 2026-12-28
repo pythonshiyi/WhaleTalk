@@ -11,6 +11,9 @@
     4) 逐包安装 requirements.txt（单包失败不阻断其余，超时/重试兜底；支持离线 wheel）
     5) 拉起 web_app.py（其余参数原样透传）
 
+Windows 零环境用户：直接双击仓库根目录 `启动鲸语.cmd`（由 tools/bootstrap_windows.ps1 接管：
+没有 Python 时自动下载 uv 与独立 Python 3.12；便携版自带 portable\\python 与 wheels 时全程离线）。
+
 用法：
     python bootstrap.py                 # 建 .venv → 装依赖 → 启动（推荐）
     python bootstrap.py --server        # 透传参数给 web_app.py（仅 API 服务）
@@ -60,7 +63,8 @@ def check_python():
     """版本不满足返回错误文本，否则 None。"""
     if sys.version_info < MIN_PY:
         return (f"需要 Python {MIN_PY[0]}.{MIN_PY[1]}+，当前 "
-                f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
+                f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+                "（Windows 可直接双击根目录「启动鲸语.cmd」，会自动准备合适的 Python）")
     return None
 
 
@@ -71,200 +75,66 @@ def venv_python(venv_dir):
     return os.path.join(venv_dir, "bin", "python")
 
 
+def _uv_candidates():
+    """uv 可执行文件的候选路径（实现见 deps.uv_candidates 单一来源）。"""
+    import deps
+    return deps.uv_candidates(BASE_DIR)
+
+
 def _uv_cmd():
     """返回 uv 命令前缀（['<path>/uv'] 或 [python, '-m', 'uv']），没有则 None。"""
-    exe = shutil.which("uv")
-    if exe:
-        return [exe]
-    with contextlib.suppress(Exception):
-        r = subprocess.run([sys.executable, "-m", "uv", "--version"],
-                           capture_output=True, text=True, timeout=15, errors="replace")
-        if r.returncode == 0:
-            return [sys.executable, "-m", "uv"]
-    return None
+    import deps
+    return deps.find_uv_cmd(candidates=_uv_candidates())
 
 
 def ensure_venv(venv_dir, use_uv=False, uv_cmd=None):
-    """确保 venv 存在；返回 (解释器路径, 是否新建, 错误文本)。
-
-    use_uv 时优先 `uv venv --seed`（秒建且带 pip，保证 web_app 自检回退 pip 也能用）。
-    """
-    py = venv_python(venv_dir)
-    if os.path.exists(py):
-        return py, False, None
-    parent = os.path.dirname(os.path.abspath(venv_dir))
-    if parent and not os.path.isdir(parent):
-        try:
-            os.makedirs(parent, exist_ok=True)
-        except Exception as e:  # noqa: BLE001
-            return py, False, f"无法创建目录 {parent}：{e}"
-    print(f"[引导] 创建虚拟环境 {venv_dir} …")
-    if use_uv and uv_cmd:
-        rc = 1
-        with contextlib.suppress(Exception):
-            rc = subprocess.call(list(uv_cmd) + ["venv", "--seed", "--python", sys.executable, venv_dir])
-        if rc == 0 and os.path.exists(py):
-            return py, True, None
-        print("[引导] ⚠ uv 创建失败，回退 python -m venv")
-    try:
-        rc = subprocess.call([sys.executable, "-m", "venv", venv_dir])
-    except Exception as e:  # noqa: BLE001
-        return py, False, f"无法调用 venv 模块：{e}"
-    if rc != 0 or not os.path.exists(py):
-        hint = "（Debian/Ubuntu 可 `apt install python3-venv`）" if os.name != "nt" else ""
-        return py, False, f"虚拟环境创建失败{hint}"
-    return py, True, None
+    """确保 venv 存在；返回 (解释器路径, 是否新建, 错误文本)（实现见 deps.ensure_venv）。"""
+    import deps
+    return deps.ensure_venv(venv_dir, use_uv=use_uv, uv_cmd=uv_cmd,
+                            python=sys.executable, on_line=lambda s: print(s, flush=True))
 
 
 def _resolve_installer(requested, uv_available):
     """安装器决策：pip / uv / auto（有 uv 就 uv，否则 pip）。"""
-    if requested == "pip":
-        return "pip"
-    return "uv" if uv_available else "pip"
+    import deps
+    return deps.resolve_installer(requested, uv_available)
 
 
 def _offline_flags(offline, wheel_dir):
     """离线安装参数：返回 (pip 环境变量, uv 命令行参数)。"""
-    if not offline:
-        return {}, []
-    env = {"PIP_NO_INDEX": "1", "PIP_FIND_LINKS": wheel_dir,
-           "UV_NO_INDEX": "1", "UV_FIND_LINKS": wheel_dir}
-    return env, ["--no-index", "--find-links", wheel_dir]
+    import deps
+    return deps.offline_flags(offline, wheel_dir)
 
 
 def parse_requirements(path):
-    """解析 requirements 文件为规格列表（去注释/空行/选项，支持反斜杠续行）。"""
-    if not os.path.exists(path):
-        return []
-    with open(path, encoding="utf-8", errors="replace") as f:
-        raw_lines = f.read().splitlines()
-    logical, buf = [], ""
-    for line in raw_lines:
-        stripped = line.rstrip()
-        if stripped.endswith("\\"):
-            buf += stripped[:-1] + " "
-            continue
-        logical.append(buf + stripped)
-        buf = ""
-    if buf:
-        logical.append(buf)
-    specs = []
-    for line in logical:
-        line = re.sub(r"\s+#.*$", "", line).strip()
-        if not line or line.startswith("#") or line.startswith("-"):
-            continue  # 注释、空行、--index-url/-r/-e 等选项：核心清单不含
-        specs.append(line)
-    return specs
-
-
-def _install_uv(uv, python, specs, on_line, offline, wheel_dir):
-    """用 uv 逐包安装（保留单包隔离/超时/日志）。"""
+    """解析 requirements 文件为规格列表（实现见 deps.parse_requirements）。"""
     import deps
-    base = list(uv) + ["pip", "install", "--python", python]
-    if offline:
-        _env, flags = _offline_flags(True, wheel_dir)
-        base += flags
-    else:
-        base += ["-i", deps.PIP_MIRROR]
-    failed = []
-    for i, spec in enumerate(specs, 1):
-        if on_line:
-            on_line(f"[{i}/{len(specs)}] {spec}")
-        rc = deps.run_verbose(base + [spec], on_line, timeout=deps.PIP_INSTALL_TIMEOUT)
-        if rc != 0:
-            failed.append(spec)
-    if failed:
-        print(f"[引导] ⚠ 以下 {len(failed)} 项安装失败：{', '.join(failed)}")
-    return not failed
+    return deps.parse_requirements(path)
 
 
-def _install(python, req_files, on_line, installer="pip", offline=False, wheel_dir=None):
-    """逐包安装多个 requirements 文件，返回是否全部成功。"""
+def _install(python, req_files, on_line, installer="auto", offline=False, wheel_dir=None):
+    """逐包安装多个 requirements 文件，返回是否全部成功（实现见 deps.install_requirements）。"""
     import deps
-    deps.guard_pip_proxy(on_line)
-    specs = []
-    for req in req_files:
-        specs.extend(parse_requirements(req))
-    if not specs:
-        print("[引导] 未解析到依赖，跳过安装")
-        return True
-    wheel_dir = wheel_dir or os.path.join(BASE_DIR, "wheels")
-    if offline and not os.path.isdir(wheel_dir):
-        print(f"[引导] ❌ 离线模式需要本地 wheel 目录：{wheel_dir}")
-        print("       可先联网执行：pip download -r requirements.txt -d wheels")
-        return False
-    if installer == "uv" and not _uv_cmd():
-        print("[引导] ⚠ 未找到 uv，回退 pip")
-        installer = "pip"
-    env, _flags = _offline_flags(offline, wheel_dir)
-    for k, v in env.items():
-        os.environ[k] = v
-    if installer == "uv":
-        print(f"[引导] 使用 uv 安装（{len(specs)} 项）…")
-        return _install_uv(_uv_cmd(), python, specs, on_line, offline, wheel_dir)
-    print(f"[引导] 安装依赖（{len(specs)} 项 · 源 {deps.PIP_MIRROR}）…")
-    miss = [(s, s) for s in specs]
-    ok, failed = deps.install_many(miss, on_line=on_line, python=python)
-    if failed:
-        print(f"[引导] ⚠ 以下 {len(failed)} 项安装失败：{', '.join(failed)}")
-        print("       可检查网络/代理后重跑，或在程序内『设置 → 可选能力』重试。")
-    return ok
+    return deps.install_requirements(
+        python, req_files, on_line=on_line, installer=installer, offline=offline,
+        wheel_dir=wheel_dir, uv_cmd=_uv_cmd(), base_dir=BASE_DIR,
+    )
 
 
 # ── 依赖自愈（安装失败后的换源重试 + 安装后校验）──────────────────────
 # 真实故障：`bootstrap.py run` 此前**丢弃 `_install` 的返回值**，无论安装成败都直接
 # 启动；网络/镜像/代理导致部分包失败时，用户拿到一个坏环境却只在滚动日志里看到一句
-# 警告。这里补上「安装后校验 → 换源自愈 → 仍缺则明确报错」，把失败变成可处理的状态。
+# 警告。现在安装/校验/换源策略统一由 deps 提供，bootstrap 只做薄封装。
 def _selfheal_deps(python, on_line, offline=False):
-    """安装后校验核心依赖；缺失则换官方源重试。返回仍缺失的包名列表（空=已齐全）。
-
-    - `_missing_in` 用目标解释器探测（importlib.find_spec），只信实际可导入；
-    - 探测本身失败（返回 None）时**不误报**：返回 [] 并把不可判定留给调用方提示；
-    - offline 模式不做换源（无网），直接返回缺失项。
-    """
+    """安装后校验核心依赖；缺失则换官方源重试。返回仍缺失的包名列表（空=已齐全）。"""
     import deps
-    missing = _missing_in(python)
-    if not missing:  # None（无法探测）或 []（齐全）都视为"无明确缺失"
-        return []
-    if offline:
-        return missing
-    print(f"[引导] 校验发现 {len(missing)} 项核心依赖仍缺失，尝试换官方源自愈…")
-    still = []
-    for name in missing:
-        if on_line:
-            on_line(f"[自愈] 换源重试 {name}")
-        ok = deps.pip_install_from(name, mirror=deps.OFFICIAL_PYPI, on_line=on_line, python=python)
-        if not ok:
-            still.append(name)
-    # 换源后再校验一次（只信实际可导入）
-    after = _missing_in(python)
-    return after if after is not None else still
+    return deps.selfheal(python, on_line=on_line, offline=offline, probe=_missing_in)
 
 
 def _missing_in(python):
-    """用目标解释器探测核心依赖缺失项；探测失败返回 None。"""
-    code = (
-        "import importlib.util, sys\n"
-        f"sys.path.insert(0, {BASE_DIR!r})\n"
-        "try:\n"
-        "    import deps\n"
-        "except Exception:\n"
-        "    print('__ERR__'); raise SystemExit(0)\n"
-        "for imp, pkg, _ in deps.AUTO_INSTALL_DEPS:\n"
-        "    try:\n"
-        "        if importlib.util.find_spec(imp) is None:\n"
-        "            print(pkg)\n"
-        "    except Exception:\n"
-        "        print(pkg)\n"
-    )
-    try:
-        r = subprocess.run([python, "-c", code], capture_output=True, text=True,
-                           timeout=60, errors="replace")
-    except Exception:  # noqa: BLE001
-        return None
-    if r.returncode != 0 or "__ERR__" in (r.stdout or ""):
-        return None
-    return [x for x in (r.stdout or "").strip().splitlines() if x.strip()]
+    """用目标解释器探测核心依赖缺失项；探测失败返回 None（实现见 deps.probe_missing）。"""
+    import deps
+    return deps.probe_missing(python, base_dir=BASE_DIR)
 
 
 # ── 环境探测（doctor / 预检共用）────────────────────────────────────────
@@ -402,7 +272,8 @@ def _collect_report(target):
             shown = True
     if not shown:
         add("（无相关设置）")
-    log = os.path.join(BASE_DIR, "webui", "install.log")
+    import deps
+    log = deps.install_log_path(BASE_DIR)
     if os.path.isfile(log):
         add("")
         add("[install.log 末尾]")
@@ -554,6 +425,7 @@ def main(argv=None):
     uv_cmd = _uv_cmd()
     installer = _resolve_installer(args.installer, uv_cmd is not None)
 
+    created = False
     if args.no_venv:
         target = sys.executable
     else:
@@ -569,28 +441,40 @@ def main(argv=None):
             target = venv_python(venv_dir)
 
     if action in ("run", "build") and not args.skip_install:
-        reqs = [os.path.join(BASE_DIR, "requirements.txt")]
-        if args.dev:
-            reqs.append(os.path.join(BASE_DIR, "requirements-dev.txt"))
-        on_line = lambda s: print("    " + s, flush=True)  # noqa: E731
-        install_ok = _install(target, reqs, on_line,
-                              installer=installer, offline=args.offline, wheel_dir=args.wheel_dir)
-        # 安装后校验 + 自愈：不信任 _install 的返回，改用「实际能否 import」探测——
-        # 把「网络/镜像导致部分失败」变成明确可处理的状态，而不是带着坏环境启动。
-        still = _selfheal_deps(target, on_line, offline=args.offline)
-        if still:
-            print(f"[引导] ❌ 核心依赖仍缺失 {len(still)} 项：{', '.join(still)}")
-            print("       程序可在缺件下启动，但相关能力不可用。请检查网络/代理后：")
-            print("         1) 重跑：python bootstrap.py")
-            print("         2) 换源：python bootstrap.py --mirror https://pypi.org/simple")
-            print("         3) 程序内『设置 → 可选能力』逐项重试")
-            if action == "run" and not install_ok:
-                # 连核心都装不上时，继续启动往往只会得到"打不开/功能坏"，明确拦下更诚实；
-                # 但保留 --skip-install 作为显式绕过（调试/离线自带依赖场景）。
-                print("[引导] 已跳过启动（加 --skip-install 可强制以当前环境启动调试）")
-                return 2
-        elif action == "run":
-            print("[引导] ✅ 核心依赖校验通过")
+        # 二次启动快路径：venv 已存在且依赖实测齐全 → 不重复联网安装（双击启动秒开、可离线）。
+        # 只信目标解释器实际可导入（_missing_in == []）；探测失败返回 None 时照常走安装。
+        if not args.no_venv and not created and not args.dev and _missing_in(target) == []:
+            print("[引导] ✅ 依赖已齐全，跳过安装")
+        else:
+            reqs = [os.path.join(BASE_DIR, "requirements.txt")]
+            if args.dev:
+                reqs.append(os.path.join(BASE_DIR, "requirements-dev.txt"))
+            on_line = lambda s: print("    " + s, flush=True)  # noqa: E731
+            install_ok = _install(target, reqs, on_line,
+                                  installer=installer, offline=args.offline, wheel_dir=args.wheel_dir)
+            # 安装后校验 + 自愈：不信任 _install 的返回，改用「实际能否 import」探测——
+            # 把「网络/镜像导致部分失败」变成明确可处理的状态，而不是带着坏环境启动。
+            still = _selfheal_deps(target, on_line, offline=args.offline)
+            if still:
+                print(f"[引导] ❌ 核心依赖仍缺失 {len(still)} 项：{', '.join(still)}")
+                print("       程序可在缺件下启动，但相关能力不可用。请按以下指引处理后重跑：")
+                with contextlib.suppress(Exception):
+                    import deps as _deps_fb
+                    import install_ui
+                    _guide = install_ui.diagnose(
+                        _tail(_deps_fb.install_log_path(BASE_DIR), 120), stage="bootstrap")
+                    print(install_ui.format_guidance(_guide["kind"]))
+                print("         1) 重跑：python bootstrap.py")
+                print("         2) 换源：python bootstrap.py --mirror https://pypi.org/simple")
+                print("         3) 程序内『设置 → 可选能力』逐项重试")
+                print("         4) 生成可复制诊断：python bootstrap.py doctor")
+                if action == "run" and not install_ok:
+                    # 连核心都装不上时，继续启动往往只会得到"打不开/功能坏"，明确拦下更诚实；
+                    # 但保留 --skip-install 作为显式绕过（调试/离线自带依赖场景）。
+                    print("[引导] 已跳过启动（加 --skip-install 可强制以当前环境启动调试）")
+                    return 2
+            elif action == "run":
+                print("[引导] ✅ 核心依赖校验通过")
 
     if action == "doctor":
         return _doctor(target, args)

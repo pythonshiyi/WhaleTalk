@@ -101,8 +101,22 @@ def _deep_merge(base, override):
 
 
 def data_dir() -> str:
-    """数据目录：环境变量 > data/web_crawl（测试用 WHALETALK_WEB_CRAWL_DIR 隔离）。"""
-    return os.environ.get("WHALETALK_WEB_CRAWL_DIR") or DEFAULT_DIR
+    """数据目录：环境变量 > <运行时数据目录>/web_crawl（测试用 WHALETALK_WEB_CRAWL_DIR 隔离）。
+
+    运行时数据目录由 runtime 统一解析：便携/源码版=<程序目录>/data（与 DEFAULT_DIR 等价），
+    安装版=%LOCALAPPDATA%/WhaleTalk/data（避免写进只读的程序目录）。
+    """
+    env = os.environ.get("WHALETALK_WEB_CRAWL_DIR")
+    if env:
+        return env
+    try:
+        import runtime
+        rt_dir = runtime.get_runtime().data_dir
+        if rt_dir:
+            return os.path.join(rt_dir, "web_crawl")
+    except Exception:  # silent-except: 独立脚本/单测无 runtime 时回落仓库旁默认目录
+        pass
+    return DEFAULT_DIR
 
 
 def config_path() -> str:

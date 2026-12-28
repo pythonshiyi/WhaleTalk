@@ -129,17 +129,78 @@ HEAVY_DEPS = [
     },
 ]
 
-# ── 安装执行（单一来源：启动弹窗与设置页共用）──────────────────────────
+# ── 安装执行（单一来源：bootstrap / 启动器 / 应用内向导 / 设置页共用）──────
+# P1-3：选解释器 / 装包 / 重试 / 换源 / 校验 / 进度回调 / 日志落盘全部收口在本模块；
+# bootstrap.py、web_app.py、api_server.py 只保留薄封装，不再各自维护 pip/uv 命令拼装。
+import contextlib
+import importlib.util
 import os
 import queue
+import re
+import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from urllib.parse import urlparse
 
 PIP_MIRROR = os.environ.get("WHALETALK_PIP_MIRROR", "https://pypi.tuna.tsinghua.edu.cn/simple")
+OFFICIAL_PYPI = "https://pypi.org/simple"
+INSTALL_LOG_NAME = "install.log"
+
+
+def _base_dir(base_dir=None):
+    return os.path.abspath(base_dir or os.path.dirname(os.path.abspath(__file__)))
+
+
+def install_log_path(base_dir=None, log_path=None):
+    """安装日志统一落盘路径：显式 path > WHALETALK_INSTALL_LOG > <运行时数据目录>/install.log。
+
+    解析口径与 runtime 一致但不触发旧数据迁移（bootstrap 进程早于 web_app 打印迁移提示）：
+    env WHALETALK_DATA_DIR → 安装版 %LOCALAPPDATA%\\WhaleTalk\\data → 便携/源码 <base>/data。
+    """
+    if log_path:
+        return os.path.abspath(log_path)
+    env_log = os.environ.get("WHALETALK_INSTALL_LOG", "").strip()
+    if env_log:
+        return os.path.abspath(env_log)
+    base = _base_dir(base_dir)
+    try:
+        import runtime
+        env_dir = os.environ.get("WHALETALK_DATA_DIR", "").strip()
+        if env_dir:
+            data = env_dir
+        elif runtime.is_installed(base):
+            data = os.path.join(runtime.installed_root(), "data")
+        else:
+            data = os.path.join(base, "data")
+    except Exception:  # silent-except: runtime 不可用时回退程序目录 data/
+        data = os.path.join(base, "data")
+    return os.path.join(data, INSTALL_LOG_NAME)
+
+
+def append_install_log(line, log_path=None, base_dir=None):
+    """向统一安装日志追加一行；写失败不得影响安装流程。返回实际路径。"""
+    path = install_log_path(base_dir=base_dir, log_path=log_path)
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(str(line) + "\n")
+            f.flush()
+    except Exception:  # silent-except: 日志写入失败不影响安装主流程
+        pass
+    return path
+
+
+def _emit(line, on_line=None, log_path=None):
+    """统一输出：同时落盘 install.log 并转发给调用方回调（进度窗 / NDJSON / print）。"""
+    if line is None:
+        return
+    append_install_log(line, log_path=log_path)
+    if on_line:
+        on_line(line)
 
 # 每包安装超时与重试（防单个包卡死拖停全部依赖）；可由 WHALETALK_PIP_INSTALL_TIMEOUT /
 # WHALETALK_PIP_RETRIES 覆盖；超时 <=0 = 不限。
@@ -258,11 +319,13 @@ def install_state():
         return dict(_INSTALL)
 
 
-def install_many(miss, on_line=None, python=None):
-    """批量安装并实时更新全局状态。
+def install_many(miss, on_line=None, python=None, installer="auto", offline=False,
+                 wheel_dir=None, uv_cmd=None, log_path=None):
+    """批量安装并实时更新全局状态（应用内向导 / 后台补装 / 设置页共用）。
 
-    miss: [(pip 包名, 显示名)]；on_line: 每行输出回调；python: 目标解释器（默认当前）。
-    关键修复：单包超时/失败**不中断**后续包——逐个隔离执行，全部尝试完才返回。
+    miss: [(pip 包名/规格, 显示名)]；on_line: 每行输出回调；python: 目标解释器（默认当前）。
+    单包超时/失败**不中断**后续包——逐个隔离执行，全部尝试完才返回；重试/换源/超时/日志
+    全部走 install_spec 单一实现。
     返回 (全部成功?, 失败显示名列表)。
     """
     with _INSTALL_LOCK:
@@ -275,10 +338,11 @@ def install_many(miss, on_line=None, python=None):
                 _INSTALL["done"] = i - 1
                 _INSTALL["current"] = label
             try:
-                ok = pip_install(pkg, on_line, python=python)
+                ok = install_spec(pkg, on_line=on_line, python=python, installer=installer,
+                                  offline=offline, wheel_dir=wheel_dir, uv_cmd=uv_cmd,
+                                  log_path=log_path)
             except Exception as e:  # noqa: BLE001 - 单包异常不得中断其余包
-                if on_line:
-                    on_line(f"[{label}] 安装异常: {e}")
+                _emit(f"[{label}] 安装异常: {e}", on_line, log_path)
                 ok = False
             if not ok:
                 failed.append(label)
@@ -345,95 +409,389 @@ def run_verbose(cmd, on_line=None, timeout=None):
     return proc.returncode
 
 
-def pip_install(pkg, on_line=None, python=None):
-    """用清华源安装包：带超时 + 失败重试，防单包卡死拖停全部依赖。
+def _split_spec(spec):
+    return [p for p in str(spec).split() if p.strip()]
 
-    pkg 支持空格分隔的多包名（如 "piper-tts[zh] g2pW sentence_stream unicode_rbnf"），
-    会拆分为独立参数一次安装；单包名同样兼容。
-    python 指定目标解释器（默认 sys.executable）——bootstrap 用它把依赖装进新建的 .venv。
-    显式 --timeout/--retries 让 pip 自身网络超时可控；
-    外层 subprocess 超时（PIP_INSTALL_TIMEOUT）兜底防挂起。
+
+def _pip_cmd(python, pkgs, mirror=None, offline=False, wheel_dir=None):
+    cmd = [python, "-m", "pip", "install"] + pkgs
+    if offline:
+        cmd += ["--no-index", "--find-links", wheel_dir]
+    else:
+        cmd += ["-i", mirror or PIP_MIRROR, "--timeout", "20", "--retries", "2"]
+    cmd += ["--disable-pip-version-check", "--no-warn-script-location"]
+    return cmd
+
+
+def _uv_install_cmd(uv_cmd, python, pkgs, mirror=None, offline=False, wheel_dir=None):
+    cmd = list(uv_cmd) + ["pip", "install", "--python", python]
+    if offline:
+        cmd += ["--no-index", "--find-links", wheel_dir]
+    else:
+        cmd += ["-i", mirror or PIP_MIRROR]
+    return cmd + pkgs
+
+
+def install_spec(spec, on_line=None, python=None, installer="auto", offline=False,
+                 wheel_dir=None, mirrors=None, uv_cmd=None, retries=None,
+                 timeout=None, log_path=None):
+    """统一安装引擎：单个规格（可空格分隔多包）走 pip 或 uv，带超时/重试/换源/日志。
+
+    installer: auto（有 uv 用 uv，否则 pip）/ pip / uv。
+    mirrors: 依次尝试的源（默认 [PIP_MIRROR]）；自愈传 [OFFICIAL_PYPI]。
+    retries: 总重试次数（默认 PIP_RETRIES）；尝试次数 = retries + 1，源按 mirrors 轮换。
+    每行输出同时落盘 install.log 并转发 on_line（进度窗 / NDJSON / 终端）。
     """
-    pkgs = [p for p in str(pkg).split() if p.strip()]
+    pkgs = _split_spec(spec)
     if not pkgs:
-        if on_line:
-            on_line("[pip] 包名为空，跳过")
+        _emit("[pip] 包名为空，跳过", on_line, log_path)
         return False
-    guard_pip_proxy(on_line)
+    msg = guard_pip_proxy()
+    if msg:
+        _emit(msg, on_line, log_path)
     exe = python or sys.executable
-    base = [exe, "-m", "pip", "install"] + pkgs + ["-i", PIP_MIRROR,
-            "--timeout", "20", "--retries", "2",
-            "--disable-pip-version-check", "--no-warn-script-location"]
+    if installer == "auto":
+        resolved_uv = uv_cmd if uv_cmd is not None else find_uv_cmd()
+        installer = resolve_installer("auto", bool(resolved_uv))
+        uv_cmd = resolved_uv
+    elif installer == "uv" and not uv_cmd:
+        uv_cmd = find_uv_cmd()
+        if not uv_cmd:
+            _emit("[引导] ⚠ 未找到 uv，回退 pip", on_line, log_path)
+            installer = "pip"
+    base_retries = PIP_RETRIES if retries is None else max(0, int(retries))
+    chain = list(mirrors) if mirrors else [PIP_MIRROR]
+    if not chain:
+        chain = [PIP_MIRROR]
+    _timeout = PIP_INSTALL_TIMEOUT if timeout is None else timeout
+    tail = deque(maxlen=8)
     last_err = ""
-    for attempt in range(PIP_RETRIES + 1):
+    for attempt in range(base_retries + 1):
+        mirror = chain[min(attempt, len(chain) - 1)]
+        if installer == "uv" and uv_cmd:
+            cmd = _uv_install_cmd(uv_cmd, exe, pkgs, mirror=mirror,
+                                  offline=offline, wheel_dir=wheel_dir)
+        else:
+            cmd = _pip_cmd(exe, pkgs, mirror=mirror, offline=offline, wheel_dir=wheel_dir)
+        tail.clear()
+
+        def _sink(line, _tail=tail, _on_line=on_line, _log_path=log_path):
+            if line:
+                _tail.append(str(line))
+                _emit(line, _on_line, _log_path)
+
         try:
-            if on_line:
-                rc = run_verbose(base, on_line)
-            else:
-                _t = PIP_INSTALL_TIMEOUT if (PIP_INSTALL_TIMEOUT and PIP_INSTALL_TIMEOUT > 0) else None
-                r = subprocess.run(base, capture_output=True, text=True,
-                                   timeout=_t, errors="replace")
-                rc = r.returncode
-                if rc != 0:
-                    last_err = (r.stderr or r.stdout or "")[-300:]
-            if rc == 0:
-                return True
-        except subprocess.TimeoutExpired:
-            _lim = f"{int(PIP_INSTALL_TIMEOUT)}s" if (PIP_INSTALL_TIMEOUT and PIP_INSTALL_TIMEOUT > 0) else "不限"
-            last_err = f"安装超时（>{_lim}）"
-            if on_line:
-                on_line(f"[{pkg}] {last_err}")
-        except Exception as e:  # noqa: BLE001
+            rc = run_verbose(cmd, _sink, timeout=_timeout)
+        except Exception as e:  # noqa: BLE001 - 引擎不向调用方抛异常
+            rc = 1
             last_err = str(e)
-        if attempt < PIP_RETRIES and on_line:
-            on_line(f"[{pkg}] 第 {attempt + 1} 次失败（{last_err[:120]}），重试…")
-    if on_line:
-        on_line(f"[{pkg}] 安装失败：{last_err[:200]}")
+        if rc == 0:
+            return True
+        last_err = " | ".join(list(tail)[-3:])[-300:] or last_err or f"退出码 {rc}"
+        if attempt < base_retries:
+            _emit(f"[{spec}] 第 {attempt + 1} 次失败（{last_err[:120]}），重试…", on_line, log_path)
+    _emit(f"[{spec}] 安装失败：{last_err[:200]}", on_line, log_path)
     return False
 
 
-def install_optional(dep, on_line=None):
-    """安装一个可选（重型）依赖：pip 装 + 可选后续命令（如下载 Chromium）。"""
+def pip_install(pkg, on_line=None, python=None, log_path=None):
+    """用清华源安装包：带超时 + 失败重试，防单包卡死拖停全部依赖（install_spec 的 pip 薄封装）。"""
+    return install_spec(pkg, on_line=on_line, python=python, installer="pip",
+                        mirrors=[PIP_MIRROR], retries=PIP_RETRIES, log_path=log_path)
+
+
+def pip_install_from(spec, mirror=None, on_line=None, python=None, log_path=None):
+    """用指定镜像源安装单个规格（供自愈换源重试）。mirror=None 用默认源。"""
+    return install_spec(spec, on_line=on_line, python=python, installer="pip",
+                        mirrors=[mirror or PIP_MIRROR], retries=0, log_path=log_path)
+
+
+def install_optional(dep, on_line=None, python=None, log_path=None, installer="auto"):
+    """安装一个可选（重型）依赖：pip/uv 装 + 可选后续命令（如下载 Chromium）。"""
+    exe = python or sys.executable
     ok = True
     if dep.get("pip"):
-        ok = pip_install(dep["pip"], on_line) and ok
+        ok = install_spec(dep["pip"], on_line=on_line, python=exe,
+                          installer=installer, log_path=log_path) and ok
     if ok and dep.get("post_cmd"):
         post = list(dep["post_cmd"])
-        if on_line:
-            on_line("$ " + " ".join(post))
-        ok = (run_verbose([sys.executable, "-m"] + post, on_line) == 0) and ok
+        _emit("$ " + " ".join(post), on_line, log_path)
+
+        def _post_sink(line, _on_line=on_line, _log_path=log_path):
+            if line:
+                _emit(line, _on_line, _log_path)
+
+        ok = (run_verbose([exe, "-m"] + post, _post_sink, timeout=PIP_INSTALL_TIMEOUT) == 0) and ok
     return ok
 
 
-OFFICIAL_PYPI = "https://pypi.org/simple"
-
-
-def pip_install_from(spec, mirror=None, on_line=None, python=None):
-    """用指定镜像源安装单个规格（供自愈换源重试）。mirror=None 用默认源。"""
-    pkgs = [p for p in str(spec).split() if p.strip()]
-    if not pkgs:
-        return False
-    guard_pip_proxy(on_line)
-    exe = python or sys.executable
-    base = [exe, "-m", "pip", "install"] + pkgs + [
-        "-i", (mirror or PIP_MIRROR), "--timeout", "20", "--retries", "2",
-        "--disable-pip-version-check", "--no-warn-script-location",
-    ]
-    try:
-        rc = run_verbose(base, on_line, timeout=PIP_INSTALL_TIMEOUT) if on_line else \
-            subprocess.run(base, capture_output=True, text=True,
-                           timeout=(PIP_INSTALL_TIMEOUT or None), errors="replace").returncode
-    except Exception as e:  # noqa: BLE001
-        if on_line:
-            on_line(f"[{spec}] 换源安装异常: {e}")
-        return False
-    return rc == 0
+def find_dep(key):
+    """按 import 名或能力名匹配依赖条目（重型优先，其次自动安装清单），未命中 None。"""
+    for d in HEAVY_DEPS:
+        if str(key) in (d.get("import"), d.get("label")):
+            return d
+    for imp, pkg, label in AUTO_INSTALL_DEPS:
+        if str(key) in (imp, label):
+            return {"import": imp, "label": label, "pip": pkg, "post_cmd": None, "note": ""}
+    return None
 
 
 def install_by_key(key, on_line=None):
-    """按 import 名或能力名从 HEAVY_DEPS 找到并安装，返回 (ok, dep)。"""
-    for d in HEAVY_DEPS:
-        if key in (d.get("import"), d.get("label")):
-            return install_optional(d, on_line), d
-    return False, None
+    """按 import 名或能力名从 HEAVY_DEPS / AUTO_INSTALL_DEPS 找到并安装，返回 (ok, dep)。"""
+    d = find_dep(key)
+    if d is None:
+        return False, None
+    return install_optional(d, on_line), d
+
+
+# ── 解释器 / 虚拟环境 / 安装器决策（bootstrap 与启动器共用）────────────────
+def uv_candidates(base_dir=None):
+    """uv 可执行文件候选路径：WHALETALK_UV → PATH → 启动器下载目录 → 仓库 .tools → 便携包。"""
+    base = _base_dir(base_dir)
+    cands = []
+    env_uv = os.environ.get("WHALETALK_UV")
+    if env_uv:
+        cands.append(env_uv)
+    found = shutil.which("uv")
+    if found:
+        cands.append(found)
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        cands.append(os.path.join(local, "WhaleTalk", "bin", "uv.exe"))
+    cands.append(os.path.join(base, ".tools", "bin", "uv.exe"))
+    cands.append(os.path.join(base, "portable", "uv.exe"))
+    return cands
+
+
+def find_uv_cmd(candidates=None, python=None):
+    """返回 uv 命令前缀（['<path>/uv'] 或 [python, '-m', 'uv']），没有则 None。"""
+    exe_py = python or sys.executable
+    for exe in (candidates if candidates is not None else uv_candidates()):
+        if exe and os.path.isfile(exe):
+            return [exe]
+    with contextlib.suppress(Exception):
+        r = subprocess.run([exe_py, "-m", "uv", "--version"],
+                           capture_output=True, text=True, timeout=15, errors="replace")
+        if r.returncode == 0:
+            return [exe_py, "-m", "uv"]
+    return None
+
+
+def venv_python(venv_dir):
+    """venv 内解释器路径（跨平台）。"""
+    if os.name == "nt":
+        return os.path.join(venv_dir, "Scripts", "python.exe")
+    return os.path.join(venv_dir, "bin", "python")
+
+
+def resolve_installer(requested, uv_available):
+    """安装器决策：pip / uv / auto（有 uv 就 uv，否则 pip；uv 不可用时回退 pip）。"""
+    if requested == "pip":
+        return "pip"
+    return "uv" if uv_available else "pip"
+
+
+def offline_flags(offline, wheel_dir):
+    """离线安装参数：返回 (pip 环境变量, 命令行参数)。"""
+    if not offline:
+        return {}, []
+    env = {"PIP_NO_INDEX": "1", "PIP_FIND_LINKS": wheel_dir,
+           "UV_NO_INDEX": "1", "UV_FIND_LINKS": wheel_dir}
+    return env, ["--no-index", "--find-links", wheel_dir]
+
+
+def ensure_venv(venv_dir, use_uv=False, uv_cmd=None, python=None, on_line=None):
+    """确保 venv 存在；返回 (解释器路径, 是否新建, 错误文本)。
+
+    use_uv 时优先 `uv venv --seed`（秒建且带 pip，保证 web_app 自检回退 pip 也能用）。
+    """
+    py = venv_python(venv_dir)
+    if os.path.exists(py):
+        return py, False, None
+    exe = python or sys.executable
+    parent = os.path.dirname(os.path.abspath(venv_dir))
+    if parent and not os.path.isdir(parent):
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except Exception as e:  # noqa: BLE001
+            return py, False, f"无法创建目录 {parent}：{e}"
+    _emit(f"[引导] 创建虚拟环境 {venv_dir} …", on_line)
+    if use_uv and uv_cmd:
+        rc = 1
+        with contextlib.suppress(Exception):
+            rc = subprocess.call(list(uv_cmd) + ["venv", "--seed", "--python", exe, venv_dir])
+        if rc == 0 and os.path.exists(py):
+            return py, True, None
+        _emit("[引导] ⚠ uv 创建失败，回退 python -m venv", on_line)
+    try:
+        rc = subprocess.call([exe, "-m", "venv", venv_dir])
+    except Exception as e:  # noqa: BLE001
+        return py, False, f"无法调用 venv 模块：{e}"
+    if rc != 0 or not os.path.exists(py):
+        hint = "（Debian/Ubuntu 可 `apt install python3-venv`）" if os.name != "nt" else ""
+        return py, False, f"虚拟环境创建失败{hint}"
+    return py, True, None
+
+
+# ── requirements 解析 / 依赖探测 / 安装编排 / 自愈校验（单一来源）──────────
+def parse_requirements(path):
+    """解析 requirements 文件为规格列表（去注释/空行/选项，支持反斜杠续行）。"""
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        raw_lines = f.read().splitlines()
+    logical, buf = [], ""
+    for line in raw_lines:
+        stripped = line.rstrip()
+        if stripped.endswith("\\"):
+            buf += stripped[:-1] + " "
+            continue
+        logical.append(buf + stripped)
+        buf = ""
+    if buf:
+        logical.append(buf)
+    specs = []
+    for line in logical:
+        line = re.sub(r"\s+#.*$", "", line).strip()
+        if not line or line.startswith("#") or line.startswith("-"):
+            continue  # 注释、空行、--index-url/-r/-e 等选项：核心清单不含
+        specs.append(line)
+    return specs
+
+
+def is_importable(name):
+    """检查模块能否在当前解释器导入（依赖状态检测用）。"""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def missing_packages(entries=None, finder=None):
+    """当前进程内探测缺失依赖，返回 [(pip包名, 显示名)]（应用内自检/前端清单共用）。"""
+    entries = AUTO_INSTALL_DEPS if entries is None else entries
+    find = finder or is_importable
+    out = []
+    for imp, pkg, label in entries:
+        try:
+            ok = bool(find(imp))
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok:
+            out.append((pkg, label))
+    return out
+
+
+def probe_missing(python, entries=None, base_dir=None, timeout=60):
+    """用目标解释器探测核心依赖缺失项（返回 pip 包名列表）；探测失败返回 None。"""
+    base = _base_dir(base_dir)
+    if entries is None:
+        code = (
+            "import importlib.util, sys\n"
+            f"sys.path.insert(0, {base!r})\n"
+            "try:\n"
+            "    import deps\n"
+            "except Exception:\n"
+            "    print('__ERR__'); raise SystemExit(0)\n"
+            "for imp, pkg, _ in deps.AUTO_INSTALL_DEPS:\n"
+            "    try:\n"
+            "        if importlib.util.find_spec(imp) is None:\n"
+            "            print(pkg)\n"
+            "    except Exception:\n"
+            "        print(pkg)\n"
+        )
+    else:
+        pairs = [(e[0], e[1]) for e in entries]
+        code = (
+            "import importlib.util, sys\n"
+            f"for imp, pkg in {pairs!r}:\n"
+            "    try:\n"
+            "        if importlib.util.find_spec(imp) is None:\n"
+            "            print(pkg)\n"
+            "    except Exception:\n"
+            "        print(pkg)\n"
+        )
+    try:
+        r = subprocess.run([python, "-c", code], capture_output=True, text=True,
+                           timeout=timeout, errors="replace")
+    except Exception:  # noqa: BLE001
+        return None
+    if r.returncode != 0 or "__ERR__" in (r.stdout or ""):
+        return None
+    return [x for x in (r.stdout or "").strip().splitlines() if x.strip()]
+
+
+def install_specs(python, specs, on_line=None, installer="auto", offline=False,
+                  wheel_dir=None, uv_cmd=None, log_path=None, base_dir=None):
+    """逐包安装规格列表：隔离失败、汇总报告，返回是否全部成功。"""
+    specs = list(specs or [])
+    if not specs:
+        _emit("[引导] 未解析到依赖，跳过安装", on_line, log_path)
+        return True
+    base = _base_dir(base_dir)
+    wheel_dir = wheel_dir or os.path.join(base, "wheels")
+    if offline and not os.path.isdir(wheel_dir):
+        _emit(f"[引导] ❌ 离线模式需要本地 wheel 目录：{wheel_dir}", on_line, log_path)
+        _emit("       可先联网执行：pip install -r requirements.txt -d wheels", on_line, log_path)
+        return False
+    resolved_uv = uv_cmd if uv_cmd is not None else find_uv_cmd()
+    installer = resolve_installer(installer, bool(resolved_uv))
+    if installer == "uv" and not resolved_uv:
+        _emit("[引导] ⚠ 未找到 uv，回退 pip", on_line, log_path)
+        installer = "pip"
+    env, _flags = offline_flags(offline, wheel_dir)
+    for k, v in env.items():
+        os.environ[k] = v
+    if installer == "uv":
+        _emit(f"[引导] 使用 uv 安装（{len(specs)} 项）…", on_line, log_path)
+    else:
+        _emit(f"[引导] 安装依赖（{len(specs)} 项 · 源 {PIP_MIRROR}）…", on_line, log_path)
+    failed = []
+    for i, spec in enumerate(specs, 1):
+        _emit(f"[{i}/{len(specs)}] {spec}", on_line, log_path)
+        ok = install_spec(spec, on_line=on_line, python=python, installer=installer,
+                          offline=offline, wheel_dir=wheel_dir, uv_cmd=resolved_uv,
+                          log_path=log_path)
+        if not ok:
+            failed.append(spec)
+    if failed:
+        _emit(f"[引导] ⚠ 以下 {len(failed)} 项安装失败：{', '.join(failed)}", on_line, log_path)
+        _emit("       可检查网络/代理后重跑，或在程序内『设置 → 可选能力』重试。", on_line, log_path)
+    return not failed
+
+
+def install_requirements(python, req_files, on_line=None, installer="auto", offline=False,
+                         wheel_dir=None, uv_cmd=None, base_dir=None, log_path=None):
+    """解析 requirements 文件并安装（bootstrap / 启动器入口）。"""
+    base = _base_dir(base_dir)
+    specs = []
+    for req in req_files:
+        specs.extend(parse_requirements(req))
+    return install_specs(python, specs, on_line=on_line, installer=installer,
+                         offline=offline, wheel_dir=wheel_dir or os.path.join(base, "wheels"),
+                         uv_cmd=uv_cmd, log_path=log_path, base_dir=base)
+
+
+def selfheal(python, on_line=None, offline=False, probe=None, log_path=None):
+    """安装后校验核心依赖；缺失则换官方源重试。返回仍缺失的包名列表（空=已齐全）。
+
+    probe 默认用 probe_missing(python)；offline 模式不换源，直接返回缺失项；
+    探测失败（None）不误报，返回 []。
+    """
+    probe_fn = probe or probe_missing
+    missing = probe_fn(python)
+    if not missing:  # None（无法探测）或 []（齐全）都视为"无明确缺失"
+        return []
+    if offline:
+        return missing
+    _emit(f"[引导] 校验发现 {len(missing)} 项核心依赖仍缺失，尝试换官方源自愈…", on_line, log_path)
+    still = []
+    for name in missing:
+        _emit(f"[自愈] 换源重试 {name}", on_line, log_path)
+        ok = pip_install_from(name, mirror=OFFICIAL_PYPI, on_line=on_line, python=python)
+        if not ok:
+            still.append(name)
+    # 换源后再校验一次（只信实际可导入）
+    after = probe_fn(python)
+    return after if after is not None else still
 

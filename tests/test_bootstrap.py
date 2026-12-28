@@ -180,3 +180,79 @@ def test_main_doctor_action_writes_via_flag(monkeypatch):
     rc = bootstrap.main(["doctor", "--no-venv", "--report", "-"])
     assert rc == 0
     assert called["report"] == "-"
+
+
+# ── P0 新用户零环境启动：uv 发现 + 二次启动跳过安装 ────────────────────
+def test_uv_cmd_prefers_env_override(tmp_path, monkeypatch):
+    """WHALETALK_UV 显式指定时优先使用（便携版/自测可注入自带 uv）。"""
+    exe = tmp_path / "uv.exe"
+    exe.write_bytes(b"")
+    monkeypatch.setenv("WHALETALK_UV", str(exe))
+    assert bootstrap._uv_cmd() == [str(exe)]
+
+
+def test_uv_candidates_cover_launcher_install_dir(tmp_path, monkeypatch):
+    """双击启动器把 uv 下载到 %LOCALAPPDATA%\\WhaleTalk\\bin\\uv.exe，bootstrap 必须能找到它。"""
+    monkeypatch.delenv("WHALETALK_UV", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    cands = bootstrap._uv_candidates()
+    assert os.path.join(str(tmp_path), "WhaleTalk", "bin", "uv.exe") in cands
+    assert os.path.join(bootstrap.BASE_DIR, "portable", "uv.exe") in cands
+
+
+def test_uv_cmd_finds_launcher_downloaded_uv(tmp_path, monkeypatch):
+    """不依赖 PATH：只要启动器下载的 uv.exe 存在，_uv_cmd 就能返回它。"""
+    monkeypatch.delenv("WHALETALK_UV", raising=False)
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda *a, **k: None)
+    monkeypatch.setattr(bootstrap, "_uv_candidates", lambda: [str(tmp_path / "missing.exe")])
+    assert bootstrap._uv_cmd() is None
+    exe = tmp_path / "uv.exe"
+    exe.write_bytes(b"")
+    monkeypatch.setattr(bootstrap, "_uv_candidates", lambda: [str(exe)])
+    # 存在 .exe 文件即命中，不再回退 `python -m uv`
+    assert bootstrap._uv_cmd() == [str(exe)]
+
+
+def test_check_python_error_mentions_double_click_launcher(monkeypatch):
+    """低于下限时错误信息要告诉小白用户有「启动鲸语.cmd」这条路。"""
+    from collections import namedtuple
+    vi = namedtuple("_Vi", "major minor micro")(3, 10, 11)
+    monkeypatch.setattr(bootstrap.sys, "version_info", vi)
+    err = bootstrap.check_python()
+    assert err and "3.11" in err and "启动鲸语.cmd" in err
+
+
+def test_existing_venv_complete_skips_install_and_launches(monkeypatch, tmp_path):
+    """二次启动快路径：venv 已存在且依赖实测齐全 → 不重跑安装（弱网/离线也能秒开）。"""
+    py = bootstrap.venv_python(str(tmp_path / ".venv"))
+    called = {"install": 0, "heal": 0}
+
+    monkeypatch.setattr(bootstrap, "ensure_venv", lambda *a, **k: (py, False, None))
+    monkeypatch.setattr(bootstrap, "_missing_in", lambda target: [])
+    monkeypatch.setattr(bootstrap, "_install",
+                        lambda *a, **k: called.__setitem__("install", called["install"] + 1) or True)
+    monkeypatch.setattr(bootstrap, "_selfheal_deps",
+                        lambda *a, **k: called.__setitem__("heal", called["heal"] + 1) or [])
+    monkeypatch.setattr(bootstrap, "_preflight_warnings", lambda: [])
+    monkeypatch.setattr(bootstrap, "_launch",
+                        lambda python, pt: called.__setitem__("py", python) or 0)
+    rc = bootstrap.main(["run"])
+    assert rc == 0
+    assert called["install"] == 0 and called["heal"] == 0
+    assert called["py"] == py
+
+
+def test_existing_venv_incomplete_still_installs(monkeypatch, tmp_path):
+    """venv 存在但依赖缺失（或探测失败 None）→ 照常走安装 + 自愈，不误跳。"""
+    py = bootstrap.venv_python(str(tmp_path / ".venv"))
+    called = {"install": 0}
+
+    monkeypatch.setattr(bootstrap, "ensure_venv", lambda *a, **k: (py, False, None))
+    monkeypatch.setattr(bootstrap, "_missing_in", lambda target: ["openai"])
+    monkeypatch.setattr(bootstrap, "_install",
+                        lambda *a, **k: called.__setitem__("install", called["install"] + 1) or True)
+    monkeypatch.setattr(bootstrap, "_selfheal_deps", lambda *a, **k: [])
+    monkeypatch.setattr(bootstrap, "_preflight_warnings", lambda: [])
+    monkeypatch.setattr(bootstrap, "_launch", lambda *a, **k: 0)
+    assert bootstrap.main(["run"]) == 0
+    assert called["install"] == 1

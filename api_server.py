@@ -3151,32 +3151,18 @@ def _mark_first_run_done():
 
 def _deps():
     """依赖全量清单：核心组件（AUTO）+ 可选能力（HEAVY）+ 常规（OPTIONAL）。"""
-    import importlib.util
-
     import deps as deps_mod
     core = []
     for imp, pkg, label in deps_mod.AUTO_INSTALL_DEPS:
-        try:
-            ok = importlib.util.find_spec(imp) is not None
-        except Exception:
-            ok = False
-        core.append({"key": imp, "label": label, "pip": pkg, "ok": ok})
+        core.append({"key": imp, "label": label, "pip": pkg, "ok": deps_mod.is_importable(imp)})
     out = []
     for imp, label, usage, cmd in deps_mod.OPTIONAL_DEPS:
-        try:
-            ok = importlib.util.find_spec(imp) is not None
-        except Exception:
-            ok = False
-        out.append({"name": label, "import": imp, "ok": ok, "usage": usage, "install": cmd})
+        out.append({"name": label, "import": imp, "ok": deps_mod.is_importable(imp), "usage": usage, "install": cmd})
     heavy = []
     for d in deps_mod.HEAVY_DEPS:
-        try:
-            ok = importlib.util.find_spec(d["import"]) is not None
-        except Exception:
-            ok = False
         heavy.append({
             "key": d["import"], "label": d["label"], "desc": d["desc"],
-            "ok": ok, "note": d.get("note", ""),
+            "ok": deps_mod.is_importable(d["import"]), "note": d.get("note", ""),
         })
     return {"deps": out, "heavy": heavy, "core": core, "install": deps_mod.install_state()}
 
@@ -4411,22 +4397,56 @@ def _backup_delete(name):
     return {"ok": True}, None
 
 
+def _fetch_update_manifest():
+    """拉取更新清单（GitHub Releases latest / 自定义 UPDATE_URL）与当前配置。"""
+    import config_utils
+    cfg = config_utils.load_config()
+    url = str(cfg.get("update_url") or "").strip() or "https://api.github.com/repos/pythonshiyi/WhaleTalk/releases/latest"
+    rq = urllib.request.Request(url, headers={"User-Agent": "whaletalk"})
+    with urllib.request.urlopen(rq, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    if not isinstance(data, dict):
+        data = {}
+    return data, cfg
+
+
+def _update_capability(manifest):
+    """当前安装形态能否自动安装该清单：返回 {supported, mode, reason, asset}。"""
+    try:
+        import updater
+        pre = updater.preflight()
+        asset = updater.select_asset(manifest, pre["mode"]) if pre["supported"] else None
+        if not pre["supported"]:
+            reason = pre["reason"]
+        elif not asset:
+            reason = "发布清单中没有适用于当前安装形态的更新包"
+        elif not asset.get("sha256"):
+            reason = "发布清单未提供更新包 sha256，无法校验完整性，已禁用自动安装"
+        else:
+            reason = ""
+        return {
+            "supported": bool(pre["supported"] and asset and asset.get("sha256")),
+            "mode": pre["mode"],
+            "reason": reason,
+            "requires_restart": True,
+            "asset": ({"name": asset["name"], "kind": asset["kind"], "size": asset["size"],
+                       "has_sha256": bool(asset["sha256"])} if asset else None),
+        }
+    except Exception as e:  # noqa: BLE001 - 能力探测失败只禁用自动安装，不影响更新检查
+        return {"supported": False, "mode": "unknown", "reason": f"检测自动更新能力失败：{e}",
+                "requires_restart": True, "asset": None}
+
+
 def _update_check():
     """检查更新（GitHub Releases / 自定义 UPDATE_URL）。
 
     配置 `update_public_key` 后对发布清单强制 Ed25519 验签（fail-closed）：
     缺签名/验签失败时**不报告可更新**，并把原因回给前端。
+    额外返回 `auto_update` 描述当前安装形态能否应用内下载安装（P2-3）。
     """
     import backup as backup_mod
-    import config_utils
-    cfg = config_utils.load_config()
-    url = str(cfg.get("update_url") or "").strip() or "https://api.github.com/repos/pythonshiyi/WhaleTalk/releases/latest"
     try:
-        rq = urllib.request.Request(url, headers={"User-Agent": "whaletalk"})
-        with urllib.request.urlopen(rq, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-        if not isinstance(data, dict):
-            data = {}
+        data, cfg = _fetch_update_manifest()
         ver = str(data.get("tag_name") or data.get("version") or "")
         ver = ver.lstrip("vV")
         cur = backup_mod.current_version()
@@ -4440,12 +4460,87 @@ def _update_check():
                         "verified": False, "error": f"更新清单校验失败：{why_sig}"}
         if ver and cur and _ver_gt(ver, cur):
             return {"has_update": True, "current": cur, "latest": ver, "verified": bool(key),
-                    "notes": str(data.get("body") or data.get("notes") or "")[:500]}
-        return {"has_update": False, "current": cur, "latest": ver or cur, "verified": bool(key)}
+                    "notes": str(data.get("body") or data.get("notes") or "")[:500],
+                    "auto_update": _update_capability(data)}
+        return {"has_update": False, "current": cur, "latest": ver or cur, "verified": bool(key),
+                "auto_update": _update_capability(data)}
     except Exception as e:
         logger.warning("检查更新失败: %s", e)
         return {"has_update": False, "current": backup_mod.current_version(),
                 "verified": False, "error": _friendly_error(e)}
+
+
+# ── 应用内自动更新任务（P2-3）：后台下载校验安装，前端轮询 /v1/update/status ──
+_UPDATE_JOB_LOCK = threading.Lock()
+_UPDATE_JOB = {"state": "idle", "stage": "", "progress": {"done": 0, "total": 0},
+               "error": "", "result": None}
+
+
+def _update_job_set(**kw):
+    with _UPDATE_JOB_LOCK:
+        if isinstance(kw.get("progress"), dict):
+            kw["progress"] = dict(kw["progress"])
+        _UPDATE_JOB.update(kw)
+
+
+def _update_status():
+    """自动更新任务状态副本：{state:idle|running|done|error, stage, progress:{done,total}, error, result}。"""
+    with _UPDATE_JOB_LOCK:
+        out = dict(_UPDATE_JOB)
+        out["progress"] = dict(_UPDATE_JOB.get("progress") or {"done": 0, "total": 0})
+        return out
+
+
+def _update_worker(manifest, public_key):
+    import updater
+
+    def on_stage(name):
+        _update_job_set(stage=name)
+
+    def on_progress(done, total):
+        _update_job_set(progress={"done": int(done), "total": int(total)})
+
+    try:
+        res = updater.auto_update(manifest, public_key=public_key,
+                                  on_stage=on_stage, on_progress=on_progress)
+        job = _update_status()
+        _update_job_set(state="done" if res.get("ok") else "error",
+                        stage=res.get("stage") or job.get("stage", ""),
+                        error=str(res.get("error") or ""), result=res,
+                        progress=job.get("progress") or {"done": 0, "total": 0})
+    except Exception as e:  # noqa: BLE001 - 后台线程异常转为任务错误状态
+        logger.exception("自动更新失败")
+        _update_job_set(state="error", stage="install",
+                        error=f"自动更新异常：{type(e).__name__}: {e}")
+
+
+def _update_install_start():
+    """启动应用内自动更新（后台线程）。验签/形态校验失败立即返回 {ok:False,error}。"""
+    import updater
+    with _UPDATE_JOB_LOCK:
+        if _UPDATE_JOB.get("state") == "running":
+            return {"ok": False, "error": "已有更新任务正在进行，请稍候"}
+        _UPDATE_JOB.update({"state": "running", "stage": "fetch_manifest",
+                            "progress": {"done": 0, "total": 0}, "error": "", "result": None})
+    try:
+        data, cfg = _fetch_update_manifest()
+    except Exception as e:  # noqa: BLE001
+        msg = f"获取更新清单失败：{_friendly_error(e)}"
+        _update_job_set(state="error", stage="fetch_manifest", error=msg)
+        return {"ok": False, "error": msg, "stage": "fetch_manifest"}
+    key = str(cfg.get("update_public_key") or "").strip()
+    ok, why = updater.verify_manifest_signature(data, key)
+    if not ok:
+        msg = f"更新清单校验失败：{why}"
+        _update_job_set(state="error", stage="verify_manifest", error=msg)
+        return {"ok": False, "error": msg, "stage": "verify_manifest"}
+    pre = updater.preflight()
+    if not pre["supported"]:
+        _update_job_set(state="error", stage="preflight", error=pre["reason"])
+        return {"ok": False, "error": pre["reason"], "stage": "preflight"}
+    threading.Thread(target=_update_worker, args=(data, key), daemon=True,
+                     name="whaletalk-updater").start()
+    return {"ok": True, "started": True, "stage": "fetch_manifest"}
 
 
 def _ver_gt(a, b):
@@ -4901,19 +4996,24 @@ def _writable_dir(path):
 
 
 def _resolve_data_dir():
-    """数据目录定位：
-    1) env WHALETALK_DATA_DIR 显式指定（最高优先，便携/自定义部署）；
-    2) 默认 <程序目录>/data（程序旁，便携场景用户期望数据随程序走）——目录可写时选用；
-    3) 程序目录不可写（如装在只读盘 Program Files）→ 回退 ~/Documents/WhaleTalk。
-    不做数据迁移（旧数据不保留，一切以开发运行为准）。"""
+    """数据目录定位（runtime 不可用时的最小回退；正常路径统一走 runtime.resolve_data_dir）。
+
+    口径：env WHALETALK_DATA_DIR → 安装版(%LOCALAPPDATA%\\WhaleTalk\\data) / 便携版(<base>/data)
+    → 只读盘回退 ~/Documents/WhaleTalk。安装版首次启动的旧数据迁移见 runtime.migrate_legacy_data。
+    """
+    try:
+        import runtime as _rt
+        return _rt.resolve_data_dir(BASE_DIR)
+    except Exception:  # noqa: BLE001 - 回退路径需要显式可观测
+        logger.exception("runtime.resolve_data_dir 失败，回退旧解析逻辑")
     legacy = os.path.join(os.path.expanduser("~"), "Documents", "WhaleTalk")
     env_dir = os.environ.get("WHALETALK_DATA_DIR", "").strip()
     if env_dir:
         try:
             os.makedirs(env_dir, exist_ok=True)
             return env_dir
-        except Exception:
-            pass  # env 目录不可建则继续默认逻辑
+        except Exception:  # noqa: BLE001
+            logger.warning("WHALETALK_DATA_DIR 不可用（无法创建）：%s", env_dir)
     preferred = os.path.join(BASE_DIR, "data")
     if _writable_dir(preferred):
         return preferred
@@ -5304,24 +5404,14 @@ def _match_post_route(path):
     return _match_routes(path, _POST_ROUTES)
 
 
-# ── 依赖安装共享逻辑（P1 去重：/v1/deps/install 与 /v1/deps/install_many 共用）────
+# ── 依赖安装共享逻辑（P1-3：安装/重试/换源/日志统一在 deps.py；两端点共用）────
 def _find_install_dep(key):
-    """按 import 名/能力名匹配依赖条目（重型优先，其次自动安装清单）。
-
-    AUTO_INSTALL_DEPS 三元组 (导入名, pip 包名, 显示名) 补齐为与 HEAVY_DEPS 一致的
-    dict 形态，消除两端点各自的重复查找。未命中返回 None。
-    """
+    """按 import 名/能力名匹配依赖条目（重型优先，其次自动安装清单；实现见 deps.find_dep）。"""
     try:
         import deps as _deps_mod
-    except Exception:
+    except Exception:  # silent-except: 依赖清单不可用时按未找到处理
         return None
-    for d in _deps_mod.HEAVY_DEPS:
-        if str(key) in (d.get("import"), d.get("label")):
-            return d
-    for imp, pkg, label in _deps_mod.AUTO_INSTALL_DEPS:
-        if str(key) in (imp, label):
-            return {"import": imp, "label": label, "pip": pkg, "post_cmd": None, "note": ""}
-    return None
+    return _deps_mod.find_dep(key)
 
 
 def _install_dep_direct(dep, on_line=None):
@@ -6307,6 +6397,21 @@ class _Handler(BaseHTTPRequestHandler):
     @_get_route("/v1/update/check")
     def _g_v1_update_check(self):
         self._json(200, _update_check())
+
+    @_get_route("/v1/update/status")
+    def _g_v1_update_status(self):
+        self._json(200, _update_status())
+
+    @_post_route("/v1/update/install")
+    def _p_v1_update_install(self):
+        """应用内自动更新：验签清单 → 后台下载校验 → 备份 → 静默安装/替换（失败回滚）。"""
+        self._read_body()
+        try:
+            res = _update_install_start()
+        except Exception as e:  # noqa: BLE001
+            logger.exception("启动自动更新失败")
+            res = {"ok": False, "error": _friendly_error(e)}
+        self._json(200 if res.get("ok") else 400, res)
 
 
     @_get_route("/v1/backup")

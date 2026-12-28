@@ -47,6 +47,16 @@ build/
 *.zip
 *.exe
 
+# ===== 发行包生成物（release workflow 产出，不入库）=====
+# wheels/：离线依赖 wheel 目录；portable/：随包独立 Python；stage/：CI 打包暂存
+/wheels/
+/portable/
+/stage/
+/.tools/
+
+# ===== 用户数据（agent 写出的脚本/导出产物，不入库）=====
+/workspace/
+
 # ===== 鲸语大脑 / 个人数据（不入库）=====
 brain/
 brain.bak-*/

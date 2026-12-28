@@ -23,7 +23,10 @@
 
 # Windows 批处理/脚本：保留 CRLF
 *.bat text eol=crlf
+*.cmd text eol=crlf
 *.ps1 text eol=crlf
+*.iss text eol=crlf
+*.isl text eol=crlf
 
 # 二进制
 *.png binary
