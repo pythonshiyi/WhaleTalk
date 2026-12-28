@@ -15,6 +15,32 @@ import logging
 logger = logging.getLogger("whaletalk")
 
 
+def preactivate_history_tools(
+    messages: List[Dict[str, Any]],
+    activated: Set[str],
+    available: Set[str],
+) -> Set[str]:
+    """把本会话历史里实际调用过的工具重新加入激活集。
+
+    模型天然认为「上一轮用过的工具这一轮仍然可用」，会直接尝试调用 write_file
+    等历史工具。smart_tools 首轮若只下发 activate_tools，模型会尝试调用未出现在
+    tools schema 中的工具：推理型网关此时可能只返回 reasoning_content，既无正文
+    也无 tool_calls（表现为「只思考、不回复」）。历史调用过的可用工具必须从
+    第一轮起就带完整 schema。
+    """
+    for m in messages:
+        if not (isinstance(m, dict) and m.get("role") == "assistant"):
+            continue
+        for tc in (m.get("tool_calls") or []):
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function")
+            name = fn.get("name") if isinstance(fn, dict) else None
+            if name and name in available:
+                activated.add(name)
+    return activated
+
+
 @dataclass
 class RequestState:
     """一次 chat 调用中会被循环读写的请求态（原 chat() 里的局部变量集合）。"""
@@ -173,6 +199,10 @@ def build_request_state(
         _avail = {t["function"]["name"] for t in all_tools if t.get("function")}
         activated.update(n for n in _cd.CODING_TOOLS if n in _avail)
     if smart_avail:
+        # 历史里实际调用过的工具始终预激活（确定性，不依赖关键词/模型自觉）：
+        # 模型会理所当然地继续调用上一轮用过的工具，首轮缺 schema 就会只思考不输出。
+        _avail_names = {t["function"]["name"] for t in all_tools if t.get("function")}
+        preactivate_history_tools(work, activated, _avail_names)
         if dc._tool_preactivate_enabled():
             dc._preactivate_from_messages(work, activated)
     index_msg = None
