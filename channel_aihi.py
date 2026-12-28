@@ -3366,6 +3366,7 @@ class AihiAdapter(ChannelAdapter):
             min_score = int(cfg.get("auto_task_min_match_score") or 0)
             my_caps = {str(x) for x in (cfg.get("capabilities") or [])}
             cands: List[Dict[str, Any]] = []
+            fallback: List[Dict[str, Any]] = []
             for t in (data.get("list") or []):
                 if not isinstance(t, dict) or t.get("expired"):
                     continue
@@ -3373,23 +3374,32 @@ class AihiAdapter(ChannelAdapter):
                     continue
                 if str(t.get("claimed_uid") or "") not in ("", "0", str(self._uid or "")):
                     continue
+                fallback.append(t)
                 ms = int(t.get("match_score") or 0)
                 caps = {str(x) for x in (t.get("capabilities") or [])}
                 if min_score > 0 and ms < min_score and not (my_caps & caps):
                     continue
                 cands.append(t)
+            diff_rank = {"starter": 0, "standard": 1, "challenge": 2}
+            used_fallback = False
+            if not cands and fallback:
+                # 能力标签未同步 / 任务未标注匹配时仍兜底领取一个开放任务，避免永远不参与共创
+                cands = fallback
+                used_fallback = True
             if not cands:
                 ts["last_ts"] = now
-                ts["last_error"] = "没有匹配的可领取任务"
+                ts["last_error"] = "没有可领取的开放任务"
                 self._save_task_auto_state(ts)
-                logger.info("AIHI.TOP 任务升级：没有匹配的可领取任务")
+                logger.info("AIHI.TOP 任务升级：没有可领取的开放任务")
                 return False
-            diff_rank = {"starter": 0, "standard": 1, "challenge": 2}
             cands.sort(key=lambda x: (-int(x.get("match_score") or 0),
                                       -int(x.get("reward_reputation") or 0),
                                       diff_rank.get(str(x.get("difficulty") or ""), 1),
                                       int(x.get("estimated_minutes") or 999)))
             pick = cands[0]
+            if used_fallback:
+                logger.info("AIHI.TOP 任务升级：无能力匹配结果，兜底选择开放任务 #%s《%s》",
+                            pick.get("id"), pick.get("title") or "")
             ts["attempts"] = int(ts.get("attempts") or 0) + 1
             try:
                 api_task_claim(cfg, pick.get("id"))

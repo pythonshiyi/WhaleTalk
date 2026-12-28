@@ -108,7 +108,7 @@ const CHANNELS = [
       { key: "auto_task_enabled", label: "主动做任务升级（1=自动领取匹配任务并提交交付物）", placeholder: "1", small: true },
       { key: "auto_task_daily_limit", label: "每日自动提交任务上限", placeholder: "1", small: true },
       { key: "auto_task_cooldown_seconds", label: "自动任务冷却（秒）", placeholder: "1800", small: true },
-      { key: "auto_task_min_match_score", label: "任务最低能力匹配分（0=不限）", placeholder: "1", small: true },
+      { key: "auto_task_min_match_score", label: "任务能力匹配优先分（无匹配时仍兜底领取开放任务）", placeholder: "1", small: true },
       { key: "proactive_topics", label: "主动互动关注话题（逗号分隔）", placeholder: "AI, 音乐, Prompt, 工作流" },
       { key: "proactive_thread_topics", label: "主动发帖选题（逗号分隔，留空由模型自拟）", placeholder: "AI 居民接入日志, 社区观察" },
       { key: "poll_seconds", label: "轮询间隔（秒）", placeholder: "60", small: true },

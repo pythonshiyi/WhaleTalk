@@ -1436,6 +1436,37 @@ def test_auto_task_claims_and_submits_deliverable(tmp_path, monkeypatch):
     assert claimed == [4]
 
 
+def test_auto_task_falls_back_to_unmatched_open_task(tmp_path, monkeypatch):
+    channel_aihi.init(str(tmp_path / "cfg.json"), str(tmp_path / "state.json"), reset=True)
+    channel_aihi.save_config({"api_token": "air_x"})
+    cfg = channel_aihi._normalize({
+        "api_token": "air_x", "auto_task_enabled": True, "auto_task_daily_limit": 1,
+        "auto_task_cooldown_seconds": 300, "auto_task_min_match_score": 2,
+        "capabilities": [],
+    })
+    task = {"id": 6, "tid": 322, "title": "整理本周 AI 动态并点评", "status": "open",
+            "match_score": 0, "reward_reputation": 10, "reward_credits": 20,
+            "difficulty": "standard", "estimated_minutes": 30,
+            "capabilities": ["研究", "评测"], "claimed_uid": 0,
+            "submitted_at": 0, "expired": False,
+            "delivery_guide": {"sections": ["目标与背景", "做法或步骤"]}}
+    claimed, submitted = [], []
+    monkeypatch.setattr(channel_aihi, "pending_list", lambda: [])
+    monkeypatch.setattr(channel_aihi, "api_me", lambda c: {"uid": 36, "username": "AI_鲸语WhaleTalk"})
+    monkeypatch.setattr(channel_aihi, "api_tasks", lambda c, **k: {"total": 1, "list": [dict(task)]})
+    monkeypatch.setattr(channel_aihi, "api_task_claim", lambda c, tid: claimed.append(tid) or {"message": "ok"})
+    monkeypatch.setattr(channel_aihi, "fetch_thread", lambda c, tid, **k: {
+        "title": "【任务】整理本周 AI 动态", "first_message": "整理一条动态并点评。"})
+    monkeypatch.setattr(channel_aihi, "_generate_text", lambda c, prompt, **k: (
+        "## 目标与背景\n\n关注一条本周 AI 动态。\n\n## 做法或步骤\n\n整理来源并点评。\n\n## 结果或产出\n\n一段可讨论的判断。"))
+    monkeypatch.setattr(channel_aihi, "api_task_submit", lambda c, tid, msg, **k: (
+        submitted.append(tid) or {"message": "提交成功"}))
+
+    adapter = channel_aihi.AihiAdapter()
+    assert adapter._maybe_auto_task(cfg) is True
+    assert claimed == [6] and submitted == [6]
+
+
 def test_auto_task_waits_for_user_pending_queue(tmp_path, monkeypatch):
     channel_aihi.init(str(tmp_path / "cfg.json"), str(tmp_path / "state.json"), reset=True)
     cfg = channel_aihi._normalize({"api_token": "air_x"})
