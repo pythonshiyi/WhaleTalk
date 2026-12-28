@@ -171,8 +171,12 @@ class _WxMock:
         self.calls = []
         self.fail_update = False
         self.fail_get = False
+        self.fail_delete = set()
+        self.fail_pub_delete = set()
         self.mode = "ok"
         self.drafts = {}
+        self.deleted_drafts = []
+        self.deleted_published = []
 
     def _store(self, media_id, article):
         self.drafts[media_id] = {
@@ -201,6 +205,19 @@ class _WxMock:
             if isinstance(article, list):
                 article = article[0] if article else {}
             self._store((body or {}).get("media_id") or "mid_1", article)
+            return {"errcode": 0}
+        if path == "/cgi-bin/draft/delete":
+            mid = (body or {}).get("media_id")
+            if mid in self.fail_delete:
+                raise m_mod.WxError(40007, "invalid media_id")
+            self.deleted_drafts.append(mid)
+            self.drafts.pop(mid, None)
+            return {"errcode": 0}
+        if path == "/cgi-bin/freepublish/delete":
+            aid = (body or {}).get("article_id")
+            if aid in self.fail_pub_delete:
+                raise m_mod.WxError(40007, "invalid article_id")
+            self.deleted_published.append((aid, (body or {}).get("index")))
             return {"errcode": 0}
         if path == "/cgi-bin/draft/get":
             if self.fail_get:
@@ -861,6 +878,69 @@ def test_cover_template_setting_and_list_action(m):
         assert m._load_settings()["default_cover_template"] == "waves"
     finally:
         m.action_save_settings(None, {"default_cover_template": "gradient"})
+
+
+# ── v3.4：批量管理（本地文章 / 草稿箱 / 已发布） ─────────────
+
+def test_batch_delete_local_articles(m):
+    ids = [m.action_save_article(None, {"title": "批量删本地%d" % i, "content": "正文%d" % i})["article"]["id"] for i in range(3)]
+    r = m.action_batch_delete_articles(None, {"ids": ids[:2] + ["missing_id", ids[0]]})
+    assert r["deleted_count"] == 2 and r["failed_count"] == 1 and r["ok"] is True
+    assert r["failed"][0]["id"] == "missing_id"
+    remaining = [a["id"] for a in m._list_articles_sorted()]
+    assert ids[2] in remaining and ids[0] not in remaining and ids[1] not in remaining
+    assert not os.path.exists(m._article_path(ids[0])) and not os.path.exists(m._article_path(ids[1]))
+    assert m.action_batch_delete_articles(None, {"ids": []})["ok"] is False
+    assert m.action_batch_delete_articles(None, {"ids": "not-a-list"})["ok"] is False
+    # 支持逗号分隔字符串
+    r2 = m.action_batch_delete_articles(None, {"ids": ids[2]})
+    assert r2["deleted_count"] == 1 and r2["ok"] is True
+    assert not any(a["id"] == ids[2] for a in m._list_articles_sorted())
+
+
+def test_batch_delete_drafts_unlinks_local_and_reports_failures(m, wx):
+    a1 = m.action_save_article(None, {"title": "草稿甲", "content": "正文"})["article"]
+    a2 = m.action_save_article(None, {"title": "草稿乙", "content": "正文"})["article"]
+    for art, mid in ((a1, "mid_a"), (a2, "mid_b")):
+        rec = m._load_article(art["id"])
+        rec["media_id"] = mid
+        rec["status"] = "wechat_draft"
+        m._save_article(rec)
+    wx.fail_delete.add("mid_bad")
+    r = m.action_batch_delete_drafts(None, {"media_ids": ["mid_a", "mid_b", "mid_bad", "mid_b"]})
+    assert r["ok"] is False and r["deleted_count"] == 2 and r["failed_count"] == 1
+    # mid_b 重复被去重只调用一次；mid_bad 失败不影响其余
+    assert [f["media_id"] for f in r["failed"]] == ["mid_bad"]
+    assert wx.deleted_drafts == ["mid_a", "mid_b"]
+    assert r["failed"][0]["code"] == 40007
+    la1, la2 = m._load_article(a1["id"]), m._load_article(a2["id"])
+    assert la1["media_id"] == "" and la1["status"] == "local"
+    assert la2["media_id"] == "" and la2["status"] == "local"
+    # 全部成功时 ok=True；空列表/非法参数报错
+    wx.fail_delete.clear()
+    a3 = m.action_save_article(None, {"title": "草稿丙", "content": "正文"})["article"]
+    rec = m._load_article(a3["id"]); rec["media_id"] = "mid_c"; rec["status"] = "wechat_draft"; m._save_article(rec)
+    r2 = m.action_batch_delete_drafts(None, {"media_ids": "mid_c"})
+    assert r2["ok"] is True and r2["deleted_count"] == 1
+    assert m.action_batch_delete_drafts(None, {"media_ids": []})["ok"] is False
+    assert m.action_batch_delete_drafts(None, {"media_ids": 123})["ok"] is False
+
+
+def test_batch_delete_published(m, wx):
+    wx.fail_pub_delete.add("bad_art")
+    r = m.action_batch_delete_published(None, {"items": [
+        {"article_id": "art_1", "index": 1}, {"article_id": "art_1", "index": 2},
+        {"article_id": "bad_art", "index": 1}, {"article_id": "art_1", "index": 1},
+    ]})
+    assert r["ok"] is False and r["deleted_count"] == 2 and r["failed_count"] == 1
+    assert wx.deleted_published == [("art_1", 1), ("art_1", 2)]
+    assert r["failed"][0]["article_id"] == "bad_art" and r["failed"][0]["code"] == 40007
+    wx.fail_pub_delete.clear()
+    r2 = m.action_batch_delete_published(None, {"article_ids": "art_2, art_3"})
+    assert r2["ok"] is True and r2["deleted_count"] == 2
+    assert ("art_2", 1) in wx.deleted_published and ("art_3", 1) in wx.deleted_published
+    assert m.action_batch_delete_published(None, {"items": []})["ok"] is False
+    assert m.action_batch_delete_published(None, {"items": "bad"})["ok"] is False
 
 
 def test_wrap_lines_keeps_chars_and_ellipsis(m):

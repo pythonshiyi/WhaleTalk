@@ -145,3 +145,12 @@ button, input, select, textarea { font-family: inherit; }
 .cover-tpl-sw { display: block; height: 34px; border-radius: 5px; border: 1px solid rgba(15, 23, 42, .08); }
 .cover-tpl-name { font-size: 12px; color: #1f2937; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cover-tpl-desc { min-height: 18px; }
+
+/* v3.4: 批量管理（本地文章 / 草稿箱 / 已发布） */
+.batch-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 5px 7px; margin-bottom: 6px; border: 1px dashed #cbd5e1; border-radius: 8px; background: #f8fafc; font-size: 12px; }
+.batch-bar .batch-all { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; color: #374151; white-space: nowrap; }
+.batch-bar .hint { flex: 1; min-width: 48px; }
+.batch-bar .btn { margin-left: auto; }
+.batch-bar .btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn.on { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
+.sel-cb { width: 14px; height: 14px; margin: 0 4px 0 0; vertical-align: -2px; cursor: pointer; accent-color: #2563eb; }

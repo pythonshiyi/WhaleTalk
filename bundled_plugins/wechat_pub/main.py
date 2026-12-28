@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""公众号编辑器与发布助手 v3.3（wechat_pub）。
+"""公众号编辑器与发布助手 v3.4（wechat_pub）。
 
 定位：接收已经写好的文章 → 确定性 Markdown→公众号内联样式 HTML 排版 → 本地保存/版本
 → 图片与封面 → 公众号草稿箱（新增/更新/列表/删除）→ 发布前体检 → 用户确认后发布。
@@ -58,7 +58,7 @@ WX_API = "https://api.weixin.qq.com"
 MAX_HTML_CHARS = 20000
 MAX_TITLE_CHARS = 64
 MAX_DIGEST_CHARS = 120
-VERSION = "3.3.0"
+VERSION = "3.4.0"
 
 _IO_LOCK = threading.RLock()
 _LOG_LOCK = threading.Lock()
@@ -1747,23 +1747,60 @@ def action_save_article(ctx, args):
     return {"ok": True, "is_new": is_new, "article": _article_full(art, s)}
 
 
-@plugin.action("delete_article")
-@_guard
-def action_delete_article(ctx, args):
-    aid = str(args.get("id") or "").strip()
+def _delete_local_article_file(aid):
     p = _article_path(aid)
     if not p or not os.path.exists(p):
-        return {"ok": False, "error": "文章不存在"}
-    try:
-        os.remove(p)
-    except OSError as e:
-        return {"ok": False, "error": str(e)}
+        raise FileNotFoundError("文章不存在")
+    os.remove(p)
     cp = os.path.join(COVER_DIR, aid + ".png")
     if os.path.exists(cp):
         with contextlib.suppress(OSError):
             os.remove(cp)
+
+
+@plugin.action("delete_article")
+@_guard
+def action_delete_article(ctx, args):
+    aid = str(args.get("id") or "").strip()
+    try:
+        _delete_local_article_file(aid)
+    except FileNotFoundError:
+        return {"ok": False, "error": "文章不存在"}
+    except OSError as e:
+        return {"ok": False, "error": str(e)}
     _log(ctx, "删除文章：%s" % aid)
     return {"ok": True}
+
+
+@plugin.action("batch_delete_articles")
+@_guard
+def action_batch_delete_articles(ctx, args):
+    """批量删除本地文章（不清公众号草稿/已发布内容）。"""
+    raw = args.get("ids") or args.get("id") or []
+    if isinstance(raw, str):
+        raw = [x.strip() for x in raw.split(",") if x.strip()]
+    if not isinstance(raw, (list, tuple)):
+        return {"ok": False, "error": "ids 必须是文章 id 数组"}
+    ids = []
+    for x in raw:
+        x = str(x or "").strip()
+        if x and x not in ids:
+            ids.append(x)
+    if not ids:
+        return {"ok": False, "error": "请选择要删除的文章"}
+    ids = ids[:200]
+    deleted, failed = [], []
+    for aid in ids:
+        try:
+            _delete_local_article_file(aid)
+            deleted.append(aid)
+        except Exception as e:  # noqa: BLE001
+            failed.append({"id": aid, "error": str(e)})
+    if deleted:
+        _log(ctx, "批量删除本地文章 %d 篇" % len(deleted))
+    return {"ok": len(deleted) > 0 or not failed, "deleted_count": len(deleted),
+            "deleted": deleted, "failed": failed,
+            "failed_count": len(failed)}
 
 
 @plugin.action("list_versions")
@@ -2092,6 +2129,19 @@ def action_draft_list(ctx, args):
     return {"ok": True, "total_count": data["total_count"], "items": data["items"]}
 
 
+def _unlink_local_draft(media_id):
+    """草稿删除后解除本地文章关联（本地文章保留）。"""
+    linked = []
+    for a in _list_articles_sorted():
+        if a.get("media_id") == media_id:
+            a["media_id"] = ""
+            a["dirty"] = False
+            a["status"] = "local" if a.get("status") == "wechat_draft" else a.get("status")
+            _save_article(a)
+            linked.append(a.get("id"))
+    return linked
+
+
 @plugin.action("draft_delete")
 @_guard
 def action_draft_delete(ctx, args):
@@ -2099,14 +2149,44 @@ def action_draft_delete(ctx, args):
     if not mid:
         return {"ok": False, "error": "media_id 必填"}
     _wx_call("/cgi-bin/draft/delete", body={"media_id": mid})
-    for a in _list_articles_sorted():
-        if a.get("media_id") == mid:
-            a["media_id"] = ""
-            a["status"] = "local" if a.get("status") == "wechat_draft" else a.get("status")
-            _save_article(a)
-            break
+    _unlink_local_draft(mid)
     _log(ctx, "删除草稿：%s" % mid)
     return {"ok": True}
+
+
+@plugin.action("batch_delete_drafts")
+@_guard
+def action_batch_delete_drafts(ctx, args):
+    """批量删除公众号草稿（逐条调用 draft/delete，单个失败不影响其余，返回汇总）。"""
+    raw = args.get("media_ids") or args.get("media_id") or []
+    if isinstance(raw, str):
+        raw = [x.strip() for x in re.split(r"[,，\s]+", raw) if x.strip()]
+    if not isinstance(raw, (list, tuple)):
+        return {"ok": False, "error": "media_ids 必须是草稿 media_id 数组"}
+    mids = []
+    for x in raw:
+        x = str(x or "").strip()
+        if x and x not in mids:
+            mids.append(x)
+    if not mids:
+        return {"ok": False, "error": "请选择要删除的草稿"}
+    mids = mids[:50]
+    deleted, failed = [], []
+    for mid in mids:
+        try:
+            _wx_call("/cgi-bin/draft/delete", body={"media_id": mid})
+            deleted.append(mid)
+            _unlink_local_draft(mid)
+        except WxError as e:
+            failed.append({"media_id": mid, "code": int(getattr(e, "code", -1)),
+                           "error": "%s：%s" % (getattr(e, "code", "?"), getattr(e, "msg", str(e)))})
+        except Exception as e:  # noqa: BLE001
+            failed.append({"media_id": mid, "error": "%s: %s" % (type(e).__name__, e)})
+    if deleted:
+        _log(ctx, "批量删除草稿 %d 篇（失败 %d 篇）" % (len(deleted), len(failed)))
+    return {"ok": len(failed) == 0, "deleted_count": len(deleted), "deleted": deleted,
+            "failed": failed, "failed_count": len(failed),
+            "error": ("有 %d 篇草稿删除失败：%s" % (len(failed), failed[0]["error"])) if failed else ""}
 
 
 @plugin.action("publish_list")
@@ -2137,6 +2217,52 @@ def action_publish_delete(ctx, args):
     _wx_call("/cgi-bin/freepublish/delete", body={"article_id": article_id, "index": idx})
     _log(ctx, "删除已发布文章：%s" % article_id)
     return {"ok": True}
+
+
+@plugin.action("batch_delete_published")
+@_guard
+def action_batch_delete_published(ctx, args):
+    """批量删除已发布文章（逐条 freepublish/delete，返回汇总）。"""
+    raw = args.get("items")
+    if raw is None and args.get("article_ids"):
+        raw = [{"article_id": x, "index": 1} for x in (
+            re.split(r"[,，\s]+", args.get("article_ids")) if isinstance(args.get("article_ids"), str) else args.get("article_ids"))]
+    if not isinstance(raw, (list, tuple)):
+        return {"ok": False, "error": "items 必须是 [{article_id, index}] 数组"}
+    targets, seen = [], set()
+    for it in raw[:50]:
+        if isinstance(it, dict):
+            aid = str(it.get("article_id") or "").strip()
+            try:
+                idx = int(it.get("index") or 1)
+            except (TypeError, ValueError):
+                idx = 1
+        else:
+            aid, idx = str(it or "").strip(), 1
+        if not aid or (aid, idx) in seen:
+            continue
+        seen.add((aid, idx))
+        targets.append({"article_id": aid, "index": idx})
+    if not targets:
+        return {"ok": False, "error": "请选择要删除的已发布文章"}
+    deleted, failed = [], []
+    for t in targets:
+        try:
+            _wx_call("/cgi-bin/freepublish/delete",
+                     body={"article_id": t["article_id"], "index": t["index"]})
+            deleted.append(t)
+        except WxError as e:
+            failed.append({"article_id": t["article_id"], "index": t["index"],
+                           "code": int(getattr(e, "code", -1)),
+                           "error": "%s：%s" % (getattr(e, "code", "?"), getattr(e, "msg", str(e)))})
+        except Exception as e:  # noqa: BLE001
+            failed.append({"article_id": t["article_id"], "index": t["index"],
+                           "error": "%s: %s" % (type(e).__name__, e)})
+    if deleted:
+        _log(ctx, "批量删除已发布文章 %d 篇（失败 %d 篇）" % (len(deleted), len(failed)))
+    return {"ok": len(failed) == 0, "deleted_count": len(deleted), "deleted": deleted,
+            "failed": failed, "failed_count": len(failed),
+            "error": ("有 %d 篇删除失败：%s" % (len(failed), failed[0]["error"])) if failed else ""}
 
 
 @plugin.action("material_count")

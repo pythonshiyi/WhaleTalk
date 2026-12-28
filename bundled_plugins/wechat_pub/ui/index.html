@@ -30,6 +30,7 @@
         <div class="side-tools">
           <input id="searchInput" class="input search" placeholder="搜索标题/摘要…">
           <button id="btnImport" class="btn tiny" type="button">导入文件</button>
+          <button id="btnLocalBatch" class="btn tiny" type="button" title="批量删除本地文章">批量</button>
           <input id="importFile" type="file" class="hidden" accept=".md,.markdown,.txt,.html,.htm,.json">
           <input id="imageFile" type="file" class="hidden" accept="image/*">
           <input id="coverFile" type="file" class="hidden" accept="image/*">
@@ -40,18 +41,33 @@
           <button class="chip" data-filter="wechat_draft" type="button">已存草稿</button>
           <button class="chip" data-filter="published" type="button">已发布</button>
         </div>
+        <div id="localBatchBar" class="batch-bar hidden">
+          <label class="batch-all"><input id="localSelAll" type="checkbox"> 全选</label>
+          <span id="localSelCount" class="hint">已选 0 篇</span>
+          <button id="btnLocalBatchDel" class="btn tiny danger" type="button">删除选中</button>
+        </div>
         <div class="side-head"><span class="hint">文章列表</span><span id="countTag" class="hint">0 篇</span></div>
         <div id="articleList" class="article-list"></div>
       </div>
       <div id="paneDrafts" class="side-pane hidden">
         <div class="side-head"><span class="hint">公众号草稿箱</span><span id="draftCount" class="hint"></span>
           <button id="btnDraftRefresh" class="btn tiny" type="button">刷新</button></div>
+        <div id="draftBatchBar" class="batch-bar">
+          <label class="batch-all"><input id="draftSelAll" type="checkbox"> 全选</label>
+          <span id="draftSelCount" class="hint">已选 0 篇</span>
+          <button id="btnDraftBatchDel" class="btn tiny danger" type="button">批量删除</button>
+        </div>
         <div id="draftList" class="article-list"></div>
         <button id="btnDraftMore" class="btn tiny hidden more-btn" type="button">加载更多</button>
       </div>
       <div id="panePublished" class="side-pane hidden">
         <div class="side-head"><span class="hint">已发布</span><span id="pubCount" class="hint"></span>
           <button id="btnPubRefresh" class="btn tiny" type="button">刷新</button></div>
+        <div id="pubBatchBar" class="batch-bar">
+          <label class="batch-all"><input id="pubSelAll" type="checkbox"> 全选</label>
+          <span id="pubSelCount" class="hint">已选 0 篇</span>
+          <button id="btnPubBatchDel" class="btn tiny danger" type="button">批量删除</button>
+        </div>
         <div id="publishedList" class="article-list"></div>
         <button id="btnPubMore" class="btn tiny hidden more-btn" type="button">加载更多</button>
       </div>

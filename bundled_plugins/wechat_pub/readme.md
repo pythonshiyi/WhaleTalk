@@ -1,4 +1,4 @@
-# 公众号排版与发布（wechat_pub）v3.3.0 · 鲸语自带插件
+# 公众号排版与发布（wechat_pub）v3.4.0 · 鲸语自带插件
 
 鲸语内置插件（`bundled_plugins/wechat_pub`，随主仓库分发，只可停用不可卸载）的「AI 编辑辅助」：接收**已经写好的文章**，以编辑器方式完成 Markdown 编辑 → 确定性排版 → 本地保存/版本 → 图片与封面 → 公众号草稿箱 → 发布前体检 → 用户确认后发布。
 
@@ -18,7 +18,7 @@
 - **草稿箱同步**：`create_draft` 新建草稿（`draft/add`）；已有草稿再次保存自动走 `draft/update`，不重复建草稿；更新前读取 `draft/get` 与上次同步基线比对，**公众号后台被手工修改时默认拒绝覆盖**并返回 `needs_force=true`（界面可选覆盖 / 另存为新草稿 / 取消；接口传 `force=true` 覆盖或 `force_new=true` 另存）；`media_id` 失效（40007）自动降级新建。
 - **发布前体检（确定性）**：标题 ≤64、摘要 ≤120、正文 HTML ≤20000 字符、正文非空/标题非空、本地图片存在且允许上传、封面存在/可自动生成、清理不兼容标签提示、外链图片提示；只检查平台限制与产物完整性，不做写作评价。
 - **发布**：`publish` 必须显式 `confirm=true`，否则只返回体检结果、不调用微信接口；确认后按需同步最新内容到草稿，再 `freepublish/submit`，`publish_status` 刷新并回写 `publish_id / article_id / article_url / 状态`。
-- **草稿箱 / 已发布管理**：列表（自动关联本地文章）、删除；素材计数。
+- **草稿箱 / 已发布 / 本地文章批量管理**：三个列表均支持复选、全选与批量删除。草稿箱批量删除逐条 `draft/delete`（单条失败不影响其余并返回成功/失败汇总），删除后自动解除本地关联；已发布批量删除按 `article_id + index` 逐条 `freepublish/delete`；本地文章工具栏「批量」模式可一次删除多篇本地记录与封面缓存（不影响公众号内容）。列表仍自动关联本地文章，另有素材计数。
 - **导入导出**：导出 `.md`（front matter 用 JSON 字符串转义，标题/摘要含冒号、引号、换行可无损再导入；文件名追加文章 id 避免同名覆盖）+ `.html`（当前文章主题）+ `.json` 备份；导入 `.md / .txt / .html / .json`（文件选择器直接传文本，无需先放进工作区）；导出目录强制限制在工作区内。
 - **可观测**：`ctx.log` + 运行日志缓冲（最近 200 条）。
 
@@ -94,7 +94,10 @@ v2 旧配置键（字数/受众/文风/风格卡/审稿/调研/定时写作等�
 | `publish` | id, confirm=true（可带新正文/主题覆盖） | 体检 → 同步草稿 → `freepublish/submit` |
 | `publish_status` | id | `freepublish/get` 并回写状态 |
 | `draft_list` / `draft_delete` | offset,count / media_id | 草稿箱管理 |
+| `batch_delete_drafts` | media_ids[]（≤50） | 批量删除公众号草稿，逐条容错并返回 deleted/failed 汇总，自动解除本地关联 |
 | `publish_list` / `publish_delete` | offset,count / article_id,index | 已发布管理 |
+| `batch_delete_published` | items[{article_id,index}] 或 article_ids[]（≤50） | 批量删除已发布文章，逐条容错并返回汇总 |
+| `batch_delete_articles` | ids[]（≤200） | 批量删除本地文章与封面缓存（不影响公众号草稿/已发布） |
 | `material_count` | — | 素材计数 |
 | `export_article` / `import_article` | id / path | 导出 .md+.html+.json / 导入 |
 | `overview` / `status_report` / `logs` | limit | 观测 |

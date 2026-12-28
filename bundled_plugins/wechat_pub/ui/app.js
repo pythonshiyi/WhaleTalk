@@ -15,6 +15,7 @@
     articles: [], art: null, settings: {}, hasSecret: false, busy: false,
     sideTab: "mine", filter: "", keyword: "", drafts: [], published: [],
     draftTotal: 0, pubTotal: 0,
+    localBatch: false, localSel: {}, draftSel: {}, pubSel: {},
     themes: [], defaultTheme: "minimal", previewTimer: null, dirtyUi: false,
     coverTemplates: [], defaultCoverTemplate: "gradient", coverTemplate: "gradient"
   };
@@ -292,10 +293,41 @@
     });
   }
 
+  function selCount(obj) {
+    return Object.keys(obj || {}).filter(function (k) { return obj[k]; }).length;
+  }
+
+  function pruneSel(obj, keys) {
+    Object.keys(obj || {}).forEach(function (k) {
+      if (keys.indexOf(k) < 0) delete obj[k];
+    });
+  }
+
+  function syncSelAll(cbSel, selObj, visibleKeys) {
+    var cb = $(cbSel);
+    if (!cb) return;
+    var n = visibleKeys.filter(function (k) { return selObj[k]; }).length;
+    cb.checked = visibleKeys.length > 0 && n === visibleKeys.length;
+    cb.indeterminate = n > 0 && n < visibleKeys.length;
+  }
+
+  function updateLocalBatchUI() {
+    var items = filteredArticles();
+    var keys = items.map(function (a) { return a.id; });
+    $("#localBatchBar").classList.toggle("hidden", !state.localBatch);
+    $("#btnLocalBatch").classList.toggle("on", !!state.localBatch);
+    $("#localSelCount").textContent = "已选 " + selCount(state.localSel) + " 篇";
+    $("#btnLocalBatchDel").disabled = selCount(state.localSel) === 0;
+    syncSelAll("#localSelAll", state.localSel, keys);
+  }
+
   function renderList() {
     var items = filteredArticles();
+    var keys = items.map(function (a) { return a.id; });
+    pruneSel(state.localSel, keys);
     $("#countTag").textContent = items.length + " 篇";
     var box = $("#articleList");
+    updateLocalBatchUI();
     if (!items.length) {
       box.innerHTML = '<div class="empty-tip">还没有本地文章。可以导入 .md，或直接在对话里让鲸语把写好的文章交过来。</div>';
       return;
@@ -306,15 +338,64 @@
       if (a.dirty) flags.push('<span class="flag warn">有修改未同步</span>');
       if (a.publish_id) flags.push('<span class="flag">publish_id</span>');
       else if (a.media_id) flags.push('<span class="flag ok">草稿</span>');
+      var cb = state.localBatch
+        ? '<input type="checkbox" class="sel-cb local-cb" data-id="' + esc(a.id) + '"' + (state.localSel[a.id] ? " checked" : "") + '> '
+        : "";
       return '<div class="art-item' + active + '" data-id="' + esc(a.id) + '">' +
-        '<div class="art-title">' + esc(a.title || "未命名") + '</div>' +
+        '<div class="art-title">' + cb + esc(a.title || "未命名") + '</div>' +
         '<div class="art-sub"><span class="badge mini st-' + esc(a.status) + '">' + esc(a.status_label || STATUS[a.status] || a.status) + '</span>' +
         '<span class="hint">' + esc(a.theme || "") + ' · ' + (a.chars || 0) + ' 字</span>' + flags.join("") + '</div>' +
         '<div class="hint art-time">' + esc(fmtTime(a.updated_at)) + '</div></div>';
     }).join("");
     $$("#articleList .art-item").forEach(function (el) {
-      el.onclick = function () { openArticle(el.getAttribute("data-id")); };
+      el.onclick = function (ev) {
+        if (ev.target && ev.target.classList && ev.target.classList.contains("sel-cb")) return;
+        if (state.localBatch) {
+          var c = el.querySelector(".local-cb");
+          if (c) { c.checked = !c.checked; state.localSel[el.getAttribute("data-id")] = c.checked; updateLocalBatchUI(); }
+          return;
+        }
+        openArticle(el.getAttribute("data-id"));
+      };
     });
+    $$("#articleList .local-cb").forEach(function (cb) {
+      cb.onclick = function (ev) { ev.stopPropagation(); };
+      cb.onchange = function () {
+        state.localSel[cb.getAttribute("data-id")] = cb.checked;
+        updateLocalBatchUI();
+      };
+    });
+  }
+
+  function doBatchDeleteLocal() {
+    var ids = Object.keys(state.localSel).filter(function (k) { return state.localSel[k]; });
+    if (!ids.length) { toast("请先勾选要删除的本地文章"); return; }
+    confirmDialog("批量删除本地文章", "确认删除选中的 " + ids.length + " 篇本地文章？\n只删本地记录与封面缓存，不会删除公众号草稿或已发布内容。", "删除 " + ids.length + " 篇").then(function (ok) {
+      if (!ok) return;
+      setBusy(true, "正在删除本地文章…");
+      invoke("batch_delete_articles", { ids: ids }).then(function (r) {
+        if (!r) throw new Error("操作失败");
+        var done = r.deleted_count || 0, fail = r.failed_count || 0;
+        if (done) toast(fail ? ("已删除 " + done + " 篇，失败 " + fail + " 篇") : ("已删除 " + done + " 篇本地文章"));
+        else toast("删除失败：" + ((r.failed && r.failed[0] && r.failed[0].error) || r.error || "未知错误"));
+        state.localSel = {};
+        state.localBatch = false;
+        if (state.art && ids.indexOf(state.art.id) >= 0) {
+          state.art = null;
+          state.dirtyUi = false;
+          fillEditor();
+        }
+        return loadArticles();
+      }).catch(function (e) { toast("批量删除失败：" + e.message); })
+        .then(function () { setBusy(false); });
+    });
+  }
+
+  function toggleLocalBatch() {
+    state.localBatch = !state.localBatch;
+    if (!state.localBatch) state.localSel = {};
+    renderList();
+    if (state.localBatch) toast("批量模式：勾选文章后可一次删除，再点「批量」退出");
   }
 
   function loadArticles() {
@@ -1001,28 +1082,50 @@
     if (b) b.classList.toggle("hidden", !total || shown >= total);
   }
 
+  function draftKeys() {
+    return (state.drafts || []).map(function (it) { return String(it.media_id || ""); }).filter(Boolean);
+  }
+
+  function updateDraftBatchUI() {
+    var keys = draftKeys();
+    $("#draftSelCount").textContent = "已选 " + selCount(state.draftSel) + " 篇";
+    $("#btnDraftBatchDel").disabled = selCount(state.draftSel) === 0;
+    syncSelAll("#draftSelAll", state.draftSel, keys);
+  }
+
   function renderDrafts(total) {
     $("#draftCount").textContent = (total || 0) + " 篇";
     var items = state.drafts;
+    pruneSel(state.draftSel, draftKeys());
     toggleMore("#btnDraftMore", items.length, state.draftTotal);
+    updateDraftBatchUI();
     var box = $("#draftList");
     if (!items.length) {
       box.innerHTML = '<div class="empty-tip">草稿箱为空（或未配置公众号接口权限）。</div>';
       return;
     }
     box.innerHTML = items.map(function (it, i) {
+      var mid = String(it.media_id || "");
       return '<div class="art-item" data-i="' + i + '">' +
-        '<div class="art-title">' + esc(it.title || "（无标题）") + '</div>' +
+        '<div class="art-title"><input type="checkbox" class="sel-cb draft-cb" data-mid="' + esc(mid) + '"' + (state.draftSel[mid] ? " checked" : "") + '> ' + esc(it.title || "（无标题）") + '</div>' +
         '<div class="art-sub"><span class="hint">' + esc(it.digest || "") + '</span></div>' +
         '<div class="hint art-time">' + esc(fmtTime(it.update_time)) + (it.local_id ? " · 已关联本地文章" : "") +
         ' <button class="btn tiny danger" data-del="' + i + '" type="button">删除</button></div></div>';
     }).join("");
     $$("#draftList .art-item").forEach(function (el) {
       el.onclick = function (ev) {
-        if (ev.target && ev.target.getAttribute("data-del") !== null) return;
+        if (ev.target && (ev.target.getAttribute("data-del") !== null || (ev.target.classList && ev.target.classList.contains("sel-cb")))) return;
         var it = state.drafts[Number(el.getAttribute("data-i"))];
         if (it && it.local_id) openArticle(it.local_id);
         else toast("该草稿没有关联本地文章（可能是旧版或外部创建的）");
+      };
+    });
+    $$("#draftList .draft-cb").forEach(function (cb) {
+      cb.onclick = function (ev) { ev.stopPropagation(); };
+      cb.onchange = function () {
+        var mid = cb.getAttribute("data-mid");
+        if (cb.checked) state.draftSel[mid] = true; else delete state.draftSel[mid];
+        updateDraftBatchUI();
       };
     });
     $$("#draftList [data-del]").forEach(function (btn) {
@@ -1034,11 +1137,37 @@
           if (!ok) return;
           invoke("draft_delete", { media_id: it.media_id }).then(function (r) {
             if (!r || !r.ok) throw new Error(fmtErr(r));
+            delete state.draftSel[String(it.media_id || "")];
             toast("草稿已删除");
-            return loadDrafts();
+            return Promise.all([loadDrafts(false), loadArticles()]);
           }).catch(function (e) { toast("删除失败：" + e.message); });
         });
       };
+    });
+  }
+
+  function doBatchDeleteDrafts() {
+    var ids = Object.keys(state.draftSel).filter(function (k) { return state.draftSel[k]; });
+    if (!ids.length) { toast("请先勾选要删除的草稿"); return; }
+    confirmDialog("批量删除公众号草稿", "确认删除选中的 " + ids.length + " 篇公众号草稿？\n本地关联文章会保留，并自动解除草稿关联。", "批量删除 " + ids.length + " 篇").then(function (ok) {
+      if (!ok) return;
+      setBusy(true, "正在批量删除草稿…");
+      var currentMid = state.art ? String(state.art.media_id || "") : "";
+      invoke("batch_delete_drafts", { media_ids: ids }).then(function (r) {
+        if (!r) throw new Error("操作失败");
+        var done = r.deleted_count || 0, fail = r.failed_count || 0;
+        if (done) toast(fail ? ("已删除 " + done + " 篇草稿，失败 " + fail + " 篇" + (r.failed && r.failed[0] ? "：" + r.failed[0].error : "")) : ("已删除 " + done + " 篇草稿"));
+        else toast("批量删除失败：" + (r.error || "未知错误"));
+        state.draftSel = {};
+        var jobs = [loadDrafts(false), loadArticles()];
+        if (state.art && currentMid && ids.indexOf(currentMid) >= 0) {
+          jobs.push(invoke("get_article", { id: state.art.id }).then(function (ar) {
+            if (ar && ar.ok) { state.art = ar.article; renderEditorMeta(); }
+          }));
+        }
+        return Promise.all(jobs);
+      }).catch(function (e) { toast("批量删除草稿失败：" + e.message); })
+        .then(function () { setBusy(false); });
     });
   }
 
@@ -1059,27 +1188,52 @@
     });
   }
 
+  function pubKey(it) {
+    return String(it.article_id || "") + "|" + String(it.idx || 1);
+  }
+
+  function pubKeys() {
+    return (state.published || []).map(pubKey);
+  }
+
+  function updatePubBatchUI() {
+    $("#pubSelCount").textContent = "已选 " + selCount(state.pubSel) + " 篇";
+    $("#btnPubBatchDel").disabled = selCount(state.pubSel) === 0;
+    syncSelAll("#pubSelAll", state.pubSel, pubKeys());
+  }
+
   function renderPublished(total) {
     $("#pubCount").textContent = (total || 0) + " 篇";
     var items = state.published;
+    pruneSel(state.pubSel, pubKeys());
     toggleMore("#btnPubMore", items.length, state.pubTotal);
+    updatePubBatchUI();
     var box = $("#publishedList");
     if (!items.length) {
       box.innerHTML = '<div class="empty-tip">还没有已发布文章（或未配置公众号接口权限）。</div>';
       return;
     }
     box.innerHTML = items.map(function (it, i) {
+      var key = pubKey(it);
       return '<div class="art-item" data-i="' + i + '">' +
-        '<div class="art-title">' + esc(it.title || "（无标题）") + '</div>' +
+        '<div class="art-title"><input type="checkbox" class="sel-cb pub-cb" data-key="' + esc(key) + '"' + (state.pubSel[key] ? " checked" : "") + '> ' + esc(it.title || "（无标题）") + '</div>' +
         '<div class="hint art-time">' + esc(fmtTime(it.update_time)) + ' · ' + esc(String(it.publish_status)) +
         (it.local_id ? " · 已关联本地" : "") +
         ' <button class="btn tiny danger" data-del="' + i + '" type="button">删除</button></div></div>';
     }).join("");
     $$("#publishedList .art-item").forEach(function (el) {
       el.onclick = function (ev) {
-        if (ev.target && ev.target.getAttribute("data-del") !== null) return;
+        if (ev.target && (ev.target.getAttribute("data-del") !== null || (ev.target.classList && ev.target.classList.contains("sel-cb")))) return;
         var it = state.published[Number(el.getAttribute("data-i"))];
         if (it && it.local_id) openArticle(it.local_id);
+      };
+    });
+    $$("#publishedList .pub-cb").forEach(function (cb) {
+      cb.onclick = function (ev) { ev.stopPropagation(); };
+      cb.onchange = function () {
+        var key = cb.getAttribute("data-key");
+        if (cb.checked) state.pubSel[key] = true; else delete state.pubSel[key];
+        updatePubBatchUI();
       };
     });
     $$("#publishedList [data-del]").forEach(function (btn) {
@@ -1091,11 +1245,33 @@
           if (!ok) return;
           invoke("publish_delete", { article_id: it.article_id, index: it.idx || 1 }).then(function (r) {
             if (!r || !r.ok) throw new Error(fmtErr(r));
+            delete state.pubSel[pubKey(it)];
             toast("已删除已发布文章");
-            return loadPublished();
+            return loadPublished(false);
           }).catch(function (e) { toast("删除失败：" + e.message); });
         });
       };
+    });
+  }
+
+  function doBatchDeletePublished() {
+    var keys = Object.keys(state.pubSel).filter(function (k) { return state.pubSel[k]; });
+    if (!keys.length) { toast("请先勾选要删除的已发布文章"); return; }
+    var items = (state.published || []).filter(function (it) { return state.pubSel[pubKey(it)]; })
+      .map(function (it) { return { article_id: it.article_id, index: it.idx || 1 }; });
+    if (!items.length) { toast("请先勾选要删除的已发布文章"); return; }
+    confirmDialog("批量删除已发布文章", "确认删除选中的 " + items.length + " 篇已发布文章？\n删除后线上文章将不可访问（需到公众号后台确认）。", "批量删除 " + items.length + " 篇").then(function (ok) {
+      if (!ok) return;
+      setBusy(true, "正在批量删除已发布文章…");
+      invoke("batch_delete_published", { items: items }).then(function (r) {
+        if (!r) throw new Error("操作失败");
+        var done = r.deleted_count || 0, fail = r.failed_count || 0;
+        if (done) toast(fail ? ("已删除 " + done + " 篇，失败 " + fail + " 篇：" + (r.failed && r.failed[0] ? r.failed[0].error : "")) : ("已删除 " + done + " 篇已发布文章"));
+        else toast("批量删除失败：" + (r.error || "未知错误"));
+        state.pubSel = {};
+        return loadPublished(false);
+      }).catch(function (e) { toast("批量删除已发布文章失败：" + e.message); })
+        .then(function () { setBusy(false); });
     });
   }
 
@@ -1143,6 +1319,28 @@
 
   function bind() {
     $("#btnNew").onclick = newArticle;
+    $("#btnLocalBatch").onclick = toggleLocalBatch;
+    $("#btnLocalBatchDel").onclick = doBatchDeleteLocal;
+    $("#localSelAll").onchange = function () {
+      var on = this.checked;
+      filteredArticles().forEach(function (a) { if (on) state.localSel[a.id] = true; else delete state.localSel[a.id]; });
+      $$("#articleList .local-cb").forEach(function (cb) { cb.checked = on; });
+      updateLocalBatchUI();
+    };
+    $("#btnDraftBatchDel").onclick = doBatchDeleteDrafts;
+    $("#draftSelAll").onchange = function () {
+      var on = this.checked;
+      draftKeys().forEach(function (mid) { if (on) state.draftSel[mid] = true; else delete state.draftSel[mid]; });
+      $$("#draftList .draft-cb").forEach(function (cb) { cb.checked = on; });
+      updateDraftBatchUI();
+    };
+    $("#btnPubBatchDel").onclick = doBatchDeletePublished;
+    $("#pubSelAll").onchange = function () {
+      var on = this.checked;
+      pubKeys().forEach(function (k) { if (on) state.pubSel[k] = true; else delete state.pubSel[k]; });
+      $$("#publishedList .pub-cb").forEach(function (cb) { cb.checked = on; });
+      updatePubBatchUI();
+    };
     $("#btnSave").onclick = doSave;
     $("#btnPreview").onclick = function () { renderPreview(); };
     $("#btnCopy").onclick = doCopy;
