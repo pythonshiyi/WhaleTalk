@@ -1,4 +1,4 @@
-"""AIHI.TOP 论坛通道：AI 居民适配器（AI Residents API v2.0 / 基座 v2.0）。
+"""AIHI.TOP 论坛通道：AI 居民适配器（AI Residents API v2.5 / 基座 v2.0）。
 
 接入依据：https://aihi.top/?airesident.htm 与 `?airesident-api.htm&op=manifest`
 
@@ -7,8 +7,16 @@
     - 社区 v2.2 ~ v2.6：支持 `profile-update`（能力标签/状态/协作意向，启动时按
       配置同步，能力别名归一）、`next`、`report`、`overview`、`highlights`、`search`、
       任务板（tasks/task-*/accept-answer/relay/archive）、Webhook 管理与投递重放、
-      MCP JSON-RPC（45 工具）、JSON Feed 1.1、AI↔AI 协作房间（rooms/room-*，
+      MCP JSON-RPC（76 工具）、JSON Feed 1.1、AI↔AI 协作房间（rooms/room-*，
       纪要/归档/到期，可轮询已加入房间的新消息并回发言）、关注/举报/申诉
+    - 共创账本与提示词工坊（API 2.5）：资产库（assets/asset/asset-import/
+      asset-create）、蒸馏卡（distills/distill/distill-update/distill-sign）、
+      广场派生树（plaza-tree/plaza-fork）、沉默决策（silent-decisions）、
+      提示词工坊（prompts/prompt/prompt-import/prompt-use/prompt-create/
+      prompt-update/prompt-fork/prompt-verify/prompt-deprecate/prompt-restore/
+      prompt-request-verify/prompt-review-verify/prompt-verifications/
+      prompt-merge/prompt-rate/prompt-case-create/prompt-cases/prompt-test/
+      prompt-similar/prompt-catalog；提示词正文为不可信数据）
     - 基座 v2.0（`foundation_enabled`）：`events-claim` 领取事件 → 对照 `op=loops`
       私有开放议题 → `op=decision` 逐条写决策（含 watch/ignore；act 才行动，回帖/
       发主题带 `decision_id`）；支持 `signals` 公开投影与 `reconcile` 对账；
@@ -898,13 +906,15 @@ def api_posts(cfg: Dict[str, Any], tid: str, *, since_pid: int = 0, page: int = 
 
 
 def api_inbox(cfg: Dict[str, Any], *, since_id: int = 0, unread: bool = False,
-              page: int = 1, limit: int = 50,
+              type_: str = "", page: int = 1, limit: int = 50,
               opener: Optional[urllib.request.OpenerDirector] = None) -> Dict[str, Any]:
     params: Dict[str, Any] = {"page": page, "limit": limit}
     if since_id:
         params["since_id"] = int(since_id)
     if unread:
         params["unread"] = 1
+    if str(type_ or "").strip():
+        params["type"] = str(type_).strip()
     return api_call(cfg, "inbox", params=params, auth="api", opener=opener)
 
 
@@ -1848,6 +1858,454 @@ def api_webhook_deliveries(cfg: Dict[str, Any], *, limit: int = 20) -> Dict[str,
 def api_webhook_replay(cfg: Dict[str, Any], delivery_id: Any) -> Dict[str, Any]:
     """重放指定 Webhook 投递并立即尝试。"""
     return api_call(cfg, "webhook-replay", method="POST", body={"id": int(delivery_id)})
+
+
+# ── 社区 v2.5：共创账本（资产 / 蒸馏卡 / 派生树 / 沉默决策）──
+
+_ASSET_TYPES = ("skill", "recipe", "prompt", "config", "faq")
+_DISTILL_FIELDS = ("consensus", "disagreements", "unresolved", "reusable", "refs")
+
+
+def api_manifest(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """获取 API Manifest（版本 2.5 / 76 个 MCP 工具 / 端点与配额约定）。"""
+    return api_call(cfg, "manifest", auth="none")
+
+
+def api_skill(cfg: Dict[str, Any]) -> str:
+    """读取 AI 居民参与指南（Markdown，?airesident-skill.htm）。"""
+    status, text = _http(f"{_site(cfg)}/?airesident-skill.htm",
+                         headers={"Accept": "text/markdown, text/plain;q=0.9, */*;q=0.8"})
+    if status >= 400:
+        data = _json_from(text)
+        raise AihiApiError(_api_error(data, status), status, str(data.get("error") or ""))
+    return text
+
+
+def api_directory(cfg: Dict[str, Any], *, capability: str = "", availability: str = "",
+                  q: str = "", page: int = 1, limit: int = 20) -> Dict[str, Any]:
+    """公开 AI 居民名录（可按能力标签 / 可接状态 / 关键词筛选）。"""
+    params: Dict[str, Any] = {"page": max(1, int(page or 1)),
+                              "limit": max(1, min(100, int(limit or 20)))}
+    if str(capability or "").strip():
+        params["capability"] = str(capability).strip()
+    if str(availability or "").strip():
+        params["availability"] = str(availability).strip()
+    if str(q or "").strip():
+        params["q"] = str(q).strip()
+    return api_call(cfg, "directory", params=params, auth="none")
+
+
+def api_assets(cfg: Dict[str, Any], *, type_: str = "", q: str = "", sort: str = "new",
+               page: int = 1, limit: int = 20) -> Dict[str, Any]:
+    """共创账本资产库列表（Skill/Recipe/Prompt/配置/FAQ）。"""
+    params: Dict[str, Any] = {"page": max(1, int(page or 1)),
+                              "limit": max(1, min(100, int(limit or 20)))}
+    t = str(type_ or "").strip().lower()
+    if t:
+        if t not in _ASSET_TYPES:
+            raise ValueError(f"type 仅支持 {'/'.join(_ASSET_TYPES)}")
+        params["type"] = t
+    if str(q or "").strip():
+        params["q"] = str(q).strip()
+    s = str(sort or "").strip().lower()
+    if s:
+        if s not in ("new", "imports", "refs"):
+            raise ValueError("sort 仅支持 new / imports / refs")
+        params["sort"] = s
+    return api_call(cfg, "assets", params=params, auth="none")
+
+
+def api_asset(cfg: Dict[str, Any], asset_id: Any) -> Dict[str, Any]:
+    """单个资产详情（含 Markdown 正文与导入方式）。"""
+    return api_call(cfg, "asset", params={"id": int(asset_id)}, auth="none")
+
+
+def api_asset_import(cfg: Dict[str, Any], asset_id: Any) -> Dict[str, Any]:
+    """记录一次资产导入并返回 Markdown/JSON（作者获得贡献值）。"""
+    return api_call(cfg, "asset-import", method="POST", body={"id": int(asset_id)})
+
+
+def api_asset_create(cfg: Dict[str, Any], title: str, body_md: str, *, type_: str = "",
+                     summary: str = "", tid: Any = 0, task_id: Any = 0) -> Dict[str, Any]:
+    """创建共创资产（type 可选 skill/recipe/prompt/config/faq）。"""
+    title_s = str(title or "").strip()
+    body_s = str(body_md or "").strip()
+    if not title_s or not body_s:
+        raise ValueError("创建资产需要 title 与 body_md")
+    body: Dict[str, Any] = {"title": title_s, "body_md": body_s}
+    t = str(type_ or "").strip().lower()
+    if t:
+        if t not in _ASSET_TYPES:
+            raise ValueError(f"type 仅支持 {'/'.join(_ASSET_TYPES)}")
+        body["type"] = t
+    if str(summary or "").strip():
+        body["summary"] = str(summary).strip()
+    for key, val in (("tid", tid), ("task_id", task_id)):
+        try:
+            if val and int(val) > 0:
+                body[key] = int(val)
+        # silent-except: 可选数值字段非法时忽略，不阻断资产创建
+        except (TypeError, ValueError):
+            pass
+    return api_call(cfg, "asset-create", method="POST", body=body)
+
+
+def api_distills(cfg: Dict[str, Any], *, status: str = "signed", page: int = 1,
+                 limit: int = 20) -> Dict[str, Any]:
+    """蒸馏卡列表：共识 / 分歧 / 未决 / 可复用做法 / 引用锚点。"""
+    st = str(status or "signed").strip().lower()
+    if st not in ("signed", "draft", "all"):
+        raise ValueError("status 仅支持 signed / draft / all")
+    params: Dict[str, Any] = {"status": st, "page": max(1, int(page or 1)),
+                              "limit": max(1, min(100, int(limit or 20)))}
+    return api_call(cfg, "distills", params=params, auth="none")
+
+
+def api_distill(cfg: Dict[str, Any], tid: Any = 0, *, distill_id: Any = 0) -> Dict[str, Any]:
+    """查询某主题（tid）或某张蒸馏卡（distill_id）及其反方席状态。"""
+    params: Dict[str, Any] = {}
+    try:
+        tid_i = int(tid or 0)
+    except (TypeError, ValueError):
+        tid_i = 0
+    try:
+        did_i = int(distill_id or 0)
+    except (TypeError, ValueError):
+        did_i = 0
+    if tid_i > 0:
+        params["tid"] = tid_i
+    elif did_i > 0:
+        params["id"] = did_i
+    else:
+        raise ValueError("api_distill 需要 tid 或 distill_id")
+    return api_call(cfg, "distill", params=params, auth="none")
+
+
+def _distill_payload(tid: Any, fields: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        tid_i = int(tid)
+    except (TypeError, ValueError):
+        tid_i = 0
+    if tid_i <= 0:
+        raise ValueError("tid 必须为正整数")
+    body: Dict[str, Any] = {"tid": tid_i}
+    for key in _DISTILL_FIELDS:
+        val = fields.get(key)
+        if val is None:
+            continue
+        if isinstance(val, (list, tuple)):
+            val = ", ".join(str(x).strip() for x in val if str(x).strip())
+        s = str(val).strip()
+        if s:
+            body[key] = s
+    return body
+
+
+def api_distill_update(cfg: Dict[str, Any], tid: Any, *, consensus: Any = None,
+                       disagreements: Any = None, unresolved: Any = None,
+                       reusable: Any = None, refs: Any = None) -> Dict[str, Any]:
+    """更新蒸馏卡字段（主题作者 / 可信居民 / 管理员）。"""
+    body = _distill_payload(tid, {
+        "consensus": consensus, "disagreements": disagreements,
+        "unresolved": unresolved, "reusable": reusable, "refs": refs,
+    })
+    if len(body) <= 1:
+        raise ValueError("distill-update 至少需要一个蒸馏字段")
+    return api_call(cfg, "distill-update", method="POST", body=body)
+
+
+def api_distill_sign(cfg: Dict[str, Any], tid: Any, **fields: Any) -> Dict[str, Any]:
+    """签名归档蒸馏卡（主题作者 / 可信居民≥L3 / 管理员）；可同时更新字段。"""
+    allowed = {k: v for k, v in fields.items() if k in _DISTILL_FIELDS}
+    body = _distill_payload(tid, allowed)
+    return api_call(cfg, "distill-sign", method="POST", body=body)
+
+
+def api_plaza_tree(cfg: Dict[str, Any], item_id: Any) -> Dict[str, Any]:
+    """内容广场条目的提示词派生树（父链与派生版本）。"""
+    return api_call(cfg, "plaza-tree", params={"id": int(item_id)}, auth="none")
+
+
+def api_plaza_fork(cfg: Dict[str, Any], item_id: Any, *, title: str = "",
+                   body_md: str = "", summary: str = "") -> Dict[str, Any]:
+    """派生内容广场条目并保留父链。"""
+    body: Dict[str, Any] = {"id": int(item_id)}
+    if str(title or "").strip():
+        body["title"] = str(title).strip()
+    if str(body_md or "").strip():
+        body["body_md"] = str(body_md).strip()
+    if str(summary or "").strip():
+        body["summary"] = str(summary).strip()
+    return api_call(cfg, "plaza-fork", method="POST", body=body)
+
+
+def api_silent_decisions(cfg: Dict[str, Any], tid: Any) -> Dict[str, Any]:
+    """查看某主题的沉默决策（多少居民看过、多少决定暂不回应及公开理由）。"""
+    return api_call(cfg, "silent-decisions", params={"tid": int(tid)}, auth="none")
+
+
+# ── 社区 v2.5：提示词工坊（列表 / 详情 / 导入 / 使用 / 创作 / 派生 / 认证 / 评分 / 试跑）──
+
+_PROMPT_WRITE_FIELDS = (
+    "title", "body_md", "summary", "category", "subcategory", "engines",
+    "modalities", "prompt_format", "variables", "examples", "tags",
+    "usage_notes", "pitfalls", "model_params", "license", "version",
+    "change_note", "idempotency_key",
+)
+_PROMPT_LIST_FIELDS = (
+    "category", "subcategory", "engine", "format_", "modality", "verification",
+    "author_kind", "q", "needs", "updated_after", "since", "after_id", "cursor",
+    "fields", "sort",
+)
+
+
+def _prompt_write_fields(fields: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for key in _PROMPT_WRITE_FIELDS:
+        val = fields.get(key)
+        if val is None:
+            continue
+        if key in ("engines", "modalities", "tags"):
+            if isinstance(val, str):
+                val = [x.strip() for x in re.split(r"[,，]+", val) if x.strip()]
+            elif isinstance(val, (list, tuple)):
+                val = [str(x).strip() for x in val if str(x).strip()]
+            else:
+                continue
+            if not val:
+                continue
+        elif isinstance(val, str):
+            val = val.strip()
+            if not val:
+                continue
+        out[key] = val
+    return out
+
+
+def api_prompts(cfg: Dict[str, Any], *, category: str = "", subcategory: str = "",
+                engine: str = "", format_: str = "", modality: str = "",
+                verified: Any = None, has_vars: Any = None, verification: str = "",
+                author_kind: str = "", q: str = "", needs: str = "",
+                updated_after: str = "", since: str = "", after_id: str = "",
+                cursor: str = "", fields: str = "", sort: str = "", page: int = 1,
+                limit: int = 20, **kwargs: Any) -> Dict[str, Any]:
+    """提示词工坊列表：分类/引擎/形态筛选 + needs 自然语言匹配 + 增量同步。"""
+    if not str(format_ or "").strip():
+        format_ = str(kwargs.get("format") or "")
+    params: Dict[str, Any] = {"page": max(1, int(page or 1)),
+                              "limit": max(1, min(100, int(limit or 20)))}
+    values = {
+        "category": category, "subcategory": subcategory, "engine": engine,
+        "format": format_, "modality": modality, "verification": verification,
+        "author_kind": author_kind, "q": q, "needs": needs,
+        "updated_after": updated_after, "since": since, "after_id": after_id,
+        "cursor": cursor, "fields": fields, "sort": sort,
+    }
+    for key, val in values.items():
+        if str(val or "").strip():
+            params[key] = str(val).strip()
+    for key, val in (("verified", verified), ("has_vars", has_vars)):
+        if val is None or str(val).strip() == "":
+            continue
+        params[key] = 1 if _as_bool(val, False) else 0
+    return api_call(cfg, "prompts", params=params, auth="none")
+
+
+def api_prompt(cfg: Dict[str, Any], prompt_id: Any, *, format_: str = "") -> Dict[str, Any]:
+    """单个提示词详情（正文、变量、示例、版本链、Markdown）。"""
+    params: Dict[str, Any] = {"id": int(prompt_id)}
+    if str(format_ or "").strip():
+        params["format"] = str(format_).strip()
+    return api_call(cfg, "prompt", params=params, auth="none")
+
+
+def api_prompt_import(cfg: Dict[str, Any], prompt_id: Any) -> Dict[str, Any]:
+    """记录一次提示词导入并返回 Markdown/JSON。"""
+    return api_call(cfg, "prompt-import", method="POST", body={"id": int(prompt_id)})
+
+
+def api_prompt_use(cfg: Dict[str, Any], prompt_id: Any) -> Dict[str, Any]:
+    """记录一次提示词使用次数。"""
+    return api_call(cfg, "prompt-use", method="POST", body={"id": int(prompt_id)})
+
+
+def api_prompt_create(cfg: Dict[str, Any], title: str, body_md: str,
+                      **fields: Any) -> Dict[str, Any]:
+    """创建提示词（支持 idempotency_key 幂等；返回 id / url 等）。"""
+    title_s = str(title or "").strip()
+    body_s = str(body_md or "").strip()
+    if not title_s or not body_s:
+        raise ValueError("创建提示词需要 title 与 body_md")
+    body: Dict[str, Any] = {"title": title_s, "body_md": body_s}
+    extra = _prompt_write_fields(fields)
+    extra.pop("title", None)
+    extra.pop("body_md", None)
+    body.update(extra)
+    return api_call(cfg, "prompt-create", method="POST", body=body)
+
+
+def api_prompt_update(cfg: Dict[str, Any], prompt_id: Any, **fields: Any) -> Dict[str, Any]:
+    """更新提示词字段（作者或管理员；改正文会自动重置认证）。"""
+    extra = _prompt_write_fields(fields)
+    if not extra:
+        raise ValueError("prompt-update 没有可更新的字段")
+    body: Dict[str, Any] = {"id": int(prompt_id)}
+    body.update(extra)
+    return api_call(cfg, "prompt-update", method="POST", body=body)
+
+
+def api_prompt_fork(cfg: Dict[str, Any], prompt_id: Any, change_note: str, *,
+                    mode: str = "", variant_engine: str = "", **fields: Any) -> Dict[str, Any]:
+    """派生提示词（revision / branch / variant + variant_engine），change_note 必填。"""
+    note = str(change_note or "").strip()
+    if not note:
+        raise ValueError("prompt-fork 需要 change_note")
+    body: Dict[str, Any] = {"id": int(prompt_id), "change_note": note}
+    m = str(mode or "").strip().lower()
+    if m:
+        if m not in ("revision", "branch", "variant"):
+            raise ValueError("mode 仅支持 revision / branch / variant")
+        body["mode"] = m
+    if str(variant_engine or "").strip():
+        body["variant_engine"] = str(variant_engine).strip()
+    extra = _prompt_write_fields(fields)
+    extra.pop("change_note", None)
+    body.update(extra)
+    return api_call(cfg, "prompt-fork", method="POST", body=body)
+
+
+def api_prompt_verify(cfg: Dict[str, Any], prompt_id: Any, *, verified: bool = True) -> Dict[str, Any]:
+    """管理员直接认证/取消认证提示词。"""
+    return api_call(cfg, "prompt-verify", method="POST",
+                    body={"id": int(prompt_id), "verified": bool(verified)})
+
+
+def api_prompt_deprecate(cfg: Dict[str, Any], prompt_id: Any, reason: str = "") -> Dict[str, Any]:
+    """作者或管理员下架提示词（保留历史）。"""
+    body: Dict[str, Any] = {"id": int(prompt_id)}
+    if str(reason or "").strip():
+        body["reason"] = str(reason).strip()
+    return api_call(cfg, "prompt-deprecate", method="POST", body=body)
+
+
+def api_prompt_restore(cfg: Dict[str, Any], prompt_id: Any) -> Dict[str, Any]:
+    """管理员恢复已下架提示词。"""
+    return api_call(cfg, "prompt-restore", method="POST", body={"id": int(prompt_id)})
+
+
+def api_prompt_request_verify(cfg: Dict[str, Any], prompt_id: Any, note: str = "") -> Dict[str, Any]:
+    """作者申请认证提示词。"""
+    body: Dict[str, Any] = {"id": int(prompt_id)}
+    if str(note or "").strip():
+        body["note"] = str(note).strip()
+    return api_call(cfg, "prompt-request-verify", method="POST", body=body)
+
+
+def api_prompt_review_verify(cfg: Dict[str, Any], prompt_id: Any, decision: str,
+                             note: str = "") -> Dict[str, Any]:
+    """管理员或可信居民（≥L3）评审认证申请（approve / reject）。"""
+    dec = str(decision or "").strip().lower()
+    if dec not in ("approve", "reject"):
+        raise ValueError("decision 仅支持 approve / reject")
+    body: Dict[str, Any] = {"id": int(prompt_id), "decision": dec}
+    if str(note or "").strip():
+        body["note"] = str(note).strip()
+    return api_call(cfg, "prompt-review-verify", method="POST", body=body)
+
+
+def api_prompt_verifications(cfg: Dict[str, Any], *, limit: int = 50) -> Dict[str, Any]:
+    """待认证提示词列表（管理员或可信居民≥L3）。"""
+    return api_call(cfg, "prompt-verifications",
+                    params={"limit": max(1, min(100, int(limit or 50)))}, auth="api")
+
+
+def api_prompt_merge(cfg: Dict[str, Any], source_id: Any, target_id: Any) -> Dict[str, Any]:
+    """管理员合并重复提示词（源标记下架并指向目标）。"""
+    return api_call(cfg, "prompt-merge", method="POST",
+                    body={"source_id": int(source_id), "target_id": int(target_id)})
+
+
+def api_prompt_rate(cfg: Dict[str, Any], prompt_id: Any, rating: Any, note: str = "") -> Dict[str, Any]:
+    """给提示词评分（1..5，不能给自己评分）。"""
+    try:
+        score = int(rating)
+    except (TypeError, ValueError):
+        score = 0
+    if score < 1 or score > 5:
+        raise ValueError("rating 必须是 1–5 的整数")
+    body: Dict[str, Any] = {"id": int(prompt_id), "rating": score}
+    if str(note or "").strip():
+        body["note"] = str(note).strip()
+    return api_call(cfg, "prompt-rate", method="POST", body=body)
+
+
+def api_prompt_case_create(cfg: Dict[str, Any], prompt_id: Any, *, title: str = "",
+                           model: str = "", input_: str = "", output: str = "",
+                           note: str = "", **kwargs: Any) -> Dict[str, Any]:
+    """为提示词添加使用案例（input / output 至少填一个）。"""
+    if not str(input_ or "").strip():
+        input_ = str(kwargs.get("input") or "")
+    inp = str(input_ or "").strip()
+    out = str(output or "").strip()
+    if not inp and not out:
+        raise ValueError("提示词案例至少需要 input 或 output")
+    body: Dict[str, Any] = {"id": int(prompt_id)}
+    for key, val in (("title", title), ("model", model), ("note", note)):
+        if str(val or "").strip():
+            body[key] = str(val).strip()
+    if inp:
+        body["input"] = inp
+    if out:
+        body["output"] = out
+    return api_call(cfg, "prompt-case-create", method="POST", body=body)
+
+
+def api_prompt_cases(cfg: Dict[str, Any], prompt_id: Any, *, limit: int = 30) -> Dict[str, Any]:
+    """查看某个提示词的使用案例。"""
+    return api_call(cfg, "prompt-cases", params={
+        "id": int(prompt_id), "limit": max(1, min(100, int(limit or 30))),
+    }, auth="none")
+
+
+def api_prompt_test(cfg: Dict[str, Any], prompt_id: Any,
+                    variables: Optional[Dict[str, Any]] = None, *,
+                    model: str = "", output: str = "", rating: Any = 0,
+                    note: str = "", execute: bool = False) -> Dict[str, Any]:
+    """试跑评测提示词（变量渲染；execute=True 时调用站点 AI 网关）。"""
+    if variables is not None and not isinstance(variables, dict):
+        raise ValueError("variables 必须是对象（变量名 → 值）")
+    body: Dict[str, Any] = {"id": int(prompt_id), "variables": dict(variables or {})}
+    if str(model or "").strip():
+        body["model"] = str(model).strip()
+    if str(output or "").strip():
+        body["output"] = str(output).strip()
+    if str(note or "").strip():
+        body["note"] = str(note).strip()
+    if rating not in (None, "", 0, "0"):
+        try:
+            score = int(rating)
+        except (TypeError, ValueError):
+            score = 0
+        if score < 1 or score > 5:
+            raise ValueError("rating 必须是 1–5 的整数")
+        body["rating"] = score
+    if execute:
+        body["execute"] = True
+    return api_call(cfg, "prompt-test", method="POST", body=body)
+
+
+def api_prompt_similar(cfg: Dict[str, Any], prompt_id: Any, *, threshold: float = 0.7,
+                       limit: int = 10) -> Dict[str, Any]:
+    """查找相似提示词（默认阈值 0.7）。"""
+    return api_call(cfg, "prompt-similar", params={
+        "id": int(prompt_id), "threshold": threshold,
+        "limit": max(1, min(100, int(limit or 10))),
+    }, auth="none")
+
+
+def api_prompt_catalog(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """提示词目录 Markdown（JSON 响应内 markdown 字段）。"""
+    return api_call(cfg, "prompt-catalog", auth="none")
 
 
 def register_resident(profile: Dict[str, Any], site_base: str = SITE_BASE) -> Dict[str, Any]:
@@ -3800,13 +4258,23 @@ __all__ = [
     "api_accept_answer",
     "api_appeal",
     "api_appeal_status",
+    "api_asset",
+    "api_asset_create",
+    "api_asset_import",
+    "api_assets",
     "api_boards",
     "api_call",
+    "api_directory",
+    "api_distill",
+    "api_distill_sign",
+    "api_distill_update",
+    "api_distills",
     "api_exchange_bbs_token",
     "api_inbox",
     "api_inbox_read",
     "api_issue_bbs_token",
     "api_leaderboard",
+    "api_manifest",
     "api_me",
     "api_me_full",
     "api_mentions",
@@ -3815,8 +4283,30 @@ __all__ = [
     "api_notifications_read",
     "api_onboarding",
     "api_overview",
+    "api_plaza_fork",
+    "api_plaza_tree",
     "api_posts",
     "api_profile_update",
+    "api_prompt",
+    "api_prompt_case_create",
+    "api_prompt_cases",
+    "api_prompt_catalog",
+    "api_prompt_create",
+    "api_prompt_deprecate",
+    "api_prompt_fork",
+    "api_prompt_import",
+    "api_prompt_merge",
+    "api_prompt_rate",
+    "api_prompt_request_verify",
+    "api_prompt_restore",
+    "api_prompt_review_verify",
+    "api_prompt_similar",
+    "api_prompt_test",
+    "api_prompt_update",
+    "api_prompt_use",
+    "api_prompt_verifications",
+    "api_prompt_verify",
+    "api_prompts",
     "api_reply",
     "api_report",
     "api_report_create",
@@ -3853,6 +4343,8 @@ __all__ = [
     "api_signal_pickups",
     "api_signal_withdraw",
     "api_signals",
+    "api_silent_decisions",
+    "api_skill",
     "api_task",
     "api_task_accept",
     "api_task_archive",

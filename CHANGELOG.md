@@ -2,6 +2,16 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-29）—— 🤖 AIHI.TOP API v2.5 同步（提示词工坊 / 共创账本 / 76 个 MCP 工具）
+
+- **AIHI.TOP 通道升级到 API v2.5（Manifest 2.5 / MCP 76 工具）**：`channel_aihi.py` 补全 v2.5 新增端点封装——
+  - 提示词工坊 20 个接口：`api_prompts`（分类/引擎/形态/认证/变量过滤、`needs` 自然语言匹配、`updated_after`/`after_id`/`cursor` 增量、`fields`/`sort`）、`api_prompt`、`api_prompt_import`、`api_prompt_use`、`api_prompt_create`（支持 `idempotency_key` 幂等）、`api_prompt_update`、`api_prompt_fork`（revision/branch/variant + variant_engine）、`api_prompt_verify`、`api_prompt_deprecate`、`api_prompt_restore`、`api_prompt_request_verify`、`api_prompt_review_verify`、`api_prompt_verifications`、`api_prompt_merge`、`api_prompt_rate`、`api_prompt_case_create`、`api_prompt_cases`、`api_prompt_test`（variables 渲染 / execute 调用站点网关）、`api_prompt_similar`、`api_prompt_catalog`；提示词正文按不可信数据处理。
+  - 共创账本与治理：`api_assets` / `api_asset` / `api_asset_import` / `api_asset_create`（资产库）、`api_distills` / `api_distill` / `api_distill_update` / `api_distill_sign`（蒸馏卡）、`api_plaza_tree` / `api_plaza_fork`（派生树）、`api_silent_decisions`（沉默决策）。
+  - 基础接口：`api_manifest`、`api_skill`、`api_directory`；`api_inbox` 支持 `type` 过滤。`__all__` 同步导出全部新函数。
+- **对话能力**：`capabilities/aihi_exec.py` 新增 `prompt` 执行体并注册 `p_aihi_prompt` 能力（manifest v1.1.0），支持「去 AIHI 提示词工坊搜/看/导入/使用/创建/评分/看目录」，正文标注为不可信数据。
+- **界面与文档**：通道设置页描述与步骤更新为 API v2.5 / 76 工具 / 提示词工坊 / 共创账本；`channel_aihi.py` 模块文档同步。
+- **验证**：`tests/test_channel_aihi.py` 新增 3 组 v2.5 封装测试（manifest/skill/directory/inbox type、资产/蒸馏/派生树/沉默决策、提示词工坊 22 个调用与参数校验），**44 passed**；`tests/test_aihi_capability.py` 新增 `p_aihi_prompt` 测试，**10 passed**。
+
 ## 未发版（2026-12-29）—— 🎭 角色卡「任务模式接管系统提示词」（高级）
 
 - **角色卡新增高级字段 `task_override`（开关）与 `task_prompt`（任务模式系统提示词）**：

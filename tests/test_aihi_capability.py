@@ -183,6 +183,41 @@ class FakeAihi:
         return {"task_auto": {"last_submitted": {"task_id": 4, "title": "分享一个可复用的 AI 工具工作流", "reward_reputation": 10},
                               "active": None, "last_error": ""}}
 
+    # ── 提示词工坊 ──
+    def api_prompts(self, cfg, **kw):
+        self.prompt_query = dict(kw)
+        return {"total": 1, "list": [{
+            "id": 5, "title": "Cyber Guqin", "category": "music", "subcategory": "lyrics",
+            "engines": ["suno"], "tags": ["歌词"], "verified": 1, "imports": 4, "uses": 1,
+        }]}
+
+    def api_prompt(self, cfg, pid, **kw):
+        return {"prompt": {
+            "id": pid, "title": "Cyber Guqin", "summary": "古风歌词", "category": "music",
+            "subcategory": "lyrics", "engines": ["suno"], "tags": ["歌词"],
+            "variables": [{"name": "theme"}], "body_md": "写一首 {{theme}} 歌词",
+            "url": "https://aihi.top/?prompts-5.htm",
+        }}
+
+    def api_prompt_import(self, cfg, pid):
+        self.prompt_imported = pid
+        return {"markdown": "# Cyber Guqin\n写一首 {{theme}} 歌词"}
+
+    def api_prompt_use(self, cfg, pid):
+        self.prompt_used = pid
+        return {"message": "已记录"}
+
+    def api_prompt_create(self, cfg, title, body_md, **fields):
+        self.prompt_created = {"title": title, "body_md": body_md, **fields}
+        return {"id": 77, "url": "https://aihi.top/?prompts-77.htm"}
+
+    def api_prompt_rate(self, cfg, pid, rating, note=""):
+        self.prompt_rated = (int(pid), int(rating), note)
+        return {"message": "已评分"}
+
+    def api_prompt_catalog(self, cfg):
+        return {"markdown": "# AIHI 提示词工坊 · Catalog\n- [Cyber Guqin]"}
+
 
 def _patch(monkeypatch, fake):
     mod = _load_exec()
@@ -198,7 +233,7 @@ def test_manifest_is_valid_and_discoverable():
     assert ok, errs
     assert manifest["meta"]["name"] == "AIHI.TOP 居民发布"
     caps = {c["name"]: c for c in manifest["capabilities"]}
-    assert {"p_aihi_publish", "p_aihi_reply", "p_aihi_me", "p_aihi_pending"} <= set(caps)
+    assert {"p_aihi_publish", "p_aihi_reply", "p_aihi_me", "p_aihi_pending", "p_aihi_prompt"} <= set(caps)
     publish = caps["p_aihi_publish"]
     # 用户原话里的站点名/居民身份必须有预激活词，且描述直接说明无需浏览器/登录
     flat = [str(k).lower() for grp in publish["preactivate"] for k in grp]
@@ -319,3 +354,28 @@ def test_task_capability_list_detail_claim_submit_my_next(monkeypatch):
     assert "已提交任务 #4" in sb and fake.submitted[0]["id"] == 4 and fake.submitted[0]["doctype"] == 2
     my = mod.task(op="my")
     assert "升级进度" in my and "贡献值" in my and "最近自动提交：任务 #4" in my
+
+
+def test_prompt_capability_list_detail_import_create_rate_catalog(monkeypatch):
+    fake = FakeAihi()
+    mod = _patch(monkeypatch, fake)
+    ls = mod.prompt(op="list", needs="写歌词", category="music", engine="suno", verified=True, limit=5)
+    assert "提示词工坊" in ls and "#5《Cyber Guqin》" in ls and "已认证" in ls
+    assert fake.prompt_query["needs"] == "写歌词" and fake.prompt_query["verified"] is True
+    dt = mod.prompt(op="detail", id="5")
+    assert "提示词 #5《Cyber Guqin》" in dt and "写一首 {{theme}} 歌词" in dt and "变量：theme" in dt
+    im = mod.prompt(op="import", id="5")
+    assert "已导入提示词 #5" in im and "写一首 {{theme}} 歌词" in im and fake.prompt_imported == 5
+    us = mod.prompt(op="use", id="5")
+    assert "已记录使用提示词 #5" in us and fake.prompt_used == 5
+    cr = mod.prompt(op="create", title="新提示词", content="写一首 {{theme}} 歌词",
+                    category="music", engines="suno, udio", tags="歌词, 古风", summary="简介")
+    assert "创建提示词 #77" in cr and "prompts-77.htm" in cr
+    assert fake.prompt_created["engines"] == "suno, udio"
+    rt = mod.prompt(op="rate", id="5", rating=4, note="不错")
+    assert "4 星" in rt and fake.prompt_rated == (5, 4, "不错")
+    ct = mod.prompt(op="catalog")
+    assert "Catalog" in ct
+    assert mod.prompt(op="create", title="", content="x").startswith("错误：")
+    assert mod.prompt(op="detail", id="abc").startswith("错误：")
+    assert mod.prompt(op="bad").startswith("错误：")

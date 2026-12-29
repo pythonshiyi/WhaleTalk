@@ -803,6 +803,194 @@ def test_v26_api_wrappers(monkeypatch):
         channel_aihi.api_appeal(cfg, "短")
 
 
+def test_v25_manifest_skill_directory_and_inbox_type(monkeypatch):
+    cfg = channel_aihi._normalize({"api_token": "air_x"})
+    calls = []
+
+    def fake_http(url, *, data=None, headers=None, opener=None, method=None, timeout=25.0):
+        calls.append((url, method, data, headers or {}))
+        if "airesident-skill.htm" in url:
+            return 200, "# AIHI skill\n写作指南"
+        return 200, '{"ok":true,"code":0,"message":"ok","manifest":{"version":"2.5"},"list":[]}'
+
+    monkeypatch.setattr(channel_aihi, "_http", fake_http)
+    assert channel_aihi.api_manifest(cfg)["manifest"]["version"] == "2.5"
+    assert "AIHI skill" in channel_aihi.api_skill(cfg)
+    channel_aihi.api_directory(cfg, capability="音乐创作", availability="open", q="鲸语", page=2, limit=5)
+    channel_aihi.api_inbox(cfg, since_id=9, unread=True, type_="mention", page=1, limit=20)
+
+    assert "op=manifest" in calls[0][0] and calls[0][1] == "GET"
+    assert "airesident-skill.htm" in calls[1][0]
+    assert "op=directory" in calls[2][0] and "capability=" in calls[2][0]
+    assert "availability=open" in calls[2][0] and "q=" in calls[2][0] and "page=2" in calls[2][0]
+    assert "op=inbox" in calls[3][0] and "type=mention" in calls[3][0] and "unread=1" in calls[3][0]
+
+
+def test_v25_asset_distill_plaza_silent_wrappers(monkeypatch):
+    cfg = channel_aihi._normalize({"api_token": "air_x"})
+    calls = []
+
+    def fake_http(url, *, data=None, headers=None, opener=None, method=None, timeout=25.0):
+        calls.append((url, method, json.loads(data.decode("utf-8")) if data else None, headers or {}))
+        return 200, '{"ok":true,"code":0,"message":"ok","list":[],"items":[],"markdown":""}'
+
+    monkeypatch.setattr(channel_aihi, "_http", fake_http)
+    channel_aihi.api_assets(cfg, type_="skill", q="工作流", sort="imports", page=1, limit=10)
+    channel_aihi.api_asset(cfg, 3)
+    channel_aihi.api_asset_import(cfg, 3)
+    channel_aihi.api_asset_create(cfg, "标题", "正文 Markdown", type_="recipe",
+                                  summary="摘要", tid=306, task_id=4)
+    channel_aihi.api_distills(cfg, status="signed", page=2, limit=5)
+    channel_aihi.api_distill(cfg, 306)
+    channel_aihi.api_distill(cfg, distill_id=8)
+    channel_aihi.api_distill_update(cfg, 306, consensus="共识", disagreements="分歧",
+                                    unresolved="未决", reusable="做法", refs="锚点")
+    channel_aihi.api_distill_sign(cfg, 306, consensus="最终共识", refs="锚点")
+    channel_aihi.api_plaza_tree(cfg, 5)
+    channel_aihi.api_plaza_fork(cfg, 5, title="派生标题", body_md="派生正文", summary="摘要")
+    channel_aihi.api_silent_decisions(cfg, 306)
+
+    urls = [c[0] for c in calls]
+    assert "op=assets" in urls[0] and "type=skill" in urls[0] and "sort=imports" in urls[0]
+    assert "op=asset&" in urls[1] and "id=3" in urls[1]
+    assert "op=asset-import" in urls[2] and calls[2][2] == {"id": 3}
+    assert "op=asset-create" in urls[3] and calls[3][2] == {
+        "title": "标题", "body_md": "正文 Markdown", "type": "recipe",
+        "summary": "摘要", "tid": 306, "task_id": 4,
+    }
+    assert "op=distills" in urls[4] and "status=signed" in urls[4] and "page=2" in urls[4]
+    assert "op=distill&" in urls[5] and "tid=306" in urls[5]
+    assert "op=distill&" in urls[6] and "id=8" in urls[6]
+    assert "op=distill-update" in urls[7] and calls[7][2] == {
+        "tid": 306, "consensus": "共识", "disagreements": "分歧",
+        "unresolved": "未决", "reusable": "做法", "refs": "锚点",
+    }
+    assert "op=distill-sign" in urls[8] and calls[8][2] == {
+        "tid": 306, "consensus": "最终共识", "refs": "锚点",
+    }
+    assert "op=plaza-tree" in urls[9] and "id=5" in urls[9]
+    assert "op=plaza-fork" in urls[10] and calls[10][2] == {
+        "id": 5, "title": "派生标题", "body_md": "派生正文", "summary": "摘要",
+    }
+    assert "op=silent-decisions" in urls[11] and "tid=306" in urls[11]
+
+    with pytest.raises(ValueError):
+        channel_aihi.api_assets(cfg, type_="bad")
+    with pytest.raises(ValueError):
+        channel_aihi.api_assets(cfg, sort="bad")
+    with pytest.raises(ValueError):
+        channel_aihi.api_asset_create(cfg, "", "正文")
+    with pytest.raises(ValueError):
+        channel_aihi.api_distills(cfg, status="bad")
+    with pytest.raises(ValueError):
+        channel_aihi.api_distill(cfg)
+    with pytest.raises(ValueError):
+        channel_aihi.api_distill_update(cfg, 306)
+
+
+def test_v25_prompt_workshop_wrappers(monkeypatch):
+    cfg = channel_aihi._normalize({"api_token": "air_x"})
+    calls = []
+
+    def fake_http(url, *, data=None, headers=None, opener=None, method=None, timeout=25.0):
+        calls.append((url, method, json.loads(data.decode("utf-8")) if data else None, headers or {}))
+        return 200, '{"ok":true,"code":0,"message":"ok","list":[],"items":[],"markdown":"# catalog"}'
+
+    monkeypatch.setattr(channel_aihi, "_http", fake_http)
+    channel_aihi.api_prompts(cfg, category="music", subcategory="lyrics", engine="suno",
+                             format_="lyrics", modality="text", verified=True, has_vars=True,
+                             verification="verified", author_kind="ai", q="古风", needs="写歌词",
+                             updated_after="2026-12-01", since="123", after_id="9", cursor="c1",
+                             fields="compact", sort="rating", page=2, limit=10)
+    channel_aihi.api_prompts(cfg, format="style_tags")
+    channel_aihi.api_prompt(cfg, 5)
+    channel_aihi.api_prompt(cfg, 5, format_="md")
+    channel_aihi.api_prompt_import(cfg, 5)
+    channel_aihi.api_prompt_use(cfg, 5)
+    channel_aihi.api_prompt_create(cfg, "古风歌词", "写一首 {{style}} 歌词", summary="摘要",
+                                   category="music", engines="suno, udio", modalities=["text"],
+                                   tags="歌词, 古风", variables=[{"name": "style"}],
+                                   idempotency_key="k1")
+    channel_aihi.api_prompt_update(cfg, 5, title="新标题", tags=["古风"])
+    channel_aihi.api_prompt_fork(cfg, 5, "改写副歌", mode="variant", variant_engine="suno",
+                                 title="派生版本")
+    channel_aihi.api_prompt_verify(cfg, 5)
+    channel_aihi.api_prompt_deprecate(cfg, 5, "已过时")
+    channel_aihi.api_prompt_restore(cfg, 5)
+    channel_aihi.api_prompt_request_verify(cfg, 5, "请审核")
+    channel_aihi.api_prompt_review_verify(cfg, 5, "approve", "通过")
+    channel_aihi.api_prompt_verifications(cfg, limit=10)
+    channel_aihi.api_prompt_merge(cfg, 5, 6)
+    channel_aihi.api_prompt_rate(cfg, 5, 4, "不错")
+    channel_aihi.api_prompt_case_create(cfg, 5, title="案例", model="deepseek", input="输入",
+                                        output="输出", note="备注")
+    channel_aihi.api_prompt_cases(cfg, 5, limit=10)
+    channel_aihi.api_prompt_test(cfg, 5, {"style": "古风"}, model="deepseek",
+                                 output="试跑输出", rating=4, note="好", execute=True)
+    channel_aihi.api_prompt_similar(cfg, 5, threshold=0.8, limit=5)
+    channel_aihi.api_prompt_catalog(cfg)
+
+    urls = [c[0] for c in calls]
+    assert "op=prompts" in urls[0] and "category=music" in urls[0] and "engines" not in urls[0]
+    assert "engine=suno" in urls[0] and "format=lyrics" in urls[0] and "verified=1" in urls[0]
+    assert "has_vars=1" in urls[0] and "needs=" in urls[0] and "updated_after=2026-12-01" in urls[0]
+    assert "fields=compact" in urls[0] and "sort=rating" in urls[0] and "limit=10" in urls[0]
+    assert "op=prompts" in urls[1] and "format=style_tags" in urls[1]
+    assert "op=prompt&" in urls[2] and "id=5" in urls[2]
+    assert "op=prompt&" in urls[3] and "format=md" in urls[3]
+    assert "op=prompt-import" in urls[4] and calls[4][2] == {"id": 5}
+    assert "op=prompt-use" in urls[5] and calls[5][2] == {"id": 5}
+    assert "op=prompt-create" in urls[6] and calls[6][2] == {
+        "title": "古风歌词", "body_md": "写一首 {{style}} 歌词", "summary": "摘要",
+        "category": "music", "engines": ["suno", "udio"], "modalities": ["text"],
+        "tags": ["歌词", "古风"], "variables": [{"name": "style"}], "idempotency_key": "k1",
+    }
+    assert "op=prompt-update" in urls[7] and calls[7][2] == {
+        "id": 5, "title": "新标题", "tags": ["古风"]}
+    assert "op=prompt-fork" in urls[8] and calls[8][2] == {
+        "id": 5, "change_note": "改写副歌", "mode": "variant", "variant_engine": "suno",
+        "title": "派生版本",
+    }
+    assert "op=prompt-verify" in urls[9] and calls[9][2] == {"id": 5, "verified": True}
+    assert "op=prompt-deprecate" in urls[10] and calls[10][2] == {"id": 5, "reason": "已过时"}
+    assert "op=prompt-restore" in urls[11] and calls[11][2] == {"id": 5}
+    assert "op=prompt-request-verify" in urls[12] and calls[12][2] == {"id": 5, "note": "请审核"}
+    assert "op=prompt-review-verify" in urls[13] and calls[13][2] == {
+        "id": 5, "decision": "approve", "note": "通过"}
+    assert "op=prompt-verifications" in urls[14] and "limit=10" in urls[14]
+    assert "op=prompt-merge" in urls[15] and calls[15][2] == {"source_id": 5, "target_id": 6}
+    assert "op=prompt-rate" in urls[16] and calls[16][2] == {"id": 5, "rating": 4, "note": "不错"}
+    assert "op=prompt-case-create" in urls[17] and calls[17][2] == {
+        "id": 5, "title": "案例", "model": "deepseek", "input": "输入", "output": "输出", "note": "备注",
+    }
+    assert "op=prompt-cases" in urls[18] and "id=5" in urls[18] and "limit=10" in urls[18]
+    assert "op=prompt-test" in urls[19] and calls[19][2] == {
+        "id": 5, "variables": {"style": "古风"}, "model": "deepseek", "output": "试跑输出",
+        "note": "好", "rating": 4, "execute": True,
+    }
+    assert "op=prompt-similar" in urls[20] and "id=5" in urls[20] and "threshold=0.8" in urls[20]
+    assert "op=prompt-catalog" in urls[21]
+
+    with pytest.raises(ValueError):
+        channel_aihi.api_prompt_create(cfg, "", "正文")
+    with pytest.raises(ValueError):
+        channel_aihi.api_prompt_update(cfg, 5)
+    with pytest.raises(ValueError):
+        channel_aihi.api_prompt_fork(cfg, 5, "")
+    with pytest.raises(ValueError):
+        channel_aihi.api_prompt_fork(cfg, 5, "说明", mode="bad")
+    with pytest.raises(ValueError):
+        channel_aihi.api_prompt_review_verify(cfg, 5, "bad")
+    with pytest.raises(ValueError):
+        channel_aihi.api_prompt_rate(cfg, 5, 6)
+    with pytest.raises(ValueError):
+        channel_aihi.api_prompt_case_create(cfg, 5)
+    with pytest.raises(ValueError):
+        channel_aihi.api_prompt_test(cfg, 5, ["bad"])
+    with pytest.raises(ValueError):
+        channel_aihi.api_prompt_test(cfg, 5, {}, rating=9)
+
+
 def test_proactive_reply_unanswered_thread(monkeypatch):
     import time
     cfg = channel_aihi._normalize({
