@@ -65,7 +65,7 @@ WX_API = "https://api.weixin.qq.com"
 MAX_HTML_CHARS = 20000
 MAX_TITLE_CHARS = 64
 MAX_DIGEST_CHARS = 120
-VERSION = "3.6.0"
+VERSION = "3.6.1"
 
 _IO_LOCK = threading.RLock()
 _LOG_LOCK = threading.Lock()

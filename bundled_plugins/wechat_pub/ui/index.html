@@ -234,10 +234,14 @@
             <option value="custom">自定义任务…</option>
           </select>
         </label>
-        <label>输出方式
-          <span class="ai-mode-row hint">在对话里直接说明要求；成稿用 ```article JSON 代码块给出，便于一键写回。</span>
+        <label>发送到哪个对话
+          <select id="aiTargetSelect" class="input">
+            <option value="new">新建对话（推荐：干净上下文，不影响当前聊天）</option>
+            <option value="current">当前对话（带入当前会话上下文）</option>
+          </select>
         </label>
       </div>
+      <div class="hint">成稿用 ```article JSON 代码块给出，便于在对话回复下方点「📝 插入到编辑器」一键写回；选「新建对话」时会新开一个干净会话并在其中发送本文任务，原会话不受影响。</div>
       <label>补充要求 / 自定义任务（可选；选「自定义任务」时必填）
         <textarea id="aiInstruction" class="input" rows="3" placeholder="例如：把这篇活动文章改写成 600 字左右的公众号推文，开头突出截止时间；或者：给我 5 个备选标题并说明理由"></textarea>
       </label>

@@ -1259,10 +1259,11 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     }
   }, [toast, runtimeMgr]);
 
-  const onSend = async (text, attachments = []) => {
-    // 仅拦截「当前会话」正在生成：其它会话在后台跑时照常可发送（busy 是当前视图的 store）
-    if (busy) return;
-    const rt = activeRtRef.current;
+  const onSend = async (text, attachments = [], opts = {}) => {
+    // 仅拦截「当前会话」正在生成：其它会话在后台跑时照常可发送（busy 是当前视图的 store）；
+    // 编辑器选「新建对话」时显式传入新 draft runtime（opts.rt），不受旧会话 busy 影响
+    if (busy && !(opts && opts.rt)) return;
+    const rt = (opts && opts.rt) || activeRtRef.current;
     // 等待重连/确认期间用户可能切走：后续只操作发起时的 runtime，不写错会话
     const stillActive = () => activeRtRef.current === rt;
     try { localStorage.setItem("whaletalk.firstMsgSent", "1"); } catch (e) { silentWarn(e, "ChatPage"); }
@@ -1340,20 +1341,31 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     if (stillActive()) setBackendNote("");
   };
 
-  // 让编辑器插件（经 App/editorBridge）能把任务消息直接发进当前真实会话
+  // 让编辑器插件（经 App/editorBridge）能把任务消息直接发进主对话：
+  // opts.target="new" → 新建干净对话并发送（原会话留在后台不受影响）；"current" → 发送到当前会话
   const editorSendRef = React.useRef(null);
-  editorSendRef.current = (text) => {
+  editorSendRef.current = (text, opts) => {
+    const target = (opts && opts.target) || "new";
+    const body = String(text || "");
+    if (target === "new") {
+      const rt = switchToFreshDraft();
+      activeRtRef.current = rt;
+      setTimeout(() => {
+        try { onSend(body, [], { rt }); } catch (e) { silentWarn(e, "ChatPage"); }
+      }, 30);
+      return true;
+    }
     if (busy) {
-      try { composerRef.current?.insertText(String(text || "")); } catch (e) { silentWarn(e, "ChatPage"); }
+      try { composerRef.current?.insertText(body); } catch (e) { silentWarn(e, "ChatPage"); }
       toast("当前对话正在生成，已把编辑器任务放入输入框，请稍候发送");
       return true;
     }
-    onSend(String(text || ""));
+    onSend(body);
     return true;
   };
-  React.useEffect(() => registerChatSender((text) => {
+  React.useEffect(() => registerChatSender((text, opts) => {
     const fn = editorSendRef.current;
-    return fn ? fn(text) : false;
+    return fn ? fn(text, opts) : false;
   }), []);
 
   // 主对话回复 → 写回公众号编辑器（解析 ```article JSON 或退化追加正文末尾）

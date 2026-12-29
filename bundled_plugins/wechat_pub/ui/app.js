@@ -1054,6 +1054,7 @@
     }
     if ($("#aiInstruction")) $("#aiInstruction").value = "";
     if ($("#aiTaskSelect")) $("#aiTaskSelect").value = "rewrite";
+    if ($("#aiTargetSelect")) $("#aiTargetSelect").value = "new";
     setAiStatus("", false);
     updateAiTaskHint();
     openModal("aiModal");
@@ -1062,6 +1063,7 @@
   function sendEditorToChat() {
     if (state.aiBusy) return;
     var task = ($("#aiTaskSelect") && $("#aiTaskSelect").value) || "rewrite";
+    var target = ($("#aiTargetSelect") && $("#aiTargetSelect").value) || "new";
     var instruction = ($("#aiInstruction") && $("#aiInstruction").value || "").trim();
     if (task === "custom" && !instruction) { setAiStatus("自定义任务需要填写任务要求", true); return; }
     if (!(window.whale && window.whale.call)) {
@@ -1089,13 +1091,14 @@
           article_id: art.id,
           title: titleNow || art.title || "未命名文章",
           task: task,
+          target: target,
           task_label: pkg.task_label || task,
           message: pkg.message
-        }).then(function () { return { art: art, pkg: pkg }; });
+        }).then(function () { return { art: art, pkg: pkg, target: target }; });
       });
-    }).then(function () {
+    }).then(function (x) {
       closeModal("aiModal");
-      toast("已发送到鲸语对话：AI 回复后点「📝 插入到编辑器」写回");
+      toast((x && x.target === "current" ? "已发送到当前鲸语对话" : "已新建鲸语对话并发送") + "：AI 回复后点「📝 插入到编辑器」写回");
     }).catch(function (e) {
       setAiStatus("发送失败：" + (e && e.message ? e.message : String(e)), true);
     }).then(function () {

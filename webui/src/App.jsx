@@ -359,10 +359,11 @@ export default function App() {
       if (!d.message) return;
       setEditorTarget({ pluginId: d.pluginId || "wechat_pub", articleId: d.article_id || "", title: d.title || "" });
       openChatTab();
+      const target = d.target === "current" ? "current" : "new";
       let tries = 0;
       const trySend = () => {
         tries += 1;
-        const ok = sendChatFromEditor(String(d.message));
+        const ok = sendChatFromEditor(String(d.message), { target });
         if (!ok && tries < 25) setTimeout(trySend, 120);
       };
       setTimeout(trySend, 80);

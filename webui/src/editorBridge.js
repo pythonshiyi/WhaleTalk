@@ -42,9 +42,9 @@ export function registerChatSender(fn) {
   return () => { if (chatSender === fn) chatSender = null; };
 }
 
-export function sendChatFromEditor(text) {
+export function sendChatFromEditor(text, opts = {}) {
   if (typeof chatSender !== "function") return false;
-  try { return !!chatSender(String(text || "")); } catch { return false; }
+  try { return !!chatSender(String(text || ""), opts || {}); } catch { return false; }
 }
 
 export function queuePluginCommand(pluginId, command, payload) {

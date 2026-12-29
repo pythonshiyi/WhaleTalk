@@ -1,5 +1,11 @@
 # 更新日志
 
+## v3.6.1 — 发给鲸语 AI 可选「新建对话」或「当前对话」
+
+- 编辑器「🤖 发给鲸语 AI」弹窗新增「发送到哪个对话」选择：**新建对话**（默认，干净上下文、不打断/不污染当前会话，即使当前会话正在生成也会在后台继续）或**当前对话**（把文章任务发进当前会话，带入已有上下文）。
+- 桥接与宿主：`editor.send_to_chat` 参数新增 `target: "new" | "current"`；`App.jsx` 透传给 `sendChatFromEditor(message, { target })`；`ChatPage` 的发送器：`target=new` 时调用 `switchToFreshDraft()` 新建独立 draft runtime 并发送（`onSend(text, [], { rt })` 显式指定目标 runtime，不受旧会话 busy 阻塞），`target=current` 时发到当前会话（当前正在生成则把任务放入输入框并提示）；`editorBridge.js` 发送器支持 opts。
+- 前端重新构建 `webui/dist`；后端无改动，58 条测试与前端 49 条测试继续全部通过。
+
 ## v3.6.0 — 真正打通编辑器与鲸语主对话（发送到对话 + 对话直接插入编辑器）
 
 - **问题**：v3.5 的「发给鲸语 AI」用 `window.whale.chat.ask` 调 `/v1/chat` 做一次性问答，仍停留在编辑器弹窗里，没有进入鲸语主对话；无法在对话里继续追问、使用完整上下文/工具，也不能把主对话任意一条回复插回编辑器。
