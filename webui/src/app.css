@@ -4941,6 +4941,20 @@ body.wt-popout { margin: 0; background: var(--bg-0); overflow: hidden; }
   border-radius: var(--r-md); background: var(--bg-1);
   color: var(--text-3); font-size: var(--fs-xs); line-height: 1.65;
 }
+.persona-task-adv {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px var(--sp-3); border: 1px solid var(--border);
+  border-radius: var(--r-md); background: var(--bg-1);
+}
+.persona-task-title { font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); }
+.persona-task-check {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: var(--fs-sm); color: var(--text-1); cursor: pointer;
+}
+.persona-task-check input { width: 15px; height: 15px; accent-color: var(--brand); cursor: pointer; }
+.persona-task-field { margin-top: 2px; }
+.persona-task-badge { color: var(--brand-strong); border-color: var(--brand); background: var(--brand-soft); }
+.pm-hint.is-err { color: var(--danger, #e5484d); }
 
 @media (max-width: 640px) {
   .persona-picker { max-width: 118px; }
@@ -6343,6 +6357,9 @@ html, body { background: var(--bg-0); }
 .persona-picker-disabled { opacity: .55; cursor: not-allowed; }
 .persona-picker-disabled:hover { border-color: var(--border); background: transparent; }
 .persona-picker-disabled .persona-picker-select { cursor: not-allowed; }
+/* 任务模式下选中的角色卡未开启「接管任务模式系统提示词」：可切换，但提示本轮不生效 */
+.persona-picker-inactive { opacity: .7; border-style: dashed; }
+.persona-picker-inactive .persona-picker-select { color: var(--text-3); }
 .sb-cautious { font-size: 11px; line-height: 1; margin-left: 2px; }
 .wb-hero-cta { margin-top: 2px; align-self: flex-start; font-size: 10px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-2); color: var(--brand-strong); cursor: pointer; }
 .wb-hero-cta:hover { border-color: var(--brand); }

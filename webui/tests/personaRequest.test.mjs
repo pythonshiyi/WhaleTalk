@@ -62,6 +62,9 @@ assert.equal(empty.persona_id, undefined, "未传 persona_id 时不应写入字�
 const task = await run({ messages: [], mode: "task", persona_id: "" });
 assert.equal(task.persona_id, "", "空字符串由调用方决定，api 层不擅自改写");
 
+const taskPersona = await run({ messages: [], mode: "task", persona_id: "p_xiaojing" });
+assert.equal(taskPersona.persona_id, "p_xiaojing", "任务模式也透传 persona_id（后端按 task_override 判定是否生效）");
+
 captured = null;
 await saveSession({ messages: [], persona_id: "p_xiaojing" });
 const saved = JSON.parse(captured.opts.body);

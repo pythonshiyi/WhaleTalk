@@ -18,6 +18,8 @@ const BLANK = {
   greeting: "",
   examples: "",
   boundaries: "",
+  task_override: false,
+  task_prompt: "",
 };
 
 function PersonaCard({ persona, onChat, onEdit, onDuplicate, onDelete, onMemory }) {
@@ -28,6 +30,8 @@ function PersonaCard({ persona, onChat, onEdit, onDuplicate, onDelete, onMemory 
         <div className="persona-card-title">
           <b>{persona.name}</b>
           {persona.builtin ? <span className="pm-badge">内置</span> : null}
+          {persona.task_override && String(persona.task_prompt || "").trim()
+            ? <span className="pm-badge persona-task-badge">任务接管</span> : null}
           <span className="persona-card-tagline">{persona.tagline || "还没有一句话设定"}</span>
         </div>
       </div>
@@ -54,7 +58,8 @@ function PersonaCard({ persona, onChat, onEdit, onDuplicate, onDelete, onMemory 
 function PersonaEditor({ value, onClose, onSave }) {
   const [form, setForm] = React.useState({ ...BLANK, ...value });
   const set = (key, val) => setForm((prev) => ({ ...prev, [key]: val }));
-  const canSave = !!String(form.name || "").trim();
+  const taskOverrideMissing = !!form.task_override && !String(form.task_prompt || "").trim();
+  const canSave = !!String(form.name || "").trim() && !taskOverrideMissing;
 
   return (
     <Overlay title={value.id ? "编辑角色" : "新建角色"} onClose={onClose} wide>
@@ -174,8 +179,39 @@ function PersonaEditor({ value, onClose, onSave }) {
             onChange={(e) => set("boundaries", e.target.value)}
           />
         </div>
+        <div className="persona-task-adv">
+          <div className="persona-task-title">高级：任务模式接管（可选）</div>
+          <label className="persona-task-check">
+            <input
+              type="checkbox"
+              checked={!!form.task_override}
+              onChange={(e) => set("task_override", e.target.checked)}
+            />
+            <span>在任务模式接管系统提示词</span>
+          </label>
+          <div className="pm-hint">
+            开启后，任务模式选中本角色时会用下方的「任务模式系统提示词」替换默认助手人格（不是替换成上面的对话人设）。
+            任务纪律、工具规范与安全规则仍会追加在对话末尾，并优先于角色设定。未开启的角色卡在任务模式不生效。
+          </div>
+          {form.task_override && (
+            <div className="pm-field persona-task-field">
+              <label>任务模式系统提示词 *</label>
+              <textarea
+                className="pm-textarea"
+                rows={8}
+                value={form.task_prompt || ""}
+                placeholder="粘贴完整的任务模式系统提示词：角色身份、专业背景、工作方法、输出要求……"
+                onChange={(e) => set("task_prompt", e.target.value)}
+              />
+              <div className="pm-hint">
+                原样作为任务模式基础的 system prompt；对话模式仍使用上面的角色卡人设，两者互不影响。
+              </div>
+              {taskOverrideMissing && <div className="pm-hint is-err">已开启接管，请填写任务模式系统提示词（或取消勾选）。</div>}
+            </div>
+          )}
+        </div>
         <div className="persona-rule-note">
-          角色只作用于「对话」模式；任务模式不会注入角色提示。系统会额外加上「不冒充真人、不编造共同经历、可随时出戏」等安全规则。
+          对话模式使用上面的角色卡人设，系统会额外加上「不冒充真人、不编造共同经历、可随时出戏」等安全规则。
         </div>
         <div className="pm-form-ops">
           <button className="confirm-btn" onClick={onClose}>取消</button>
@@ -327,13 +363,13 @@ export default function PersonasPage({ onChat, embedded = false }) {
       {!embedded && (
         <div className="page-head">
           <h1>角色卡</h1>
-          <p>为对话模式创建长期角色卡：性格、说话方式、背景、开场白与边界；会话会记住自己绑定的角色卡。系统提示词角色预设在 设置 → 高级模式 → 角色预设与工具 中管理。</p>
+          <p>为对话与任务创建角色卡：性格、说话方式、背景、开场白与边界；会话会记住自己绑定的角色卡。任务模式下可对单张角色卡开启「接管任务模式系统提示词」，用完整提示词替换默认助手人格（任务纪律与安全规则仍保留）。</p>
         </div>
       )}
 
       <div className="pm-toolbar">
         <div className="persona-toolbar-note">
-          角色卡只影响「对话」模式；任务模式使用系统提示词角色预设（设置 → 高级模式 → 角色预设与工具），仍按工具与任务纪律执行。
+          对话模式使用角色卡人设；任务模式默认使用系统提示词角色预设（设置 → 高级模式 → 角色预设与工具），仅开启「在任务模式接管系统提示词」的角色卡会在任务模式生效。
         </div>
         <div className="pm-actions">
           <button className="confirm-btn confirm-primary" onClick={() => setEditing({ ...BLANK })}>+ 新建角色卡</button>

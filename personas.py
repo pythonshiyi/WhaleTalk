@@ -4,6 +4,8 @@
 - roles 是全局的提示词模板，切换后影响所有对话；
 - persona 是独立资产，按会话绑定，可携带头像、开场白、性格、说话风格、
   背景、世界设定、关系与边界，并注入对话模式（dialog / pure_chat）。
+- 高级开关 `task_override`：开启且填写了 `task_prompt` 时，该角色卡在任务模式
+  替换基础系统提示词（任务纪律/工具规范/安全约束仍由上下文装配追加在末尾）。
 
 数据落在 `DATA_DIR/personas.json`（原子写）。本模块只做纯数据与提示词拼装，
 不依赖 api_server，便于单测。
@@ -25,6 +27,7 @@ from persistence import atomic_json_write
 PERSONAS_FILE: Optional[str] = None
 MAX_PERSONAS = 100
 MAX_PROMPT_CHARS = 12000
+MAX_TASK_PROMPT_CHARS = 20000
 
 _lock = threading.RLock()
 
@@ -38,6 +41,12 @@ def _now() -> str:
 def _text(value: Any, limit: int) -> str:
     s = str(value or "").replace("\x00", "").strip()
     return s[:limit]
+
+
+def _flag(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
 
 
 def _new_id() -> str:
@@ -181,6 +190,9 @@ def _normalize(raw: Any, *, existing: Optional[Dict[str, Any]] = None) -> Dict[s
         "greeting": _text(src.get("greeting", (existing or {}).get("greeting")), 1000),
         "examples": _text(src.get("examples", (existing or {}).get("examples")), 6000),
         "boundaries": _text(src.get("boundaries", (existing or {}).get("boundaries")), 2000),
+        "task_override": _flag(src.get("task_override", (existing or {}).get("task_override"))),
+        "task_prompt": _text(src.get("task_prompt", (existing or {}).get("task_prompt")),
+                             MAX_TASK_PROMPT_CHARS),
         "builtin": bool((existing or src).get("builtin")),
         "created_at": str((existing or {}).get("created_at") or src.get("created_at") or _now()),
         "updated_at": _now(),
@@ -346,15 +358,40 @@ def build_prompt(persona: Optional[Dict[str, Any]]) -> str:
     return "\n\n".join(parts)[:MAX_PROMPT_CHARS]
 
 
+def task_override_active(persona: Optional[Dict[str, Any]]) -> bool:
+    """角色卡是否在任务模式接管基础系统提示词（开关开启且填了内容）。"""
+    if not isinstance(persona, dict):
+        return False
+    return _flag(persona.get("task_override")) and bool(str(persona.get("task_prompt") or "").strip())
+
+
+def build_task_prompt(persona: Optional[Dict[str, Any]]) -> str:
+    """任务模式接管用提示词；未开启或无内容时返回空串（回退任务模式默认人格）。
+
+    刻意不拼 `_ROLE_RULES`（那是对话扮演规则：不要出戏/退出角色），只把角色卡上
+    显式填写的 `task_prompt` 原样作为任务模式基础 system prompt。任务纪律、工具
+    规范与安全约束由 context_providers 追加，不依赖这段文本自己声明。
+    """
+    if not isinstance(persona, dict):
+        return ""
+    if not _flag(persona.get("task_override")):
+        return ""
+    return _text(persona.get("task_prompt"), MAX_TASK_PROMPT_CHARS)
+
+
 __all__ = [
     "DEFAULT_PERSONAS",
     "MAX_PERSONAS",
+    "MAX_PROMPT_CHARS",
+    "MAX_TASK_PROMPT_CHARS",
     "PERSONAS_FILE",
     "build_prompt",
+    "build_task_prompt",
     "delete_persona",
     "duplicate_persona",
     "get_persona",
     "init",
     "list_personas",
     "save_persona",
+    "task_override_active",
 ]

@@ -114,7 +114,7 @@ deepseek_client.py（能力引擎：DeepSeekClient + 148 工具 + smart_tools）
 | `config_utils.py` | 配置加载/规范化（字段钳制、非法值回退、新工具自动合并）/DPAPI 加解密保存；`load_config()` 返回**进程级共享对象**（只读），「读—改—写」须用 `mutable_config()` 取深拷贝副本 |
 | `profiles.py` | Profile 多账号配置读写（API Key DPAPI 加密） |
 | `roles.py` | 内置角色预设（通用/智能体/翻译官/代码评审/面试官/润色/心理/周报） |
-| `personas.py` | 角色卡（网页角色扮演单一事实源）：`personas.json` 原子读写、内置角色、CRUD/复制、提示词拼装（性格/语气/背景/关系/示例/边界 + 不冒充真人等安全规则）；按会话绑定，仅注入 dialog 模式 |
+| `personas.py` | 角色卡（网页角色扮演单一事实源）：`personas.json` 原子读写、内置角色、CRUD/复制、提示词拼装（性格/语气/背景/关系/示例/边界 + 不冒充真人等安全规则）；按会话绑定，对话模式注入人设；任务模式仅当角色卡开启 `task_override` 且填写 `task_prompt` 时替换基础 system prompt（任务纪律/工具规范仍追加在末尾） |
 | `persona_memory.py` | 角色级记忆：`DATA_DIR/persona_memory/<persona_id>.json` 原子读写、去重、检索、清空；与通用数据物理隔离 |
 | `qq_onebot.py` | **本地 QQ 陪伴（OneBot v11 / NapCat HTTP）**：仅私聊；127.0.0.1 事件监听 + OneBot HTTP API 出站；每联系人独立会话/角色（`qq_state.json`）；文字 + 图片（下载后原生视觉）+ 语音转写（可选 faster-whisper）；默认关闭、访问令牌 DPAPI 加密、限流/静默时段/允许 QQ 号；回复走 dialog（无工具） |
 | `qq_official.py` | **QQ 官方 Bot（API v2）**：AppID + AppSecret → Access Token → WebSocket Gateway；`C2C_MESSAGE_CREATE` 私聊、`msg_id + msg_seq` 被动回复；按 `user_openid` 独立会话/角色（`qq_official_state.json`）；文字/图片/语音 ASR；默认关闭、AppSecret DPAPI、openid 白名单、限流/静默；不依赖 NapCat/OpenClaw/Hermes |

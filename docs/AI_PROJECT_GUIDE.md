@@ -160,7 +160,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 | `profiles.py` | Profile 多账号（API Key DPAPI 加密） |
 | `roles.py` / `templates.py` / `themes.py` / `deps.py` | 角色预设 / 任务模板 / 主题 token / 依赖分层清单 |
 | `live/`（v2 · 本地 P0） | **直播角色**：`events`（事件总线）/ `room`（观众关系·精力·情绪·话题）/ `attention`（该不该接）/ `prompts` + `actor`（角色卡全量 → 一句台词）/ `voice`（TTS）/ `stage`（台词与 HUD）/ `director`（每秒决策：回 / 自主开麦 / 沉默）/ `simulator` + `simulate`（本地剧本与 CLI）；门面见 `live_engine.py`，设计见 [直播角色.md](直播角色.md) |
-| `personas.py` | **角色卡**（网页角色扮演）：`DATA_DIR/personas.json` 原子读写、内置角色、CRUD/复制、提示词拼装与安全规则；按会话 `persona_id` 绑定，只在 dialog 模式替换基础 system prompt |
+| `personas.py` | **角色卡**（网页角色扮演）：`DATA_DIR/personas.json` 原子读写、内置角色、CRUD/复制、提示词拼装与安全规则；按会话 `persona_id` 绑定；dialog 模式替换基础 system prompt，任务模式仅在 `task_override` 开启且 `task_prompt` 非空时替换基础 prompt（`build_task_prompt`） |
 | `persona_memory.py` | **角色级记忆**：`DATA_DIR/persona_memory/<persona_id>.json` 原子读写、去重/检索/清空；角色数据与通用数据物理隔离 |
 | `qq_onebot.py` | **本地 QQ 陪伴（OneBot v11 / NapCat HTTP）**：私聊事件监听（127.0.0.1）+ HTTP API 出站；联系人独立会话/角色、允许 QQ 号、限流、静默时段；文字/图片（原生视觉）/语音转写（可选 faster-whisper）；回复走 dialog 无工具；配置/状态 `DATA_DIR/qq_onebot.json` / `qq_state.json` |
 | `qq_official.py` | **QQ 官方 Bot（API v2）**：AppID/AppSecret → Access Token → WebSocket Gateway；`C2C_MESSAGE_CREATE`、`msg_id + msg_seq` 被动回复；按 `user_openid` 独立会话/角色；配置/状态 `DATA_DIR/qq_official.json` / `qq_official_state.json`；依赖 `aiohttp` |
@@ -257,7 +257,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 **文件与目录**：`GET /v1/dir` / `POST /v1/dir` · `GET /v1/files`(+raw) ·
 `POST /v1/files/{read,preview,open,opendir,fav}` · `POST /v1/upload`
 **进程**：`GET /v1/processes` · `POST /v1/processes/{stop,start}`
-**角色卡**：`GET /v1/personas`（清单 + memory_count）· `POST /v1/personas`（save / delete / duplicate；角色只作用于 dialog 模式，按会话绑定）·
+**角色卡**：`GET /v1/personas`（清单 + memory_count）· `POST /v1/personas`（save / delete / duplicate；按会话绑定；dialog 模式注入人设，任务模式仅 `task_override` 角色生效）·
 `GET /v1/personas/memory?id=`（角色记忆）· `POST /v1/personas/memory`（clear / delete）
 **QQ 陪伴**：`GET /v1/qq`（状态 / 配置 / 最近联系人）· `POST /v1/qq`（save / start / stop / probe / test；仅私聊 OneBot）
 **QQ 官方 Bot**：`GET /v1/qq-official`（状态 / 配置 / 最近联系人）· `POST /v1/qq-official`（save / start / stop / probe / test；官方 C2C 被动回复）

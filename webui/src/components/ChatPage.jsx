@@ -2369,24 +2369,27 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
               {/* 主操作：模式切换 + 运行开关 */}
               <div className="ch-actions">
                 <label
-                  className={`persona-picker ${isTask ? "persona-picker-disabled" : ""}`}
-                  title={isTask ? "角色卡仅在「对话」模式生效；任务模式使用系统提示词角色预设（设置 → 高级模式 → 角色预设与工具）" : "选择角色卡（仅对话模式生效）"}
+                  className={`persona-picker ${isTask && activePersona && !activePersona.task_override ? "persona-picker-inactive" : ""}`}
+                  title={isTask
+                    ? "任务模式：仅开启「接管任务模式系统提示词」的角色卡会生效；其他角色卡不注入（可在 创作 → 角色卡 中开启）"
+                    : "选择角色卡（对话模式生效）"}
                 >
                   <span className="persona-picker-avatar" aria-hidden="true">{activePersona?.avatar || "🎭"}</span>
                   <select
                     className="persona-picker-select"
                     value={personaId}
-                    disabled={isTask}
                     onChange={(e) => {
                       const v = e.target.value;
                       setPersonaId(v);
                       if (activeRtRef.current) activeRtRef.current.persona = v;
                     }}
-                    aria-label={isTask ? "角色卡（仅对话模式生效）" : "选择角色卡（仅对话模式生效）"}
+                    aria-label={isTask ? "选择角色卡（任务模式下仅接管型角色生效）" : "选择角色卡（对话模式生效）"}
                   >
-                    <option value="">{isTask ? "角色卡（仅对话模式）" : "无角色卡"}</option>
+                    <option value="">{isTask ? "无角色卡（任务默认）" : "无角色卡"}</option>
                     {personas.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
+                      <option key={p.id} value={p.id}>
+                        {p.name}{isTask && p.task_override ? " · 任务接管" : ""}
+                      </option>
                     ))}
                   </select>
                 </label>

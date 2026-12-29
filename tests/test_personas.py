@@ -111,6 +111,101 @@ def test_persona_prompt_replaces_dialog_prompt():
     assert cp.assemble(task)["prompt"] == "DEFAULT"
 
 
+def test_task_override_build_and_storage(tmp_path):
+    """任务模式接管：未开启或未填内容不生效；开启并填写后原样作为任务基础提示词。"""
+    _init(tmp_path)
+    p = personas.get_persona("p_xiaojing")
+    assert p["task_override"] is False and p["task_prompt"] == ""
+    assert personas.build_task_prompt(p) == ""
+    assert personas.task_override_active(p) is False
+
+    saved = personas.save_persona({
+        "name": "任务专家",
+        "task_override": True,
+        "task_prompt": "  你是资深数据分析师，先查数再下结论。  ",
+    })
+    assert saved["task_override"] is True
+    assert saved["task_prompt"] == "你是资深数据分析师，先查数再下结论。"
+    assert personas.build_task_prompt(saved) == "你是资深数据分析师，先查数再下结论。"
+    assert personas.task_override_active(saved) is True
+    # 任务提示词不包含对话扮演规则（不要出戏/退出角色）
+    assert "退出角色" not in personas.build_task_prompt(saved)
+
+    # 复制保留任务接管字段
+    dup = personas.duplicate_persona(saved["id"])
+    assert dup["task_override"] is True and dup["task_prompt"] == saved["task_prompt"]
+
+    # 开启但内容为空 → 不生效
+    empty = personas.save_persona({"name": "空接管", "task_override": True, "task_prompt": "   "})
+    assert personas.task_override_active(empty) is False
+    assert personas.build_task_prompt(empty) == ""
+
+    # 更新时未带 task_prompt 字段 → 沿用已有值（不因部分更新丢配置）
+    partial = personas.save_persona({"id": saved["id"], "name": "任务专家改"})
+    assert partial["task_override"] is True
+    assert partial["task_prompt"] == saved["task_prompt"]
+
+    # 关闭开关 → 不生效
+    off = personas.save_persona({**saved, "task_override": False})
+    assert personas.build_task_prompt(off) == ""
+
+
+def test_task_persona_replaces_task_base_prompt_and_keeps_task_guide():
+    """任务模式：persona_task_prompt 替换基础 prompt，任务纪律仍作为追加文本保留。"""
+    deps = {
+        "default_prompt": "DEFAULT",
+        "task_quality_guide": "GUIDE",
+        "persona_task_prompt": "TASK_PERSONA",
+    }
+    ctx = cp.Context(messages=[{"role": "user", "content": "帮我做表"}], cfg={},
+                     pure_chat=False, deps=deps)
+    out = cp.assemble(ctx)
+    assert out["prompt"] == "TASK_PERSONA"
+    assert out["text"] and "GUIDE" in out["text"]
+    assert out["receipt"]["base_prompt_source"] == "persona_task"
+
+    # 没有 persona_task_prompt → 任务模式用配置的 system_prompt / 默认人格
+    ctx2 = cp.Context(messages=[{"role": "user", "content": "帮我做表"}],
+                      cfg={"system_prompt": "ROLE_PRESET"}, pure_chat=False,
+                      deps={"default_prompt": "DEFAULT", "task_quality_guide": "GUIDE"})
+    out2 = cp.assemble(ctx2)
+    assert out2["prompt"] == "ROLE_PRESET"
+    assert out2["receipt"]["base_prompt_source"] == "task_default"
+
+
+def test_inject_system_messages_applies_task_persona_only_when_override(tmp_path):
+    """api_server 装配：#任务模式仅在 task_override 生效时用 task_prompt 作 system。"""
+    _init(tmp_path)
+    import api_server
+
+    class _Fake:
+        _active_persona = personas.save_persona({
+            "name": "任务专家",
+            "task_override": True,
+            "task_prompt": "TASK_PERSONA_PROMPT",
+        })
+
+    msgs, memory_text = api_server._Handler._inject_system_messages(
+        _Fake(), [{"role": "user", "content": "帮我分析数据"}], {}, False, False)
+    assert msgs[0]["role"] == "system"
+    assert msgs[0]["content"] == "TASK_PERSONA_PROMPT"
+    assert memory_text and "[任务纪律]" in memory_text
+
+    class _Plain:
+        _active_persona = personas.save_persona({
+            "name": "普通角色",
+            "personality": "温柔",
+            "task_override": False,
+            "task_prompt": "不会被使用",
+        })
+
+    msgs2, memory_text2 = api_server._Handler._inject_system_messages(
+        _Plain(), [{"role": "user", "content": "帮我分析数据"}], {}, False, False)
+    assert "不会被使用" not in msgs2[0]["content"]
+    assert "你是资深" not in msgs2[0]["content"]
+    assert "[任务纪律]" in (memory_text2 or "")
+
+
 def test_session_meta_keeps_persona_id():
     import api_server
 

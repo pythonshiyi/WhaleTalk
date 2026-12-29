@@ -23,8 +23,8 @@ export default function CreatePage({ tab = "personas", onTab, onChatPersona, onA
       <div className="page-head">
         <h1>创作</h1>
         <p>
-          角色卡、指令库资产与直播角色。角色卡仅「对话」模式生效；系统提示词角色预设在
-          「设置 → 高级模式 → 角色预设与工具」中管理。
+          角色卡、指令库资产与直播角色。角色卡用于「对话」模式；开启「接管任务模式系统提示词」的
+          角色卡也可在任务模式生效。系统提示词角色预设在「设置 → 高级模式 → 角色预设与工具」中管理。
         </p>
       </div>
 

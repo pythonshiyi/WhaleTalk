@@ -217,8 +217,9 @@ export function useBackendChat({
             messages: isContinue ? history : [...history, { role: "user", content: userContent, ...(images.length ? { images } : {}) }],
             // 不传 thinking：后端 _chat_kwargs 使用 config.json 的 thinking（控制台/设置选择的档位即时生效）
             mode: chatMode,
-            // 角色卡只在对话模式生效；任务模式忽略，避免角色提示干扰工具执行。
-            persona_id: chatMode === "dialog" ? (personaId || undefined) : undefined,
+            // 角色卡：对话模式走角色扮演提示词；任务模式仅对开启「接管任务模式系统提示词」
+            // 的角色卡生效（后端按 task_override 判定，未开启的卡在任务模式不注入）。
+            persona_id: personaId || undefined,
             toolsEnabled: chatMode === "task",
             // 对话模式联网开关：仅对话模式生效（后端 pure_chat 分支注入 search_web）
             web_search: chatMode === "dialog" && webSearch,

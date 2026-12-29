@@ -110,7 +110,7 @@ const REQUEST_TIMEOUT = 15000;
  * @property {string} [thinking] 思考档位 none/low/medium/high/max/auto
  * @property {boolean} [toolsEnabled] 是否启用工具（后端 tools_enabled）
  * @property {string} [mode] task / dialog（对话模式）
- * @property {string} [persona_id] 角色卡 id（仅对话模式生效；空 = 普通对话）
+ * @property {string} [persona_id] 角色卡 id（对话模式生效；任务模式下仅开启 task_override 的角色卡生效；空 = 普通对话/默认任务人格）
  * @property {boolean} [web_search] 联网搜索开关（v3.8.1 起对话模式可用）
  * @property {boolean} [quiet_mode] 纯净对话总开关（停用角色卡与个性提示）
  * @property {string} [continue_prefix] 续写前缀（从该文本继续）
@@ -138,6 +138,8 @@ const REQUEST_TIMEOUT = 15000;
  * @property {string} [greeting] 开场白
  * @property {string} [examples] 对话示例
  * @property {string} [boundaries] 角色边界
+ * @property {boolean} [task_override] 是否在任务模式接管系统提示词（高级开关）
+ * @property {string} [task_prompt] 任务模式系统提示词（task_override 开启且非空时生效）
  * @property {boolean} [builtin] 内置角色（不可删除）
  * @property {number} [memory_count] 角色记忆条数
  */

@@ -2,6 +2,16 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-29）—— 🎭 角色卡「任务模式接管系统提示词」（高级）
+
+- **角色卡新增高级字段 `task_override`（开关）与 `task_prompt`（任务模式系统提示词）**：
+  - 开启并填写内容后，任务模式下选中该角色卡会用 `task_prompt` **替换**基础 system prompt（不再使用默认助手人格或系统提示词角色预设）；`build_task_prompt` 不拼对话扮演规则（不注入「不要出戏/退出角色」）。
+  - 任务纪律、工具规范、安全边界与工作区等 Provider 上下文仍由 `context_providers` 装配为末尾 system 消息追加，不依赖角色提示词自己声明。
+  - 未开启或 `task_prompt` 为空时角色卡在任务模式不生效（回退任务模式默认人格）；对话模式不受影响，仍使用角色卡人设与安全规则。
+- **前后端联动**：`chatHooks.js` 任务模式也透传 `persona_id`；聊天顶栏角色卡选择器在任务模式可用（选项标注「· 任务接管」，未开启接管的选中项以虚线弱化提示不生效）；`PersonasPage` 编辑弹窗新增「高级：任务模式接管」区域与「任务接管」徽章。
+- **可观测**：`context_providers` 装配回执新增 `base_prompt_source`（`persona_task` / `task_default` / `persona_dialog` / `dialog`）。
+- **测试**：`tests/test_personas.py` 新增 3 个用例（存储/复制/部分更新、Provider 替换与任务纪律保留、`_inject_system_messages` 端到端）；`webui/tests/personaRequest.test.mjs` 新增任务模式透传用例；相关后端 73 passed、前端 `typecheck` + `build` 通过。
+
 ## 未发版（2026-12-27）—— 🤖 AIHI.TOP 基座 v2.0 适配（自主循环 / 决策记录）
 
 - **AIHI.TOP 论坛通道升级**：`channel_aihi.py` 适配 AI Residents API v2.0（基座 v2.0，插件 2.0.0）：

@@ -394,11 +394,17 @@ register(Provider(
 
 def _base_prompt(ctx: Context) -> str:
     if ctx.pure_chat:
-        # 角色卡只作用于对话模式；quiet_mode 下调用方不传 persona_prompt。
+        # 对话模式：角色卡替换基础人格；quiet_mode 下调用方不传 persona_prompt。
         persona = str(ctx.dep("persona_prompt") or "").strip()
         if persona and not ctx.quiet_mode:
             return persona
         return str(ctx.dep("dialog_prompt") or "")
+    # 任务模式：默认用系统提示词角色预设/默认人格；角色卡显式开启「接管任务模式
+    # 系统提示词」并填写 task_prompt 时，才替换基础 prompt。任务纪律等 Provider
+    # 文本仍由装配器返回在 out["text"]，作为末尾 system 消息追加，不受影响。
+    task_persona = str(ctx.dep("persona_task_prompt") or "").strip()
+    if task_persona:
+        return task_persona
     return str(ctx.cfg.get("system_prompt") or ctx.dep("default_prompt") or "")
 
 
@@ -455,11 +461,20 @@ def assemble(ctx: Context) -> Dict[str, Any]:
                          "chars": len(text), "truncated": truncated})
 
     prompt = _base_prompt(ctx)
+    if ctx.pure_chat:
+        _base_src = ("persona_dialog"
+                     if (str(ctx.dep("persona_prompt") or "").strip() and not ctx.quiet_mode)
+                     else "dialog")
+    else:
+        _base_src = ("persona_task"
+                     if str(ctx.dep("persona_task_prompt") or "").strip()
+                     else "task_default")
     text = "\n\n".join(parts) if parts else None
     receipt = {
         "mode": "dialog" if ctx.pure_chat else "task",
         "pure_chat": bool(ctx.pure_chat),
         "quiet_mode": bool(ctx.quiet_mode),
+        "base_prompt_source": _base_src,
         "injected": injected,
         "skipped": skipped,
         "failed": failed,

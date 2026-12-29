@@ -8923,8 +8923,11 @@ class _Handler(BaseHTTPRequestHandler):
         直接解包 2 个值）。装配回执另存于 context_providers.last_receipt()，
         由 GET /v1/context 暴露：谁注入了、各占多少字符、谁被跳过、谁失败了。
 
-        角色卡经 `self._active_persona` 传入（调用方在请求线程内设置），
-        保持本方法的参数契约不变；仅在对话模式且非 quiet_mode 时替换基础 prompt。
+        角色卡经 `self._active_persona` 传入（调用方在请求线程内设置）：
+        - 对话模式且非 quiet_mode：用 `personas.build_prompt` 替换基础 prompt；
+        - 任务模式：仅当角色卡开启 `task_override` 且填写了 `task_prompt` 时，用
+          `personas.build_task_prompt` 替换基础 prompt（任务纪律/工具规范仍由
+          Provider 追加在末尾 system 消息，不受角色提示词影响）。
         """
         import config_defaults
         # 设计决策：调用方（外部集成 / 直接调 /v1/chat 的第三方）若自带 system 消息，
@@ -8940,14 +8943,19 @@ class _Handler(BaseHTTPRequestHandler):
         if not active_dir or not os.path.isdir(active_dir):
             active_dir = os.path.join(DATA_DIR, "workspace")
         persona_prompt = ""
+        persona_task_prompt = ""
         persona = getattr(self, "_active_persona", None)
         persona_id = str((persona or {}).get("id") or "")
-        if pure_chat and not quiet_mode and persona:
+        if persona:
             try:
                 import personas as _personas_mod
-                persona_prompt = _personas_mod.build_prompt(persona)
+                if pure_chat and not quiet_mode:
+                    persona_prompt = _personas_mod.build_prompt(persona)
+                elif not pure_chat:
+                    # 任务模式接管：角色卡需显式开启 task_override 并填写 task_prompt
+                    persona_task_prompt = _personas_mod.build_task_prompt(persona)
             except Exception:
-                logger.exception("角色提示词拼装失败，按普通对话继续")
+                logger.exception("角色提示词拼装失败，按默认提示词继续")
         ctx = _cp.Context(
             messages=messages,
             cfg=cfg,
@@ -8962,6 +8970,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "default_prompt": config_defaults.DEFAULT_SYSTEM_PROMPT,
                 "dialog_prompt": config_defaults.DIALOG_SYSTEM_PROMPT,
                 "persona_prompt": persona_prompt,
+                "persona_task_prompt": persona_task_prompt,
                 "persona_id": persona_id,
                 "persona_name": str((persona or {}).get("name") or ""),
                 "persona_memory_load": _persona_memory_load,
