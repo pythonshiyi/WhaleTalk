@@ -1,5 +1,13 @@
 # 更新日志
 
+## v3.5.0 — 微信文章链接导入 + 编辑器与鲸语 AI 双向互动
+
+- **新增「导入链接」**：界面左侧工具栏新增「导入链接」弹窗，粘贴 `https://mp.weixin.qq.com/...` 即可导入；后端新增 `wx_import.py`（抓取文章页、识别「环境异常/链接已过期/参数错误/访问过于频繁」等验证页、提取标题/摘要/公众号名/作者/发布时间/封面图/正文），自带 HTML→Markdown 转换器（标题、加粗/斜体/删除线、行内代码/代码块、链接、列表、引用、表格、图片 `data-src`、忽略脚本/导航/页脚/公众号组件），并发下载正文图片到工作区 `wechat_pub_assets/` 并规范化为 PNG/JPG ≤1MB，封面图裁成 900×383；原文链接写入 `content_source_url`（阅读原文），并新增 `source_url/source_account/source_published_at/imported_from` 字段（保存/再次编辑不丢失）。新增动作 `import_wechat_article`；能力 `p_wechat_pub` 新增 `import_wechat` 与 `get_article`（供主体 AI 读取正文后写回同一篇）。
+- **新增「🤖 发给鲸语 AI」**：编辑器工具栏按钮打开 AI 任务弹窗：再创作（重写全文、保留事实与关键细节）、润色校对、重拟标题与摘要、提炼要点、自定义任务（可勾选允许调用工具/联网走宿主 task 模式）。后端新增 `ai_task_prompt`（不调用模型）：按任务组装严格的系统提示词与任务包（只使用原文事实、不得编造、保留日期/数字/链接/图片、不得声明原创、防正文提示词注入、要求返回 JSON `{title,digest,content}`，超 24k 字符截断提示）；前端通过鲸语桥 `window.whale.chat.ask(prompt, {system, mode})` 调用鲸语主体 AI，解析 JSON 后展示可编辑的标题/摘要/正文预览，支持「替换到编辑器 / 应用标题摘要 / 应用摘要并追加要点 / 只追加正文 / 复制」并自动保存（旧版本自动留档）；非 JSON 回复降级为原文预览可插入正文或复制。
+- **权限**：`permissions.ai` 由 `false` 改为 `true`（仅用于界面经鲸语桥调用主体 AI；后端仍不调用 `ai_complete`/模型）；runtime timeout 120→180；`plugin.json` 能力描述/参数/触发词与 readme 同步更新。
+- **反向工作流打通**：主体 AI 现在可用 `p_wechat_pub` 的 `import_wechat → get_article → save_article(article_id 写回) → save_draft/publish` 全链路；与 `ai_activity_finder` 的 `material → 主体 AI 写稿 → submit_article → wechat_pub` 工作流衔接。
+- 测试由 50 条增至 56 条：HTML→Markdown / 文章元信息提取、微信链接导入（图片+封面+来源字段+再次编辑保留+体检）、导入错误（非公众号域名/环境异常页/不下载图片）、能力 import_wechat/get_article、AI 任务提示词（各任务字段/工具模式/截断/空文章/未知任务）、大图规范化 ≤1MB 等回归；`test_no_ai_calls_left` 仍验证后端无 `ai_complete`。
+
 ## v3.4.0 — 批量管理：草稿箱 / 已发布 / 本地文章批量删除
 
 - **草稿箱批量管理**：草稿列表每项增加复选框 + 「全选 / 已选 N 篇 / 批量删除」工具条；支持跨分页勾选已加载草稿，确认后逐条调用 `draft/delete`，单条失败不影响其它并汇总「已删除 X 篇，失败 Y 篇」；删除后自动解除本地关联文章（本地文章保留、状态回到仅本地、清除 dirty）。

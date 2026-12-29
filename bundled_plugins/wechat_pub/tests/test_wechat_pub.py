@@ -952,3 +952,194 @@ def test_wrap_lines_keeps_chars_and_ellipsis(m):
     assert lines == ["abc", "def"]
     lines2 = m._wrap_lines(_Draw(), "abcdefgh", None, 30, max_lines=2)
     assert lines2 == ["abc", "de…"]
+
+
+# ── v3.5：微信文章链接导入 + 发给鲸语 AI ─────────────────────
+
+_WX_ARTICLE_URL = "https://mp.weixin.qq.com/s?__biz=AAABBB&mid=2247500001&idx=1&sn=abcdef123456"
+_WX_HTML = (
+    '<html><head><title>测试文章 - 微信公众平台</title>'
+    '<meta property="og:title" content="2026 全国 AI 应用创新大赛报名开启">'
+    '<meta property="og:description" content="面向高校学生与开发者，一等奖 10 万元。">'
+    '<meta property="og:image" content="https://mmbiz.qpic.cn/mmbiz_jpg/cover.jpg">'
+    '<meta name="author" content="AI活动情报站">'
+    '<script>var nickname = "AI活动情报站"; var ct = "1798543000"; var msg_cdn_url = "https://mmbiz.qpic.cn/mmbiz_jpg/cover.jpg";</script>'
+    '</head><body><nav>导航垃圾</nav>'
+    '<h1 id="activity-name">2026 全国 AI 应用创新大赛报名开启</h1>'
+    '<div class="rich_media_content" id="js_content">'
+    '<section><p>2026 全国 AI 应用创新大赛正式启动，<strong>一等奖奖金 10 万元</strong>，面向高校学生与开发者。</p></section>'
+    '<section><h2>关键信息</h2><p>报名截止 <em>2027年1月15日</em>，详见 <a href="https://example.com/apply">官方页面</a>。</p></section>'
+    '<p><img data-src="https://mmbiz.qpic.cn/mmbiz_jpg/pic1.jpg" src="data:image/svg+xml,placeholder" alt="海报图"></p>'
+    '<p><img data-src="https://mmbiz.qpic.cn/mmbiz_jpg/pic2.jpg" alt="二维码"></p>'
+    '<ul><li>赛道一：AI 应用</li><li>赛道二：AI 创作</li></ul>'
+    '<blockquote><p>往届优秀作品可在官网查看。</p></blockquote>'
+    '<script>alert("should not appear")</script><mp-common-profile data-id="x">组件垃圾</mp-common-profile>'
+    '</div><footer>页脚版权</footer></body></html>'
+)
+
+
+def test_wx_import_extract_article_and_markdown(m):
+    wx = m.wx_import
+    md = wx.html_to_markdown(
+        '<section><p>第一段<strong>加粗</strong>和<em>斜体</em>，<a href="https://example.com/a">链接</a>。</p>'
+        '<h2>小标题</h2><ul><li>条目一</li><li>条目二</li></ul>'
+        '<p><img data-src="https://mmbiz.qpic.cn/x.jpg" alt="图"></p>'
+        '<script>bad()</script></section>')
+    assert "第一段" in md and "**加粗**" in md and "*斜体*" in md
+    assert "[链接](https://example.com/a)" in md
+    assert "## 小标题" in md and "- 条目一" in md and "- 条目二" in md
+    assert "![图](https://mmbiz.qpic.cn/x.jpg)" in md
+    assert "bad()" not in md
+    assert "\n\n\n" not in md
+
+    data = wx.extract_article(_WX_HTML, _WX_ARTICLE_URL)
+    assert data["title"] == "2026 全国 AI 应用创新大赛报名开启"
+    assert data["account"] == "AI活动情报站" and data["author"] == "AI活动情报站"
+    assert "10 万元" in data["digest"]
+    assert data["published_at"] and data["published_at"].startswith("2026-12-29")
+    assert data["cover_url"].endswith("cover.jpg")
+    md2 = data["markdown"]
+    assert "**一等奖奖金 10 万元**" in md2 and "## 关键信息" in md2
+    assert "![海报图](https://mmbiz.qpic.cn/mmbiz_jpg/pic1.jpg)" in md2
+    assert "![二维码](https://mmbiz.qpic.cn/mmbiz_jpg/pic2.jpg)" in md2
+    assert "- 赛道一：AI 应用" in md2
+    assert "导航垃圾" not in md2 and "组件垃圾" not in md2 and "should not appear" not in md2 and "页脚版权" not in md2
+
+
+def test_import_wechat_article_downloads_images_and_cover(m, monkeypatch, tmp_path):
+    png_bytes = open(_png(tmp_path, "wx_pic.png"), "rb").read()
+    calls = []
+
+    def fake_fetch(url, timeout=15):
+        calls.append(("html", url))
+        return _WX_HTML
+
+    def fake_download(url, referer="", timeout=10):
+        calls.append(("img", url))
+        return png_bytes, ("cover.png" if "cover" in url else url.rsplit("/", 1)[-1])
+
+    monkeypatch.setattr(m.wx_import, "fetch_wechat_html", fake_fetch)
+    monkeypatch.setattr(m.wx_import, "download_image", fake_download)
+    r = m.action_import_wechat_article(None, {"url": _WX_ARTICLE_URL})
+    assert r["ok"] and r["action"] == "import_wechat_article", r
+    assert r["images"] == 2 and r["images_failed"] == 0
+    art = r["article"]
+    aid = r["article_id"]
+    md = art["content_md"]
+    assert "wechat_pub_assets/" in md and "mmbiz.qpic.cn/mmbiz_jpg/pic1.jpg" not in md
+    assert art["title"] == "2026 全国 AI 应用创新大赛报名开启"
+    assert art["content_source_url"] == _WX_ARTICLE_URL and art["source_url"] == _WX_ARTICLE_URL
+    assert art["source_account"] == "AI活动情报站" and art["imported_from"] == "wechat_url"
+    assert art["source_published_at"].startswith("2026-12-29")
+    assert art["author"] == "AI活动情报站"
+    assert art["status"] == "local"
+    assert any(c[0] == "img" and "cover" in c[1] for c in calls)
+    assert art["cover_path"] and os.path.isfile(art["cover_path"]) and art["cover_source"] == "image"
+    # 落盘且能读回（source_url 不丢）
+    got = m.action_get_article(None, {"id": aid})["article"]
+    assert got["source_url"] == _WX_ARTICLE_URL and got["content_md"] == md
+    # 后续编辑保存不会清掉导入来源字段
+    saved = m.action_save_article(None, {"id": aid, "title": "改过的标题", "content": md + "\n\n新增一段。"})["article"]
+    assert saved["source_url"] == _WX_ARTICLE_URL and saved["source_account"] == "AI活动情报站"
+    # 预览/体检可用（本地图片存在）
+    chk = m.action_check_article(None, {"id": aid})
+    assert chk["ok"], chk.get("errors")
+    # 重复导入同一链接会新建另一篇，不影响已编辑的那篇
+    r2 = m.action_import_wechat_article(None, {"url": _WX_ARTICLE_URL, "download_images": False})
+    assert r2["ok"] and r2["article_id"] != aid and r2["images"] == 0
+    assert "mmbiz.qpic.cn/mmbiz_jpg/pic1.jpg" in r2["article"]["content_md"]
+
+
+def test_import_wechat_article_errors_and_no_images(m, monkeypatch):
+    # 非公众号域名
+    r = m.action_import_wechat_article(None, {"url": "https://example.com/article/1"})
+    assert r["ok"] is False and "mp.weixin.qq.com" in r["error"]
+    assert m.action_import_wechat_article(None, {"url": ""})["ok"] is False
+
+    # 验证页（环境异常）→ 明确报错
+    class _R:
+        status_code = 200
+        encoding = "utf-8"
+        text = "<html><body>环境异常 当前环境异常，完成验证后即可继续访问。" + "x" * 300 + "</body></html>"
+    monkeypatch.setattr(m.wx_import.requests, "get", lambda *a, **k: _R())
+    with pytest.raises(m.wx_import.WeChatImportError) as ei:
+        m.wx_import.fetch_wechat_html(_WX_ARTICLE_URL)
+    assert "环境异常" in str(ei.value)
+    monkeypatch.setattr(m.wx_import, "fetch_wechat_html", lambda url, timeout=15: (_ for _ in ()).throw(
+        m.wx_import.WeChatImportError("微信返回「环境异常」验证页")))
+    r2 = m.action_import_wechat_article(None, {"url": _WX_ARTICLE_URL})
+    assert r2["ok"] is False and r2["code"] == "wechat_import_failed" and r2["hint"]
+
+    # 不下载图片：保留外链、不调用下载
+    monkeypatch.setattr(m.wx_import, "fetch_wechat_html", lambda url, timeout=15: _WX_HTML)
+    monkeypatch.setattr(m.wx_import, "download_image", lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应下载图片")))
+    r3 = m.action_import_wechat_article(None, {"url": _WX_ARTICLE_URL, "download_images": False})
+    assert r3["ok"] and r3["images"] == 0 and "mmbiz.qpic.cn" in r3["article"]["content_md"]
+
+
+def test_import_wechat_capability_and_get_article(m, monkeypatch):
+    png = io.BytesIO()
+    from PIL import Image
+    Image.new("RGB", (40, 30), (30, 120, 200)).save(png, "PNG")
+    monkeypatch.setattr(m.wx_import, "fetch_wechat_html", lambda url, timeout=15: _WX_HTML)
+    monkeypatch.setattr(m.wx_import, "download_image", lambda url, referer="", timeout=10: (png.getvalue(), "p.png"))
+    r = m.action_capability_pub(None, {"action": "import_wechat", "url": _WX_ARTICLE_URL})
+    assert r["ok"] and r["action"] == "import_wechat" and r["article_id"] and r["title"].startswith("2026 全国 AI")
+    aid = r["article_id"]
+    g = m.action_capability_pub(None, {"action": "get_article", "article_id": aid})
+    assert g["ok"] and g["action"] == "get_article"
+    assert g["article"]["source_url"] == _WX_ARTICLE_URL and "2026 全国 AI 应用创新大赛" in g["article"]["content_md"]
+    assert m.action_capability_pub(None, {"action": "get_article", "article_id": "missing"})["ok"] is False
+
+
+def test_ai_task_prompt_tasks(m):
+    art = m.action_save_article(None, {"title": "原标题", "digest": "原摘要", "content": "## 小节\n\n原始正文 **重点**。"})["article"]
+    aid = art["id"]
+    r = m.action_capability_pub(None, {"action": "ai_task_prompt", "task": "rewrite", "id": aid})
+    assert r["ok"] and r["action"] == "ai_task_prompt" and r["task"] == "rewrite"
+    assert r["expect_json"] is True and r["mode"] == "dialog" and r["apply_mode"] == "replace"
+    assert "原标题" in r["prompt"] and "原始正文 **重点**" in r["prompt"]
+    assert "JSON" in r["system"] and "不得编造" in r["system"] and "原创" in r["system"]
+    assert r["options"]["mode"] == "dialog" and r["options"]["system"] == r["system"]
+    # 允许工具 → task 模式
+    r_tool = m.action_capability_pub(None, {"action": "ai_task_prompt", "task": "custom", "id": aid,
+                                            "instruction": "联网查一下这个活动的最新截止时间并更新正文", "allow_tools": True})
+    assert r_tool["ok"] and r_tool["mode"] == "task" and r_tool["apply_mode"] == "auto" and r_tool["expect_json"] is False
+    assert "联网查一下" in r_tool["prompt"] and "自定义任务" in r_tool["prompt"]
+    # 缺自定义要求
+    assert m.action_capability_pub(None, {"action": "ai_task_prompt", "task": "custom", "id": aid})["ok"] is False
+    # 其他任务字段
+    t = m.action_capability_pub(None, {"action": "ai_task_prompt", "task": "title", "id": aid})
+    assert t["ok"] and t["output_fields"] == ["title", "digest"] and t["apply_mode"] == "meta"
+    s = m.action_capability_pub(None, {"action": "ai_task_prompt", "task": "summary", "title": "标题", "content": "正文内容"})
+    assert s["ok"] and s["output_fields"] == ["digest", "content"] and s["apply_mode"] == "summary"
+    # 空文章 / 未知任务
+    assert m.action_capability_pub(None, {"action": "ai_task_prompt", "task": "rewrite", "title": "", "content": ""})["ok"] is False
+    assert m.action_capability_pub(None, {"action": "ai_task_prompt", "task": "nope", "title": "x"})["ok"] is False
+    # 长文截断提示
+    long_art = m.action_save_article(None, {"title": "长文", "content": "很长正文" * 7000})["article"]
+    lr = m.action_capability_pub(None, {"action": "ai_task_prompt", "task": "polish", "id": long_art["id"]})
+    assert lr["ok"] and lr["truncated"] is True and "已截断" in lr["prompt"]
+
+
+def test_normalize_image_for_wechat(m, tmp_path):
+    from PIL import Image
+    import random
+    # 小 PNG 原样返回
+    p = _png(tmp_path, "small.png")
+    blob = open(p, "rb").read()
+    out, name = m.wx_import.normalize_image_for_wechat(blob, "small.png")
+    assert out == blob and name == "small.png"
+    # 大 PNG（>1MB）转成 ≤1MB 的 JPG
+    img = Image.new("RGB", (1700, 1700))
+    px = img.load()
+    rnd = random.Random(7)
+    for y in range(0, 1700, 2):
+        for x in range(0, 1700, 2):
+            px[x, y] = (rnd.randint(0, 255), rnd.randint(0, 255), rnd.randint(0, 255))
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    big = buf.getvalue()
+    assert len(big) > 1024 * 1024
+    out2, name2 = m.wx_import.normalize_image_for_wechat(big, "big.png")
+    assert name2.endswith(".jpg") and len(out2) <= 1024 * 1024 and out2[:3] == b"\xff\xd8\xff"

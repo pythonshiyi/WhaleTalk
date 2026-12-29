@@ -1,16 +1,16 @@
 {
   "api": "whaletalk.plugin/1",
   "name": "公众号排版与发布",
-  "version": "3.4.0",
+  "version": "3.5.0",
   "dependencies": {
     "python": ["markdown>=3.5", "Pillow>=10"]
   },
   "enabled": true,
-  "description": "公众号编辑器与发布助手：接收已经写好的文章（对话成稿 / 本地文件 / 粘贴），以编辑器方式完成 Markdown 编辑与快捷排版（5 套主题）、375px 手机真预览（与草稿/发布同一份内联 HTML）、本地保存与版本、正文图片与 8 套封面模板/自定义封面上传、草稿箱新建/更新、发布前体检与用户确认后发布。不生成文章、不做联网调研/AI 审稿/润色改写。",
+  "description": "公众号编辑器与发布助手：接收已经写好的文章（对话成稿 / 本地文件 / 粘贴 / 微信文章链接导入），以编辑器方式完成 Markdown 编辑与快捷排版（5 套主题）、375px 手机真预览（与草稿/发布同一份内联 HTML）、本地保存与版本、正文图片与 8 套封面模板/自定义封面上传、草稿箱新建/更新、发布前体检与用户确认后发布。v3.5：① 粘贴微信公众号文章链接直接导入正文/图片/封面/来源到本地编辑；② 编辑器可把文章一键发给鲸语 AI 做再创作、润色校对、重拟标题摘要、提炼要点或自定义任务，并把结果应用回编辑器保存；③ 向鲸语 AI 开放 get_article / import_wechat / save_article / save_draft / publish 等能力，AI 与编辑器双向互通。插件后端自身不直接调用模型，AI 由鲸语主体提供。",
   "runtime": {
     "mode": "worker",
     "entry": "main.py",
-    "timeout": 120
+    "timeout": 180
   },
   "ui": {
     "title": "公众号排版与发布",
@@ -39,7 +39,7 @@
     "files": [
       "workspace"
     ],
-    "ai": false
+    "ai": true
   },
   "config_schema": {
     "type": "object",
@@ -151,14 +151,14 @@
     "capabilities": [
       {
         "name": "p_wechat_pub",
-        "description": "公众号排版与发布助手：接收已经写好的文章，完成 Markdown→公众号内联样式排版、本地保存与版本、正文图片与封面上传、存入/更新公众号草稿箱，并在用户显式确认后发布。本工具不写作、不改写、不做写作点评——文章内容由对话中的 AI 或用户提供。用户说「把这篇排成 X 主题 / 存公众号草稿 / 更新草稿 / 发布到公众号 / 看看草稿箱 / 复制 HTML」时使用。需要先在插件设置里配置公众号 AppID/AppSecret。action：format_preview=只排版预览（返回 HTML/字数/体检）；save_article=保存本地文章；save_draft=排版并存入/更新公众号草稿箱；update_draft=更新已存在草稿；publish=发布（必须 confirm=true；默认只返回发布前体检）；status=查看文章状态与体检；list_articles/draft_list/publish_list=列表。传参：已存在的本地文章传 article_id；新文章传 title + content（Markdown）或 path（工作区 .md/.txt/.html 文件）；可选 digest/author/theme（minimal/magazine/warm/tech/green）/cover_path/cover_template（8 套封面模板：gradient/split/minimal/frame/dots/diagonal/waves/terminal）。",
+        "description": "公众号编辑器与发布助手（与鲸语 AI 双向互通）：接收已经写好的文章或直接导入微信公众号文章链接，完成 Markdown→公众号内联样式排版、本地保存与版本、正文图片与封面上传、存入/更新公众号草稿箱，并在用户显式确认后发布。用户说「把这篇排成 X 主题 / 存公众号草稿 / 更新草稿 / 发布到公众号 / 看看草稿箱 / 复制 HTML / 把这篇微信文章链接导入编辑器（修改/再创作）后存草稿」时使用。工作流：① 用户给微信文章链接 → action=import_wechat 传 url（仅支持 mp.weixin.qq.com，自动抓正文/标题/公众号名/摘要/发布时间/正文图片/封面并存为本地可编辑文章）；② action=get_article 传 article_id 读取本地文章正文（含 source_url）；你（鲸语 AI）可据用户要求再创作/润色/改标题摘要，然后 action=save_article 传 article_id + title/content(Markdown)/digest 写回同一篇（不会新建重复文章），需要时 action=save_draft 存公众号草稿；③ 编辑器界面内也有「发给鲸语 AI」按钮，可把当前文章直接发给你再创作并把结果应用回编辑器。action：format_preview=只排版预览；save_article=保存/更新本地文章；get_article=读取本地文章全文；import_wechat=按微信链接导入本地文章；save_draft/update_draft=存/更新公众号草稿；publish=发布（必须 confirm=true；默认只返回发布前体检）；status=查看文章状态与体检；list_articles/draft_list/publish_list=列表。传参：已有文章传 article_id；新文章传 title + content（Markdown）或 path；import_wechat 传 url（可选 download_images=false 不下载正文图片）；可选 digest/author/theme（minimal/magazine/warm/tech/green）/cover_path/cover_template（8 套封面模板：gradient/split/minimal/frame/dots/diagonal/waves/terminal）。",
         "parameters": {
           "type": "object",
           "properties": {
             "action": {
               "type": "string",
-              "enum": ["format_preview", "save_article", "save_draft", "update_draft", "publish", "status", "list_articles", "draft_list", "publish_list"],
-              "description": "要执行的动作；最常用：save_draft（排版并存草稿）、publish（确认后发布）、format_preview（只预览排版）"
+              "enum": ["format_preview", "save_article", "get_article", "import_wechat", "save_draft", "update_draft", "publish", "status", "list_articles", "draft_list", "publish_list"],
+              "description": "要执行的动作；最常用：import_wechat（微信链接导入本地文章）、get_article（读文章全文便于 AI 再创作）、save_article（保存/写回同一篇）、save_draft（排版并存草稿）、publish（确认后发布）、format_preview（只预览排版）"
             },
             "article_id": {
               "type": "string",
@@ -225,6 +225,14 @@
             "count": {
               "type": "integer",
               "description": "draft_list/publish_list 条数（默认 20）"
+            },
+            "url": {
+              "type": "string",
+              "description": "import_wechat 时的微信公众号文章链接（https://mp.weixin.qq.com/...）"
+            },
+            "download_images": {
+              "type": "boolean",
+              "description": "import_wechat 时是否下载正文图片到工作区（默认 true；false 只保留文字并保留外链图片）"
             }
           },
           "required": ["action"]
@@ -236,9 +244,9 @@
         "groups": [
           "社交发布"
         ],
-        "phrases": "公众号排版 保存本地文章 存公众号草稿 更新草稿 发布公众号",
+        "phrases": "公众号排版 保存本地文章 存公众号草稿 更新草稿 发布公众号 导入微信文章 发给鲸语AI再创作",
         "preactivate": [
-          ["公众号", "排版", "公众号草稿", "草稿箱", "存草稿", "发布公众号", "微信文章", "复制 HTML"]
+          ["公众号", "排版", "公众号草稿", "草稿箱", "存草稿", "发布公众号", "微信文章", "复制 HTML", "导入微信文章", "微信文章链接", "导入公众号文章", "发给鲸语AI", "AI再创作", "AI改写", "AI润色", "重拟标题"]
         ],
         "budget": {
           "timeout": 180
