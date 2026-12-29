@@ -1122,6 +1122,34 @@ def test_ai_task_prompt_tasks(m):
     assert lr["ok"] and lr["truncated"] is True and "已截断" in lr["prompt"]
 
 
+def test_article_results_stay_under_rpc_limit_with_big_cover(m, tmp_path):
+    """回归：导入的大封面（PNG 600KB+）曾让 action 结果超过宿主 100k 截断，界面显示「操作失败」。"""
+    from PIL import Image
+    import random
+    img = Image.new("RGB", (900, 383))
+    px = img.load()
+    rnd = random.Random(3)
+    for y in range(0, 383, 2):
+        for x in range(0, 900, 2):
+            v = rnd.randint(0, 255)
+            px[x, y] = (v, (v * 7) % 256, (v * 13) % 256)
+    p = tmp_path / "noise_cover.png"
+    img.save(p, "PNG")
+    assert os.path.getsize(str(p)) > 120 * 1024
+    du = m._data_url(str(p))
+    assert du.startswith("data:image/jpeg;base64,") and len(du) < 100_000
+    aid = m.action_save_article(None, {"title": "封面预览不超限", "content": "正文内容 " * 100})["article"]["id"]
+    art = m._load_article(aid)
+    art["cover_path"] = str(p)
+    m._save_article(art)
+    r = m.action_get_article(None, {"id": aid})
+    assert r["ok"] and "content_html" not in r["article"]
+    assert r["article"]["cover_data_url"].startswith("data:image/jpeg;base64,")
+    assert len(json.dumps(r, ensure_ascii=False)) < 90_000
+    g = m.action_capability_pub(None, {"action": "get_article", "article_id": aid})
+    assert g["ok"] and len(json.dumps(g, ensure_ascii=False)) < 90_000
+
+
 def test_normalize_image_for_wechat(m, tmp_path):
     from PIL import Image
     import random

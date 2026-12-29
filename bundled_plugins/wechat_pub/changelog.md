@@ -1,5 +1,14 @@
 # 更新日志
 
+## v3.5.1 — 修复导入微信文章后界面提示「导入失败：操作失败」
+
+- **根因**：导入微信文章时会下载封面并裁成 900×383 PNG（实测约 600KB），`action_import_wechat_article` / `action_get_article` 返回的 `_article_full` 里带原图 `cover_data_url`（base64 后约 820KB），导致动作结果 JSON 超过宿主插件 RPC 的 100,000 字符上限被截断；前端 `JSON.parse` 失败后退回字符串，`fmtErr` 读到无 `error` 字段就显示成「操作失败」。实际上后端已成功保存文章（本地库可见两篇同链接文章），只是响应被截断。
+- **修复**：
+  - `_data_url` 改为把封面压缩成小尺寸 JPEG 预览（宽 ≤480、质量自适应、base64 ≤90KB），不再把原图塞进响应；`make_cover` / 正文页的封面预览同步变小。
+  - `_article_full` 返回给界面/能力调用的文章视图去掉体积大且界面不用的 `content_html`、`draft_snapshot`（`get_html` / 预览仍按原逻辑实时读取完整 HTML）。
+  - 前端 `fmtErr` 对非对象/字符串响应给出明确提示（「插件返回结果异常（可能内容过大被截断）」），不再只显示「操作失败」。
+- 新增回归测试：大封面（>120KB PNG）下 `_data_url` 输出小 JPEG；`get_article` / 能力 `get_article` 结果 JSON 均 < 90,000 字符且不含 `content_html`。测试 57 条全部通过。
+
 ## v3.5.0 — 微信文章链接导入 + 编辑器与鲸语 AI 双向互动
 
 - **新增「导入链接」**：界面左侧工具栏新增「导入链接」弹窗，粘贴 `https://mp.weixin.qq.com/...` 即可导入；后端新增 `wx_import.py`（抓取文章页、识别「环境异常/链接已过期/参数错误/访问过于频繁」等验证页、提取标题/摘要/公众号名/作者/发布时间/封面图/正文），自带 HTML→Markdown 转换器（标题、加粗/斜体/删除线、行内代码/代码块、链接、列表、引用、表格、图片 `data-src`、忽略脚本/导航/页脚/公众号组件），并发下载正文图片到工作区 `wechat_pub_assets/` 并规范化为 PNG/JPG ≤1MB，封面图裁成 900×383；原文链接写入 `content_source_url`（阅读原文），并新增 `source_url/source_account/source_published_at/imported_from` 字段（保存/再次编辑不丢失）。新增动作 `import_wechat_article`；能力 `p_wechat_pub` 新增 `import_wechat` 与 `get_article`（供主体 AI 读取正文后写回同一篇）。

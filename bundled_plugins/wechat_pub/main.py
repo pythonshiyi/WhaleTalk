@@ -18,6 +18,7 @@ import concurrent.futures as cf
 import contextlib
 import hashlib
 import html as html_mod
+import io
 import json
 import os
 import re
@@ -63,7 +64,7 @@ WX_API = "https://api.weixin.qq.com"
 MAX_HTML_CHARS = 20000
 MAX_TITLE_CHARS = 64
 MAX_DIGEST_CHARS = 120
-VERSION = "3.5.0"
+VERSION = "3.5.1"
 
 _IO_LOCK = threading.RLock()
 _LOG_LOCK = threading.Lock()
@@ -513,6 +514,9 @@ def _article_brief(a):
 def _article_full(a, settings=None):
     s = settings or _load_settings()
     out = {k: v for k, v in a.items() if not str(k).startswith("_")}
+    # 返回给界面/插件调用的精简视图：去掉体积大且界面不用的缓存字段，避免 JSON 结果超宿主上限被截断
+    out.pop("content_html", None)
+    out.pop("draft_snapshot", None)
     out["content"] = a.get("content_md") or ""
     out["content_md"] = a.get("content_md") or ""
     st = a.get("status") or "local"
@@ -1044,9 +1048,30 @@ def _ensure_cover(art, settings, cover_path="", cover_text=None, template=None):
     return p
 
 
-def _data_url(path):
+def _data_url(path, preview_width=480, max_b64_bytes=90 * 1024):
+    """封面预览 data URL：优先压缩成小尺寸 JPEG，避免 900×383 PNG 的 base64 过大
+    导致插件调用结果超过宿主 100k 字符上限被截断（界面只需预览，不需要原图）。"""
     if not path or not os.path.exists(path):
         return ""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            w = min(int(im.width or 0), int(preview_width))
+            if w and im.width > w:
+                h = max(1, int(im.height * w / float(im.width)))
+                im = im.resize((w, h))
+            for width, q in ((preview_width, 78), (preview_width, 68), (360, 62), (280, 55)):
+                cur = im
+                if cur.width > width:
+                    cur = cur.resize((width, max(1, int(cur.height * width / float(cur.width)))))
+                buf = io.BytesIO()
+                cur.save(buf, "JPEG", quality=q, optimize=True)
+                b = buf.getvalue()
+                if len(b) <= max_b64_bytes:
+                    return "data:image/jpeg;base64,%s" % base64.b64encode(b).decode("ascii")
+    except Exception:  # noqa: BLE001 - PIL 不可用/图片异常时退回原图读取
+        pass
     ext = os.path.splitext(path)[1].lower()
     mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
     try:
@@ -1054,7 +1079,7 @@ def _data_url(path):
             b = f.read()
     except OSError:
         return ""
-    if len(b) > 4 * 1024 * 1024:
+    if len(b) > 1024 * 1024:
         return ""
     return "data:%s;base64,%s" % (mime, base64.b64encode(b).decode("ascii"))
 

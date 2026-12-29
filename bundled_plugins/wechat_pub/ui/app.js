@@ -90,7 +90,8 @@
 
   function fmtErr(r) {
     if (!r) return "未知错误";
-    var s = r.error || "操作失败";
+    if (typeof r === "string") return "插件返回结果异常（可能内容过大被截断）：" + r.slice(0, 80);
+    var s = r.error || r.message || "操作失败（插件未返回错误信息）";
     if (r.hint) s += " ｜ " + r.hint;
     if (r.preflight && r.preflight.errors && r.preflight.errors.length) {
       s += " ｜ " + r.preflight.errors.join("；");
