@@ -9,6 +9,7 @@ import DepsBanner from "./components/DepsBanner.jsx";
 import InstallBanner from "./components/InstallBanner.jsx";
 import CommandPalette from "./components/CommandPalette.jsx";
 import PluginAppFrame from "./components/PluginAppFrame.jsx";
+import { setEditorTarget, sendChatFromEditor, queuePluginCommand } from "./editorBridge.js";
 import { Icon } from "./components/icons.jsx";
 import { useOverlayExclusive } from "./overlayBus.js";
 import { usePoll } from "./usePoll.js";
@@ -350,6 +351,47 @@ export default function App() {
     setActivePluginTab(null);
     runPageChange(next);
   }, [runPageChange]);
+
+  // 编辑器插件 → 鲸语主对话：切换到会话标签，登记写回目标，并在真实会话里发送文章任务消息
+  React.useEffect(() => {
+    const onEditorToChat = (e) => {
+      const d = (e && e.detail) || {};
+      if (!d.message) return;
+      setEditorTarget({ pluginId: d.pluginId || "wechat_pub", articleId: d.article_id || "", title: d.title || "" });
+      openChatTab();
+      let tries = 0;
+      const trySend = () => {
+        tries += 1;
+        const ok = sendChatFromEditor(String(d.message));
+        if (!ok && tries < 25) setTimeout(trySend, 120);
+      };
+      setTimeout(trySend, 80);
+    };
+    window.addEventListener("whaletalk:editor-to-chat", onEditorToChat);
+    return () => window.removeEventListener("whaletalk:editor-to-chat", onEditorToChat);
+  }, [openChatTab]);
+
+  // 主对话「插入到编辑器」成功 → 切换到对应插件标签并转发 article_updated（未挂载时排队到 iframe 就绪）
+  React.useEffect(() => {
+    const onEditorInsert = (e) => {
+      const d = (e && e.detail) || {};
+      const pid = String(d.pluginId || "wechat_pub");
+      const payload = d.payload || {};
+      const tabs = pluginTabsRef.current || [];
+      if (tabs.some((t) => t.id === pid)) {
+        window.dispatchEvent(new CustomEvent("whaletalk:plugin-command", {
+          detail: { pluginId: pid, command: "article_updated", payload },
+        }));
+        setActivePluginTab(pid);
+        return;
+      }
+      queuePluginCommand(pid, "article_updated", payload);
+      const plugin = installedPlugins.find((p) => p && p.id === pid && p.ui && p.ui.url);
+      if (plugin) openPluginApp(plugin);
+    };
+    window.addEventListener("whaletalk:editor-insert", onEditorInsert);
+    return () => window.removeEventListener("whaletalk:editor-insert", onEditorInsert);
+  }, [installedPlugins, openPluginApp]);
 
   React.useEffect(() => {
     const warm = () => {

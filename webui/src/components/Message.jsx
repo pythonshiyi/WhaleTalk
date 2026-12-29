@@ -546,7 +546,7 @@ function SegNote({ n }) {
 }
 
 // ── 悬停操作条 ────────────────────────────────────────
-function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQuote, onFork, onEdit, onRegenerate, onContinue, onFocusActivity, onPlanControl, onCompactRetry, onNewChat, onGoSettings, onExport, onPreview }) {
+function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQuote, onFork, onEdit, onRegenerate, onContinue, onFocusActivity, onPlanControl, onCompactRetry, onNewChat, onGoSettings, onExport, onPreview, onInsertEditor }) {
   const [copied, setCopied] = React.useState(false);
   const [diagMsg, setDiagMsg] = React.useState("");
   const copy = async () => {
@@ -789,6 +789,11 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
 
         {!msg.streaming && msg.text && (
           <div className="msg-ops">
+            {onInsertEditor && (
+              <button className="msg-op msg-op-editor" title="把这条回复写回公众号编辑器（会先确认）" onClick={() => onInsertEditor()}>
+                📝 插入到编辑器
+              </button>
+            )}
             <button className="msg-op" title="复制回复" aria-label="复制" onClick={copy}>
               <Icon name={copied ? "check" : "copy"} size={14} />
             </button>
@@ -813,4 +818,6 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
     </div>
   );
 }
-export default React.memo(Message, (a, b) => a.msg === b.msg && a.enter === b.enter);
+export default React.memo(Message, (a, b) => (
+  a.msg === b.msg && a.enter === b.enter && !!a.onInsertEditor === !!b.onInsertEditor
+));

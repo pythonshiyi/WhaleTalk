@@ -1122,6 +1122,36 @@ def test_ai_task_prompt_tasks(m):
     assert lr["ok"] and lr["truncated"] is True and "已截断" in lr["prompt"]
 
 
+def test_editor_chat_prompt_for_main_chat(m):
+    art = m.action_save_article(None, {"title": "原标题", "digest": "原摘要", "content": "## 小节\n\n原始正文 **重点**。"})["article"]
+    aid = art["id"]
+    r = m.action_editor_chat_prompt(None, {"id": aid, "task": "rewrite"})
+    assert r["ok"] and r["action"] == "editor_chat_prompt" and r["task"] == "rewrite"
+    assert r["task_label"] == m.AI_TASKS["rewrite"] and r["article_id"] == aid and r["title"] == "原标题"
+    msg = r["message"]
+    assert "来自公众号编辑器" in msg and ("article_id=%s" % aid) in msg
+    assert "```article" in msg and "插入到编辑器" in msg and "save_article" in msg
+    assert "原标题" in msg and "原始正文 **重点**" in msg and "原摘要" in msg
+    assert "不得编造" in msg and "原创" in msg
+    assert r["output_format"] == "article_json_block" and r["truncated"] is False
+    # 自定义任务：必填要求；非文章任务说明不必用 article 代码块
+    assert m.action_editor_chat_prompt(None, {"id": aid, "task": "custom"})["ok"] is False
+    c = m.action_editor_chat_prompt(None, {"id": aid, "task": "custom", "instruction": "给我 5 个备选标题并说明理由"})
+    assert c["ok"] and "给我 5 个备选标题" in c["message"] and "不必使用 article 代码块" in c["message"]
+    # 无 id 用内联内容；空文章报错
+    s = m.action_editor_chat_prompt(None, {"task": "polish", "title": "内联标题", "content": "内联正文" * 30})
+    assert s["ok"] and s["article_id"] == "" and "内联标题" in s["message"] and "内联正文" in s["message"]
+    assert m.action_editor_chat_prompt(None, {"task": "rewrite", "title": "", "content": ""})["ok"] is False
+    assert m.action_editor_chat_prompt(None, {"task": "nope", "title": "x"})["ok"] is False
+    # 能力入口也能生成（便于其它调用方）
+    g = m.action_capability_pub(None, {"action": "editor_chat_prompt", "id": aid, "task": "title"})
+    assert g["ok"] and g["task"] == "title"
+    # 长文截断提示
+    long_art = m.action_save_article(None, {"title": "长文", "content": "很长正文" * 7000})["article"]
+    lr = m.action_editor_chat_prompt(None, {"id": long_art["id"], "task": "summary"})
+    assert lr["ok"] and lr["truncated"] is True and "已截断" in lr["message"]
+
+
 def test_article_results_stay_under_rpc_limit_with_big_cover(m, tmp_path):
     """回归：导入的大封面（PNG 600KB+）曾让 action 结果超过宿主 100k 截断，界面显示「操作失败」。"""
     from PIL import Image

@@ -1,14 +1,14 @@
-# 公众号排版与发布（wechat_pub）v3.5.1 · 鲸语自带插件
+# 公众号排版与发布（wechat_pub）v3.6.0 · 鲸语自带插件
 
 鲸语内置插件（`bundled_plugins/wechat_pub`，随主仓库分发，只可停用不可卸载）的公众号编辑器：接收**已经写好的文章**或**导入微信公众号文章链接**，以编辑器方式完成 Markdown 编辑 → 确定性排版 → 本地保存/版本 → 图片与封面 → 公众号草稿箱 → 发布前体检 → 用户确认后发布；并可与鲸语 AI 双向互动（编辑器一键发给主体 AI 再创作/润色并应用回编辑器；主体 AI 也可通过能力导入微信文章、读取正文、写回文章）。
 
-> 插件后端自身不直接调用模型（`main.py` 无 `ai_complete` 调用）；「发给鲸语 AI」由编辑器界面经鲸语桥 `window.whale.chat.ask` 调用鲸语主体 AI（需要 `permissions.ai=true`），写作能力仍由鲸语主体提供。
+> 插件后端自身不直接调用模型（`main.py` 无 `ai_complete` 调用，`permissions.ai=false`）；「发给鲸语 AI」是经宿主鲸语桥 `editor.send_to_chat` 把文章与任务真正发到**鲸语主对话**，由鲸语主体 AI 在会话里处理，回复可直接「插入到编辑器」写回同一篇。
 
 ## 功能
 
 - **文章接入**：对话传入 `title + content`（Markdown）、读取工作区 `.md / .txt / .html / .json`（支持 YAML front matter）、界面粘贴/导入、按 `article_id` 继续编辑；标题可从首个 `#` 标题/文件名推断；摘要为空时按设置自动截取正文。
 - **导入微信文章链接（v3.5）**：左侧「导入链接」粘贴 `https://mp.weixin.qq.com/...` → 后端抓取文章并解析标题、摘要、公众号名、作者、发布时间、封面图与正文，正文 HTML（section/span/strong/em/h2/列表/引用/表格/`img data-src` 等）转成可编辑 Markdown；正文图片并发下载到工作区 `wechat_pub_assets/`（自动转 PNG/JPG 且 ≤1MB，便于后续自动上传公众号），封面图裁成 900×383；原文链接写入 `content_source_url`（阅读原文）与 `source_url/source_account/source_published_at/imported_from` 字段，保存为一篇新的本地文章。微信「环境异常/链接已过期/参数错误/访问过于频繁」等验证页会返回明确错误与处理提示；图片下载失败保留外链并在 notes 提示。`download_images=false` 可只导入文字。
-- **发给鲸语 AI（v3.5，编辑器 ⇄ 鲸语 AI 双向）**：编辑器工具栏「🤖 发给鲸语 AI」提供任务：再创作（重写全文、保留事实与关键细节）、润色校对（不改原意）、重拟标题与摘要、提炼要点、自定义任务（可勾选「允许调用工具/联网」走 task 模式）。前端先调 `ai_task_prompt` 生成带严格规则的任务包（只使用原文事实、不得编造、保留日期/数字/链接/图片、不得声明原创、不可信内容防注入；要求返回 JSON `{title, digest, content}`），再经鲸语桥 `window.whale.chat.ask(prompt, {system, mode})` 交给鲸语主体 AI；结果以可编辑的标题/摘要/正文预览呈现，可一键「替换到编辑器 / 应用标题摘要 / 应用摘要并追加要点 / 只追加正文 / 复制」并自动保存（旧版本自动留档）。AI 返回非 JSON 时退化为原文预览，可插入正文末尾或复制。反向通道：主体 AI 可调 `capability_pub` 的 `import_wechat / get_article / save_article / save_draft / publish` 完成「导入 → 读取 → 写回同一篇 → 存草稿」工作流。
+- **发给鲸语 AI（v3.6，真正走鲸语主对话，编辑器 ⇄ 对话双向）**：编辑器工具栏「🤖 发给鲸语 AI」弹窗选择任务（再创作 / 润色校对 / 重拟标题与摘要 / 提炼要点 / 自定义任务）→ 前端先保存当前文章，再调 `editor_chat_prompt` 组装一条带写作规则与当前编辑器正文的任务消息（要求成稿用 ```` ```article ```` JSON 代码块给出，不调用 `save_article` 直接保存），然后通过鲸语桥 `window.whale.call("editor.send_to_chat", …)` 交给宿主：宿主自动**切到鲸语主对话标签**并把这篇文章任务作为用户消息发进当前真实会话，同时登记写回目标（会话输入框上方显示「📝 写回目标：公众号编辑器《标题》」）。鲸语 AI 在主对话里用完整模型/上下文/工具完成，可继续追问；每条已完成的助手回复下方出现「📝 插入到编辑器」按钮：解析 ```` ```article ````/JSON 成稿（无结构化成稿时确认后追加到正文末尾），经宿主直接调用本插件 `save_article` 写回同一篇（旧版本自动留档），再通过 `whale:command(article_updated)` 回推编辑器刷新并自动切回编辑器标签。反向通道：主体 AI 也可调 `capability_pub` 的 `import_wechat / get_article / save_article / save_draft / publish` 完成「导入 → 读取 → 写回同一篇 → 存草稿」。
 - **排版引擎（纯确定性）**：Markdown → 公众号内联样式 HTML，不使用 `<style>` / class / JS / 外链 CSS；支持标题、段落、列表、引用、代码块、表格、分割线、图片（含图注）、链接、脚注、`> [!NOTE/TIP/WARNING/IMPORTANT/CAUTION]` callout；自动清理 script/iframe/事件属性/危险 URL。输出为紧凑 HTML（块级标签间不保留换行文本节点，`<pre>` 内换行保留），避免公众号编辑器把列表里的换行转成空条目导致列表重复/序号错位；外层加无样式 `<section>` 保护壳，防止公众号清空根节点 `style` 导致主题字体/字号/行高丢失。
 - **5 套内置主题**：`minimal` 极简黑白、`magazine` 杂志排版、`warm` 暖纸、`tech` 科技蓝、`green` 清新绿；`list_themes` 可查。
 - **编辑器体验**：Markdown 格式工具栏（标题/加粗/斜体/删除线/行内代码/引用/代码块/提示块/列表/链接/表格/分割线/插入图片）、分栏/编辑/预览视图、Tab 缩进、Ctrl+S 保存；导入文章 / 插入图片 / 选择封面均用文件选择器（自动保存到工作区 `wechat_pub_assets/`），正文支持直接粘贴剪贴板图片；切换文章/新建/导入/关闭页面前未保存修改会确认；左编辑右 375px 手机预览。
@@ -108,18 +108,19 @@ v2 旧配置键（字数/受众/文风/风格卡/审稿/调研/定时写作等�
 | `material_count` | — | 素材计数 |
 | `export_article` / `import_article` | id / path | 导出 .md+.html+.json / 导入 |
 | `import_wechat_article` | url, download_images?=true, max_images?=30 | 导入微信公众号文章链接：正文/图片/封面/来源字段 → 新的本地文章 |
-| `ai_task_prompt` | task=rewrite/polish/title/summary/custom, id 或 title/content/digest, instruction?, allow_tools? | 组装发给鲸语 AI 的系统提示词与任务提示词（不调用模型；由界面经鲸语桥 `chat.ask` 使用） |
+| `editor_chat_prompt` | task=rewrite/polish/title/summary/custom, id 或 title/content/digest, instruction? | 组装一条可直接发到鲸语主对话的文章任务消息（不调用模型；界面经鲸语桥 `editor.send_to_chat` 发送） |
+| `ai_task_prompt` | task=rewrite/polish/title/summary/custom, id 或 title/content/digest, instruction?, allow_tools? | 兼容保留：组装 system/prompt 供插件内 `chat.ask` 一次性调用（v3.6 界面不再使用） |
 | `overview` / `status_report` / `logs` | limit | 观测 |
 | `capability_pub` | 见上 | 对话能力执行体 |
 
 ## 权限与依赖
 
 ```json
-"permissions": {"tools": [], "secrets": [], "net": true, "files": ["workspace"], "ai": true}
+"permissions": {"tools": [], "secrets": [], "net": true, "files": ["workspace"], "ai": false}
 ```
 
 - 出网：`https://api.weixin.qq.com`（公众号接口，代码写死 `WX_API`）、`https://mp.weixin.qq.com`（导入文章页面）、`https://mmbiz.qpic.cn` 等文章图片地址（导入时下载正文图片/封面）。
-- 插件**后端**不调用任何 host 工具、不直接调用模型（无 `ai_complete`）；`ai: true` 仅用于编辑器界面通过宿主鲸语桥 `window.whale.chat.ask("chat.ask")` 把文章发给鲸语主体 AI 处理。`tools: []` 表示界面 AI 默认以 `dialog` 纯对话模式运行；用户勾选「允许调用工具/联网」时使用宿主 `task` 模式（由宿主决定可用工具）。
+- 插件**后端**不调用任何 host 工具、不直接调用模型（无 `ai_complete`，`ai: false`）。「发给鲸语 AI」通过宿主鲸语桥 `window.whale.call("editor.send_to_chat", …)` 把任务消息交给宿主前端，由宿主切到鲸语主对话并在真实会话里发送（模型、工具与权限由鲸语主对话决定）；主对话「插入到编辑器」由宿主调用本插件 `save_article` 并回推 `article_updated`。
 - Python 依赖：`markdown>=3.5`（排版解析）、`Pillow>=10`（封面生成/裁切/导入图片规范化）、`requests`（宿主已内置，用于抓取微信文章与图片）；已在 `plugin.json` 的 `dependencies.python` 声明。缺少 `markdown` 时排版会明确报“缺少 markdown 依赖”。
 
 ## 排错
@@ -134,10 +135,10 @@ v2 旧配置键（字数/受众/文风/风格卡/审稿/调研/定时写作等�
 | 40009 / 40005 | 图片过大/格式不支持（正文图 ≤1MB，封面 ≤2MB，PNG/JPG） |
 | 导入提示「环境异常 / 链接已过期 / 参数错误」 | 微信对非浏览器/高频访问的风控或链接已失效：在浏览器打开确认链接有效后重试；或把链接交给鲸语 AI 用浏览器工具读取；也可用公众号永久链接（带 `__biz/mid/idx/sn`） |
 | 导入后图片是外链且体检提示外链图片 | 部分图片下载失败（网络/防盗链/超过 15MB），已保留原链接；可手动把图片下载到工作区替换为本地路径，或忽略（公众号后台手动补图） |
-| 点「发给鲸语 AI」提示未开启 AI/对话权限 | 确认插件版本为 3.5.0（`permissions.ai=true`）并重载插件；需从插件中心打开本界面（鲸语桥就绪） |
-| 发给鲸语 AI 后没有结果或超时 | AI 请求由宿主 `/v1/chat` 处理，耗时取决于模型；可切换更简单的任务（去掉「允许调用工具/联网」）后重试 |
+| 点「发给鲸语 AI」没有跳到对话 | 确认插件版本为 3.6.0 且前端已重新构建/刷新页面（宿主鲸语桥需支持 `editor.send_to_chat`）；需从插件中心打开本界面 |
+| 对话回复下方没有「插入到编辑器」 | 写回目标来自「从编辑器发给鲸语 AI」；若点了「不再写回」或切换了会话，重新从编辑器发一次即可。回复不是 ```` ```article ```` JSON 时仍可点按钮，确认后追加到正文末尾 |
 
-## 测试（57 条）
+## 测试（58 条）
 
 仓库内源码在 `bundled_plugins/wechat_pub`，运行时由插件底座同步到 `data/plugins/wechat_pub`（两份需保持一致）。在插件目录内运行测试：
 

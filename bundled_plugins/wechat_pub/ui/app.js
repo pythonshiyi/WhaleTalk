@@ -1021,7 +1021,7 @@
     }).then(function () { if (btn) btn.disabled = false; });
   }
 
-  // ── 发给鲸语 AI（编辑器 ⇄ 鲸语 AI）────────────────────────
+  // ── 发给鲸语 AI：发送到主对话（编辑器 → 对话）──────────────
   function setAiStatus(msg, isErr) {
     var el = $("#aiStatus");
     if (!el) return;
@@ -1046,239 +1046,76 @@
     el.placeholder = AI_PLACEHOLDER[sel.value] || AI_PLACEHOLDER.custom;
   }
 
-  function parseAiJson(text) {
-    var s = String(text || "").trim();
-    if (!s) return null;
-    s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
-    function tryParse(x) {
-      try {
-        var o = JSON.parse(x);
-        return (o && typeof o === "object" && !Array.isArray(o)) ? o : null;
-      } catch (e) { return null; }
-    }
-    var o = tryParse(s);
-    if (o) return o;
-    for (var i = 0; i < s.length; i++) {
-      if (s.charAt(i) !== "{") continue;
-      var depth = 0, inStr = false, esc = false;
-      for (var j = i; j < s.length; j++) {
-        var c = s.charAt(j);
-        if (inStr) {
-          if (esc) esc = false;
-          else if (c === "\\") esc = true;
-          else if (c === '"') inStr = false;
-          continue;
-        }
-        if (c === '"') { inStr = true; continue; }
-        if (c === "{") depth++;
-        else if (c === "}") {
-          depth--;
-          if (depth === 0) {
-            o = tryParse(s.slice(i, j + 1));
-            if (o && (o.content != null || o.content_md != null || o.markdown != null || o.title != null || o.digest != null || o.points != null)) return o;
-            break;
-          }
-        }
-      }
-    }
-    return null;
-  }
-
-  function normalizeAiResult(parsed) {
-    var out = { title: "", digest: "", content: "" };
-    if (!parsed || typeof parsed !== "object") return out;
-    out.title = String(parsed.title != null ? parsed.title : "").trim();
-    out.digest = String(parsed.digest != null ? parsed.digest : (parsed.summary != null && parsed.content == null ? parsed.summary : "")).trim();
-    var c = parsed.content != null ? parsed.content : (parsed.content_md != null ? parsed.content_md : (parsed.markdown != null ? parsed.markdown : (parsed.points != null ? parsed.points : "")));
-    if (Array.isArray(c)) c = c.map(function (x) { return "- " + String(x); }).join("\n");
-    out.content = String(c == null ? "" : c).trim();
-    return out;
-  }
-
   function openAiModal() {
     var p = readEditor();
     if (!String(p.content || "").trim() && !String(p.title || "").trim()) {
       toast("请先打开或写一篇文章，再发给鲸语 AI");
       return;
     }
-    state.aiResult = null;
-    if ($("#aiResult")) $("#aiResult").classList.add("hidden");
-    setAiStatus("", false);
     if ($("#aiInstruction")) $("#aiInstruction").value = "";
     if ($("#aiTaskSelect")) $("#aiTaskSelect").value = "rewrite";
-    if ($("#aiAllowTools")) $("#aiAllowTools").checked = false;
+    setAiStatus("", false);
     updateAiTaskHint();
     openModal("aiModal");
   }
 
-  function renderAiResult() {
-    var r = state.aiResult;
-    var box = $("#aiResult");
-    if (!r || !box) return;
-    var hasParsed = r.hasParsed && (r.parsed.title || r.parsed.digest || r.parsed.content);
-    box.classList.remove("hidden");
-    $("#aiTitleWrap").classList.toggle("hidden", !(hasParsed && r.parsed.title));
-    $("#aiDigestWrap").classList.toggle("hidden", !(hasParsed && r.parsed.digest));
-    $("#aiContentWrap").classList.toggle("hidden", !(hasParsed && r.parsed.content));
-    $("#aiRawWrap").classList.toggle("hidden", !!hasParsed);
-    if (hasParsed) {
-      $("#aiResultTitle").value = r.parsed.title || "";
-      $("#aiResultDigest").value = r.parsed.digest || "";
-      $("#aiResultContent").value = r.parsed.content || "";
-    } else {
-      $("#aiResultRaw").value = r.raw || "";
-    }
-    var applyBtn = $("#btnAiApply");
-    var appendBtn = $("#btnAiAppend");
-    if (!hasParsed) {
-      applyBtn.classList.add("hidden");
-      appendBtn.classList.remove("hidden");
-      appendBtn.textContent = "插入到正文末尾";
-    } else {
-      applyBtn.classList.remove("hidden");
-      var mode = r.applyMode || "replace";
-      applyBtn.textContent = mode === "summary" ? "应用摘要并追加要点" : (mode === "meta" ? "应用标题与摘要" : "替换到编辑器");
-      appendBtn.textContent = "只追加正文到末尾";
-      appendBtn.classList.toggle("hidden", !r.parsed.content);
-    }
-    var hint = $("#aiResultHint");
-    if (hint) hint.textContent = hasParsed
-      ? "可先在上方修改 AI 结果，再点应用；原内容会自动保留历史版本。"
-      : "AI 返回的不是 JSON 结构化结果，可作为文本插入正文或复制使用。";
-  }
-
-  function runAiTask() {
+  function sendEditorToChat() {
     if (state.aiBusy) return;
-    var p = readEditor();
-    if (!String(p.content || "").trim() && !String(p.title || "").trim()) { toast("当前文章为空"); return; }
     var task = ($("#aiTaskSelect") && $("#aiTaskSelect").value) || "rewrite";
     var instruction = ($("#aiInstruction") && $("#aiInstruction").value || "").trim();
     if (task === "custom" && !instruction) { setAiStatus("自定义任务需要填写任务要求", true); return; }
-    if (!(window.whale && window.whale.chat && window.whale.chat.ask)) {
+    if (!(window.whale && window.whale.call)) {
       setAiStatus("鲸语桥未就绪（请从插件中心打开本界面）", true);
+      return;
+    }
+    var p = readEditor();
+    if (!String(p.content || "").trim() && !String(p.title || "").trim()) {
+      setAiStatus("当前文章为空", true);
       return;
     }
     state.aiBusy = true;
     var btn = $("#btnAiRun");
     if (btn) btn.disabled = true;
-    if ($("#aiResult")) $("#aiResult").classList.add("hidden");
-    setAiStatus("正在准备任务…", false);
-    var t0 = Date.now();
-    invoke("ai_task_prompt", {
-      id: p.id, title: p.title, digest: p.digest, content: p.content,
-      task: task, instruction: instruction,
-      allow_tools: $("#aiAllowTools") ? $("#aiAllowTools").checked : false
-    }, 60000).then(function (pkg) {
-      if (!pkg || !pkg.ok) throw new Error(fmtErr(pkg));
-      setAiStatus("鲸语 AI 正在处理（" + (pkg.task_label || task) + "），请稍候…", false);
-      return window.whale.chat.ask(pkg.prompt, pkg.options || { system: pkg.system, mode: pkg.mode }).then(function (answer) {
-        return { pkg: pkg, answer: String(answer == null ? "" : answer) };
-      });
-    }).then(function (x) {
-      var pkg = x.pkg, answer = x.answer;
-      var parsed = (pkg.expect_json || pkg.task === "custom") ? parseAiJson(answer) : null;
-      state.aiResult = {
-        task: pkg.task, taskLabel: pkg.task_label, applyMode: pkg.apply_mode,
-        expectJson: !!pkg.expect_json, raw: answer, parsed: normalizeAiResult(parsed), hasParsed: !!parsed
+    setAiStatus("正在保存文章并准备发送…", false);
+    saveArticle().then(function (art) {
+      var titleNow = $("#titleInput").value.trim();
+      var payload = {
+        id: art.id, title: titleNow, digest: $("#digestInput").value.trim(),
+        content: $("#contentInput").value, task: task, instruction: instruction
       };
-      renderAiResult();
-      setAiStatus("完成，用时 " + Math.round((Date.now() - t0) / 1000) + " 秒", false);
+      return invoke("editor_chat_prompt", payload, 60000).then(function (pkg) {
+        if (!pkg || !pkg.ok) throw new Error(fmtErr(pkg));
+        return window.whale.call("editor.send_to_chat", {
+          article_id: art.id,
+          title: titleNow || art.title || "未命名文章",
+          task: task,
+          task_label: pkg.task_label || task,
+          message: pkg.message
+        }).then(function () { return { art: art, pkg: pkg }; });
+      });
+    }).then(function () {
+      closeModal("aiModal");
+      toast("已发送到鲸语对话：AI 回复后点「📝 插入到编辑器」写回");
     }).catch(function (e) {
-      setAiStatus("鲸语 AI 处理失败：" + (e && e.message ? e.message : String(e)), true);
+      setAiStatus("发送失败：" + (e && e.message ? e.message : String(e)), true);
     }).then(function () {
       state.aiBusy = false;
       if (btn) btn.disabled = false;
     });
   }
 
-  function readAiEditedResult() {
-    var r = state.aiResult;
-    if (!r) return null;
-    var hasParsed = r.hasParsed && (r.parsed.title || r.parsed.digest || r.parsed.content);
-    if (hasParsed) {
-      return {
-        title: ($("#aiResultTitle").value || "").trim(),
-        digest: ($("#aiResultDigest").value || "").trim(),
-        content: ($("#aiResultContent").value || "").trim(),
-        raw: r.raw
-      };
-    }
-    return { title: "", digest: "", content: "", raw: ($("#aiResultRaw").value || r.raw || "").trim() };
-  }
-
-  function applyAiResult(appendOnly) {
-    var r = state.aiResult;
-    if (!r) return;
-    var res = readAiEditedResult();
-    var mode = r.applyMode || "replace";
-    var hasParsed = res.title || res.digest || res.content;
-    if (!appendOnly) {
-      if (res.title) $("#titleInput").value = res.title;
-      if (res.digest) $("#digestInput").value = res.digest;
-      if (r.task === "summary") {
-        if (res.content) {
-          var v = $("#contentInput").value || "";
-          var block = (v.trim() ? "\n\n---\n\n## 要点提炼\n\n" : "") + res.content;
-          $("#contentInput").value = (v.replace(/\s+$/, "") + block + "\n").replace(/^\n+/, "");
-        }
-      } else if (mode === "replace" || (mode === "auto" && res.content)) {
-        if (res.content) $("#contentInput").value = res.content + (res.content.endsWith("\n") ? "" : "\n");
-      }
-      if (!hasParsed) { toast("没有可应用的结构化结果"); return; }
-    } else {
-      var add = res.content || res.raw || "";
-      if (!add) { toast("没有可追加的内容"); return; }
-      var v0 = $("#contentInput").value || "";
-      $("#contentInput").value = (v0.trim() ? v0.replace(/\s+$/, "") + "\n\n" + add : add) + "\n";
-    }
-    state.dirtyUi = true;
-    updateCharCount();
-    renderPreview();
-    setBusy(true, "正在保存 AI 结果…");
-    saveArticle().then(function () {
-      toast(appendOnly ? "已追加到正文末尾并保存" : "已应用 AI 结果并保存（旧版本已自动留档）");
-      setWarnings([], []);
-      closeModal("aiModal");
-    }).catch(function (e) { toast("保存失败：" + e.message); })
-      .then(function () { setBusy(false); });
-  }
-
-  function copyPlainText(text) {
-    var t = String(text || "");
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(t).catch(function () { return fallbackPlainCopy(t); });
-    }
-    return Promise.resolve(fallbackPlainCopy(t));
-  }
-
-  function fallbackPlainCopy(text) {
-    var ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.left = "-9999px";
-    document.body.appendChild(ta);
-    ta.select();
-    var ok = false;
-    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
-    document.body.removeChild(ta);
-    if (!ok) throw new Error("复制失败");
-  }
-
-  function copyAiResult() {
-    var r = state.aiResult;
-    if (!r) return;
-    var res = readAiEditedResult();
-    var text = res.raw || "";
-    if (res.title || res.digest || res.content) {
-      var parts = [];
-      if (res.title) parts.push("标题：" + res.title);
-      if (res.digest) parts.push("摘要：" + res.digest);
-      if (res.content) parts.push(res.content);
-      text = parts.join("\n\n");
-    }
-    copyPlainText(text).then(function () { toast("AI 结果已复制"); })
-      .catch(function (e) { toast("复制失败：" + e.message); });
-  }
+  // 主对话「插入到编辑器」后，宿主转发 whale:command(article_updated)：刷新当前编辑器
+  window.addEventListener("message", function (ev) {
+    var msg = ev && ev.data;
+    if (!msg || msg.type !== "whale:command" || msg.command !== "article_updated") return;
+    var payload = msg.payload || {};
+    var aid = payload.article_id || (payload.article && payload.article.id);
+    if (!aid) return;
+    state.dirtyUi = false;
+    loadArticles().then(function () { return openArticle(aid, true); }).then(function () {
+      toast("已从鲸语对话写入编辑器");
+    });
+  });
 
   function insertAtCursor(el, text) {
     if (!el) return;
@@ -1664,11 +1501,8 @@
     if ($("#btnImportUrl")) $("#btnImportUrl").onclick = openImportUrl;
     if ($("#btnImportUrlGo")) $("#btnImportUrlGo").onclick = doImportUrl;
     if ($("#btnAi")) $("#btnAi").onclick = openAiModal;
-    if ($("#btnAiRun")) $("#btnAiRun").onclick = runAiTask;
+    if ($("#btnAiRun")) $("#btnAiRun").onclick = sendEditorToChat;
     if ($("#aiTaskSelect")) $("#aiTaskSelect").onchange = updateAiTaskHint;
-    if ($("#btnAiApply")) $("#btnAiApply").onclick = function () { applyAiResult(false); };
-    if ($("#btnAiAppend")) $("#btnAiAppend").onclick = function () { applyAiResult(true); };
-    if ($("#btnAiCopy")) $("#btnAiCopy").onclick = copyAiResult;
     $("#btnInsertImg").onclick = doInsertImg;
     if ($("#importFile")) $("#importFile").onchange = onImportPicked;
     if ($("#imageFile")) $("#imageFile").onchange = onImagePicked;

@@ -37,6 +37,76 @@ import {
   computeLiveActivity, computeLiveProducts, computeSessionStats,
 } from "./chatPageHelpers.js";
 import { useBackendChat, useDataSources, toSessionItem, SESSIONS_PAGE_SIZE } from "./chatHooks.js";
+import { getEditorTarget, setEditorTarget, subscribeEditorTarget, registerChatSender } from "../editorBridge.js";
+
+// 解析主对话回复里的文章成稿：优先 ```article / ```json 代码块，其次 JSON 对象，最后退化到 Markdown 标题/摘要行
+function parseArticleReply(text) {
+  const s = String(text || "");
+  const tryJson = (txt) => {
+    try {
+      const o = JSON.parse(String(txt || "").trim());
+      return o && typeof o === "object" && !Array.isArray(o) ? o : null;
+    } catch (e) { return null; }
+  };
+  const norm = (o) => {
+    if (!o || typeof o !== "object") return null;
+    if (o.title == null && o.digest == null && o.content == null && o.content_md == null && o.markdown == null) return null;
+    const c = o.content != null ? o.content : (o.content_md != null ? o.content_md : (o.markdown != null ? o.markdown : ""));
+    const out = {
+      title: String(o.title == null ? "" : o.title).trim(),
+      digest: String(o.digest == null ? "" : o.digest).trim(),
+      content: String(c == null ? "" : c).trim(),
+    };
+    return (out.title || out.digest || out.content) ? out : null;
+  };
+  // 1) 代码块（```article / ```json）
+  const fence = /```(?:article|json|json5)?\s*\n([\s\S]*?)```/gi;
+  let mm;
+  while ((mm = fence.exec(s))) {
+    const n = norm(tryJson(mm[1]));
+    if (n) return n;
+  }
+  // 2) 文本中第一个包含文章字段的平衡 JSON 对象
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== "{") continue;
+    let depth = 0, inStr = false, esc = false;
+    for (let j = i; j < s.length; j++) {
+      const ch = s[j];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          const n = norm(tryJson(s.slice(i, j + 1)));
+          if (n) return n;
+          break;
+        }
+      }
+    }
+  }
+  // 3) 纯 Markdown：首行 "# 标题" / "标题：..." + "摘要：..."
+  const lines = s.replace(/\r\n/g, "\n").split("\n");
+  let title = "", digest = "";
+  const keep = [];
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    const t = ln.trim();
+    let m;
+    if (!title && i <= 2 && (m = t.match(/^#\s+(.+)$/))) { title = m[1].trim(); continue; }
+    if (!title && (m = t.match(/^(?:\*\*)?标题(?:\*\*)?\s*[:：]\s*(.+)$/))) { title = m[1].trim(); continue; }
+    if (!digest && (m = t.match(/^(?:\*\*)?摘要(?:\*\*)?\s*[:：]\s*(.+)$/))) { digest = m[1].trim(); continue; }
+    keep.push(ln);
+  }
+  const content = keep.join("\n").trim();
+  if (title || digest) return { title, digest, content };
+  return null;
+}
 
 // 响应式：窄屏下侧栏/面板以「浮层抽屉」呈现（见 app.css 的 @media 规则）。
 // 初次挂载即按视口决定默认开合，避免窄屏一进来就被抽屉+蒙层盖住对话。
@@ -190,7 +260,7 @@ const ChatMessages = React.forwardRef(function ChatMessages({
   onSend, onStarMsg, onPinMsg, onQuoteMsg, onForkMsg, onEditMsg, onRegenerate,
   onCompactRetry, onStartNewChat, onGoSettings, onGoCreate, onContinue, focusActivity,
   handlePlanControl, openTrace, composerH, searchQ = "", searchActiveIdx = -1,
-  onExportMsg, onPreview,
+  onExportMsg, onPreview, onInsertEditor,
 }, ref) {
   const msgs = useChatMsgs(store);
   const VIRT_WINDOW = 60;       // 贴底时保留的尾部窗口
@@ -490,6 +560,7 @@ const ChatMessages = React.forwardRef(function ChatMessages({
                 onPlanControl={handlePlanControl}
                 onExport={onExportMsg ? () => onExportMsg(gi) : undefined}
                 onPreview={onPreview}
+                onInsertEditor={onInsertEditor && m.role === "assistant" && !m.streaming ? () => onInsertEditor(gi) : undefined}
               />
             </div>
           );
@@ -574,6 +645,9 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
   const { density, fontSize } = React.useContext(DisplayContext);
   const { flash } = React.useContext(FlashContext);
   const { toast } = React.useContext(ToastContext);
+  // 公众号编辑器写回目标：由「发给鲸语 AI」登记；存在时助手回复下方出现「插入到编辑器」
+  const [editorTarget, setEditorTargetState] = React.useState(() => getEditorTarget());
+  React.useEffect(() => subscribeEditorTarget((t) => setEditorTargetState(t)), []);
 
   // ── 多会话并发运行时：每个会话独立 store + 独立流 ──
   // 当前视图只决定「看哪个 runtime」；切换会话不再卸载/中止正在进行的流，
@@ -1264,6 +1338,93 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     rt.store.setMsgs(base);
     rt.store.setBusy(true);
     if (stillActive()) setBackendNote("");
+  };
+
+  // 让编辑器插件（经 App/editorBridge）能把任务消息直接发进当前真实会话
+  const editorSendRef = React.useRef(null);
+  editorSendRef.current = (text) => {
+    if (busy) {
+      try { composerRef.current?.insertText(String(text || "")); } catch (e) { silentWarn(e, "ChatPage"); }
+      toast("当前对话正在生成，已把编辑器任务放入输入框，请稍候发送");
+      return true;
+    }
+    onSend(String(text || ""));
+    return true;
+  };
+  React.useEffect(() => registerChatSender((text) => {
+    const fn = editorSendRef.current;
+    return fn ? fn(text) : false;
+  }), []);
+
+  // 主对话回复 → 写回公众号编辑器（解析 ```article JSON 或退化追加正文末尾）
+  const insertReplyToEditor = async (idx) => {
+    const target = getEditorTarget();
+    if (!target || !target.articleId) {
+      toast("当前没有可写回的公众号文章：请先从公众号编辑器把文章发到对话");
+      return;
+    }
+    const m = (getMsgs() || [])[idx];
+    if (!m || m.role !== "assistant") return;
+    if (busy || m.streaming) { toast("AI 还在生成中，请等这条回复完成后再插入"); return; }
+    const rawText = String(m.text || "");
+    const parsed = parseArticleReply(rawText);
+    const args = { id: target.articleId };
+    let append = false;
+    if (parsed && (parsed.title || parsed.digest || parsed.content)) {
+      if (parsed.title) args.title = parsed.title.slice(0, 64);
+      if (parsed.digest) args.digest = parsed.digest.slice(0, 120);
+      if (parsed.content) args.content = parsed.content;
+      const preview = parsed.content ? parsed.content.slice(0, 140).replace(/\s+/g, " ") : "";
+      const ok = await confirmDialog("插入到公众号编辑器",
+        "将把这条回复写回《" + (target.title || target.articleId) + "》：\n\n" +
+        (parsed.title ? "新标题：" + parsed.title + "\n" : "") +
+        (parsed.digest ? "新摘要：" + parsed.digest.slice(0, 60) + (parsed.digest.length > 60 ? "…" : "") + "\n" : "") +
+        (parsed.content ? "正文约 " + parsed.content.length + " 字符（替换当前正文，旧版本自动留档）\n预览：" + preview + "…\n\n" : "") +
+        "确定写入？", "写入编辑器");
+      if (!ok) return;
+    } else {
+      const ok = await confirmDialog("插入到公众号编辑器",
+        "这条回复不是结构化的文章成稿（没有找到 ```article JSON 代码块）。\n\n要把这条回复追加到《" +
+        (target.title || target.articleId) + "》正文末尾吗？", "追加到正文末尾");
+      if (!ok) return;
+      try {
+        const gr = await api.pluginAction({
+          plugin_id: target.pluginId, action: "invoke", call_action: "get_article",
+          args: { id: target.articleId },
+        });
+        let rr = gr && gr.ok ? gr.result : null;
+        if (typeof rr === "string") { try { rr = JSON.parse(rr); } catch (e) { rr = null; } }
+        const cur = rr && rr.ok && rr.article ? rr.article : null;
+        if (!cur) throw new Error((rr && rr.error) || (gr && gr.error) || "读取当前文章失败");
+        const base = String(cur.content_md != null ? cur.content_md : (cur.content || "")).replace(/\s+$/, "");
+        args.content = (base ? base + "\n\n---\n\n" : "") + rawText.trim() + "\n";
+        append = true;
+      } catch (e) {
+        toast("读取当前文章失败，无法追加：" + ((e && e.message) || String(e)));
+        return;
+      }
+    }
+    try {
+      const res = await api.pluginAction({
+        plugin_id: target.pluginId, action: "invoke", call_action: "save_article", args,
+      });
+      let r = res && res.ok ? res.result : null;
+      if (typeof r === "string") { try { r = JSON.parse(r); } catch (e) { r = null; } }
+      if (!res || !res.ok || !r || r.ok === false) {
+        throw new Error((res && res.error) || (r && r.error) || "写入失败");
+      }
+      const art = r.article || {};
+      toast((append ? "已追加到公众号编辑器《" : "已写入公众号编辑器《") + (art.title || target.title || "") + "》");
+      setEditorTarget({ ...target, title: art.title || target.title });
+      window.dispatchEvent(new CustomEvent("whaletalk:editor-insert", {
+        detail: {
+          pluginId: target.pluginId,
+          payload: { article_id: target.articleId, article: art, action: "insert_from_chat" },
+        },
+      }));
+    } catch (e) {
+      toast("插入编辑器失败：" + ((e && e.message) || String(e)));
+    }
   };
 
   const nowTime = () => nowClock();
@@ -2399,7 +2560,16 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
             searchActiveIdx={searchResult.idx}
             onExportMsg={exportMessage}
             onPreview={openPreview}
+            onInsertEditor={editorTarget ? insertReplyToEditor : undefined}
           />
+
+          {editorTarget && (
+            <div className="editor-target-chip" role="status">
+              <span className="editor-target-main">📝 写回目标：公众号编辑器《{editorTarget.title || editorTarget.articleId}》</span>
+              <span className="editor-target-hint">AI 回复完成后点下方「📝 插入到编辑器」写回；也可以继续在对话里让 AI 修改</span>
+              <button type="button" className="msg-op" onClick={() => { setEditorTarget(null); toast("已取消写回编辑器，后续回复不再显示插入按钮"); }}>不再写回</button>
+            </div>
+          )}
 
           <div className="composer-dock" ref={composerDockRef}>
             <Composer ref={composerRef} busy={busy} onSend={composerOnSend} onStop={composerOnStop} isTask={isTask} draftKey={activeId || "__new__"} />

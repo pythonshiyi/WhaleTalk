@@ -1,5 +1,14 @@
 # 更新日志
 
+## v3.6.0 — 真正打通编辑器与鲸语主对话（发送到对话 + 对话直接插入编辑器）
+
+- **问题**：v3.5 的「发给鲸语 AI」用 `window.whale.chat.ask` 调 `/v1/chat` 做一次性问答，仍停留在编辑器弹窗里，没有进入鲸语主对话；无法在对话里继续追问、使用完整上下文/工具，也不能把主对话任意一条回复插回编辑器。
+- **编辑器 → 主对话**：工具栏「🤖 发给鲸语 AI」改为任务弹窗（再创作/润色校对/重拟标题与摘要/提炼要点/自定义任务）→ 自动保存当前文章 → 后端新增 `editor_chat_prompt` 组装一条带写作规则、`article_id`、当前标题/摘要/正文的任务消息（要求成稿用 ```` ```article ```` JSON 代码块给出，不直接调用 save_article）→ 界面经鲸语桥 `window.whale.call("editor.send_to_chat", …)` 交给宿主 → 宿主**切到鲸语主对话标签**并把消息作为用户消息发进真实会话，同时登记写回目标；会话输入框上方显示「📝 写回目标：公众号编辑器《标题》」提示条（可点「不再写回」取消）。
+- **主对话 → 编辑器**：当写回目标存在时，每条已完成的助手回复下方新增「📝 插入到编辑器」按钮：解析回复中的 ```` ```article ```` / ```` ```json ```` / 平衡 JSON 成稿（title/digest/content）；若回复不是结构化成稿则确认后追加到正文末尾；经宿主 `api.pluginAction` 调用本插件 `save_article` 写回**同一篇**（旧版本自动留档），成功后宿主自动切回公众号编辑器标签并转发 `whale:command(article_updated)`，编辑器刷新显示新内容。
+- **宿主桥接**：`webui/src/editorBridge.js` 共享写回目标/发送器/未挂载插件命令队列；`PluginAppFrame` 新增桥方法 `editor.send_to_chat` 与主机→插件 `whale:command` 转发（iframe 就绪前命令排队补发）；`App.jsx` 监听 `whaletalk:editor-to-chat` / `whaletalk:editor-insert`；`ChatPage` 注册真实会话发送器、展示写回目标提示条、渲染「插入到编辑器」并实现成稿解析与写回；`Message.jsx` 新增按钮；`app.css` 新增提示条样式；前端重新构建 `webui/dist`。
+- **权限**：`permissions.ai` 恢复为 `false`（插件后端与界面均不再自行调用模型；写作由鲸语主对话完成），runtime timeout 保持 180。
+- 测试：后端 58 条全部通过（新增 `editor_chat_prompt` 回归）；前端 49 条全部通过；`vite build` 成功。
+
 ## v3.5.1 — 修复导入微信文章后界面提示「导入失败：操作失败」
 
 - **根因**：导入微信文章时会下载封面并裁成 900×383 PNG（实测约 600KB），`action_import_wechat_article` / `action_get_article` 返回的 `_article_full` 里带原图 `cover_data_url`（base64 后约 820KB），导致动作结果 JSON 超过宿主插件 RPC 的 100,000 字符上限被截断；前端 `JSON.parse` 失败后退回字符串，`fmtErr` 读到无 `error` 字段就显示成「操作失败」。实际上后端已成功保存文章（本地库可见两篇同链接文章），只是响应被截断。

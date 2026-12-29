@@ -218,12 +218,12 @@
   </div>
 </div>
 
-<!-- 发给鲸语 AI -->
+<!-- 发给鲸语 AI：发送到主对话（不是插件内一次性问答） -->
 <div id="aiModal" class="modal hidden">
-  <div class="modal-card wide">
-    <div class="modal-head"><h2>🤖 发给鲸语 AI</h2><button class="x" data-close="aiModal" type="button">✕</button></div>
+  <div class="modal-card">
+    <div class="modal-head"><h2>🤖 发给鲸语 AI（在对话中处理）</h2><button class="x" data-close="aiModal" type="button">✕</button></div>
     <div class="modal-body">
-      <div class="hint">把当前编辑器里的文章发给鲸语 AI 处理；AI 结果返回后可预览、修改并一键应用到编辑器（原内容会自动保留历史版本）。</div>
+      <div class="hint">点击发送后会保存当前文章并<strong>跳到鲸语主对话</strong>，把文章和任务发给鲸语 AI；AI 在对话里回复后，点回复下方「📝 插入到编辑器」即可写回当前文章（原内容自动留档）。对话里可以继续追问、让 AI 联网或用工具。</div>
       <div class="row2">
         <label>任务类型
           <select id="aiTaskSelect" class="input">
@@ -234,30 +234,18 @@
             <option value="custom">自定义任务…</option>
           </select>
         </label>
-        <label>运行方式
-          <span class="ai-mode-row"><label class="chk"><input id="aiAllowTools" type="checkbox"> 允许调用工具/联网（自由任务，较慢）</label></span>
+        <label>输出方式
+          <span class="ai-mode-row hint">在对话里直接说明要求；成稿用 ```article JSON 代码块给出，便于一键写回。</span>
         </label>
       </div>
       <label>补充要求 / 自定义任务（可选；选「自定义任务」时必填）
         <textarea id="aiInstruction" class="input" rows="3" placeholder="例如：把这篇活动文章改写成 600 字左右的公众号推文，开头突出截止时间；或者：给我 5 个备选标题并说明理由"></textarea>
       </label>
-      <div class="ai-task-row">
-        <button id="btnAiRun" class="btn primary" type="button">发送给鲸语 AI</button>
-        <span id="aiStatus" class="ai-status hidden"></span>
-      </div>
-      <div id="aiResult" class="ai-result hidden">
-        <div class="section-title">鲸语 AI 结果（可先修改再应用）</div>
-        <label id="aiTitleWrap">标题<input id="aiResultTitle" class="input" placeholder="AI 返回的标题"></label>
-        <label id="aiDigestWrap">摘要<textarea id="aiResultDigest" class="input" rows="2" placeholder="AI 返回的摘要"></textarea></label>
-        <label id="aiContentWrap">正文（Markdown）<textarea id="aiResultContent" class="input ai-content" rows="10" spellcheck="false" placeholder="AI 返回的正文"></textarea></label>
-        <div id="aiRawWrap" class="hidden"><label>AI 原始回复<textarea id="aiResultRaw" class="input ai-content" rows="10" readonly></textarea></label></div>
-        <div class="ai-apply-row">
-          <button id="btnAiApply" class="btn primary" type="button">应用到编辑器并保存</button>
-          <button id="btnAiAppend" class="btn" type="button">追加到正文末尾</button>
-          <button id="btnAiCopy" class="btn" type="button">复制结果</button>
-          <span id="aiResultHint" class="hint"></span>
-        </div>
-      </div>
+      <div id="aiStatus" class="ai-status hidden"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" data-close="aiModal" type="button">取消</button>
+      <button id="btnAiRun" class="btn primary" type="button">发送到鲸语对话</button>
     </div>
   </div>
 </div>

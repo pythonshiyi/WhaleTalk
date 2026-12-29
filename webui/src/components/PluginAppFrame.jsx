@@ -1,5 +1,6 @@
 import React from "react";
 import * as api from "../api.js";
+import { takePendingPluginCommands } from "../editorBridge.js";
 
 /**
  * 插件应用容器：iframe + 鲸语桥（postMessage）。
@@ -27,7 +28,31 @@ export default function PluginAppFrame({ plugin, active, onClose }) {
         pluginId: (pluginRef.current && pluginRef.current.id) || "",
         theme: (typeof document !== "undefined" && document.documentElement.getAttribute("data-theme")) || "",
       }, "*");
+      // 补发 iframe 挂载前排队的主机→插件命令（例如主对话「插入到编辑器」）
+      const pending = takePendingPluginCommands((pluginRef.current && pluginRef.current.id) || "");
+      pending.forEach((item) => {
+        try {
+          w.postMessage({ type: "whale:command", command: item.command, payload: item.payload || {} }, "*");
+        } catch { /* ignore */ }
+      });
     } catch { /* target iframe 可能尚未就绪，等待其 whale:ready 重试 */ }
+  }, []);
+
+  // 主机 → 插件命令（window CustomEvent → iframe postMessage）
+  React.useEffect(() => {
+    const onCmd = (ev) => {
+      const d = ev && ev.detail;
+      if (!d) return;
+      const cur = pluginRef.current || {};
+      if (String(d.pluginId || "") !== String(cur.id || "")) return;
+      const w = frameRef.current && frameRef.current.contentWindow;
+      if (!w) return;
+      try {
+        w.postMessage({ type: "whale:command", command: String(d.command || ""), payload: d.payload || {} }, "*");
+      } catch { /* iframe 已关闭 */ }
+    };
+    window.addEventListener("whaletalk:plugin-command", onCmd);
+    return () => window.removeEventListener("whaletalk:plugin-command", onCmd);
   }, []);
 
   React.useEffect(() => {
@@ -118,6 +143,16 @@ export default function PluginAppFrame({ plugin, active, onClose }) {
           }, { timeout });
           if (r && r.ok === false) throw new Error(String(r.error || "插件调用失败"));
           reply(true, r ? (r.result === undefined ? "" : r.result) : "");
+          return;
+        }
+        if (method === "editor.send_to_chat") {
+          // 编辑器插件 → 鲸语主对话：交给 App 切到会话页并在真实会话里发送；完成后返回 {ok:true}
+          try {
+            window.dispatchEvent(new CustomEvent("whaletalk:editor-to-chat", {
+              detail: { ...params, pluginId: cur.id || "" },
+            }));
+          } catch { /* ignore */ }
+          reply(true, { ok: true });
           return;
         }
         if (method === "notify") {

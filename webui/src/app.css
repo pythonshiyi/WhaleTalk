@@ -7025,3 +7025,22 @@ html[data-theme="paperwhite"] .rail-live { box-shadow: none; }
 .sb-pin-unpin:hover { color: var(--danger-text); border-color: var(--danger-text); }
 .sidebar-collapsed .sb-pin-unpin { display: none !important; }
 .pm-op-pinned { color: var(--brand-strong); border-color: rgba(var(--brand-rgb, 47, 111, 237), .35); }
+
+/* 公众号编辑器 ⇄ 主对话：写回目标提示条 + 回复插入按钮 */
+.editor-target-chip {
+  margin: 0 12px 6px;
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-2, #4b5563);
+  background: color-mix(in srgb, var(--accent, #2563eb) 8%, var(--bg-2, #f3f4f6));
+  border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 28%, var(--border, #d1d5db));
+  border-radius: 9px;
+}
+.editor-target-main { font-weight: 600; color: var(--text-1, #1f2937); }
+.editor-target-hint { opacity: .82; }
+.editor-target-chip .msg-op { margin-left: auto; }
+.msg-op-editor { font-weight: 600; color: var(--accent, #2563eb); }
