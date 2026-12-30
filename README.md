@@ -8,7 +8,7 @@
 
 > Windows 本地优先的 AI 桌面智能体 · 本地 API + React 界面 + 系统托盘常驻 · 默认接入 **DeepSeek V4.1 Flash（`deepseek-flash`，2026-12-14 迭代至 V4.1-Flash-1214，原生多模态）**，可选 **DeepSeek V4 Pro（`deepseek-v4-pro`，纯文本）**
 
-**鲸语 WhaleTalk** 不止是聊天窗口：它能**看屏幕、听语音、动键鼠**，调用 **148 项 Agent 工具**完成真实任务。每轮只带当前任务所需的判断与上下文，不注入历史经验/配方。数据只在本机流转，浏览器即界面，开箱即用。
+**鲸语 WhaleTalk** 不止是聊天窗口：它能**看屏幕、听语音、动键鼠**，调用 **149 项 Agent 工具**完成真实任务。每轮只带当前任务所需的判断与上下文，不注入历史经验/配方。数据只在本机流转，浏览器即界面，开箱即用。
 
 > 🌐 官网：<https://whaletalk.top/>　·　📦 更新记录：[CHANGELOG.md](CHANGELOG.md)
 
@@ -37,17 +37,17 @@
 |---|---|
 | 🖼 **看得见** | 原生多模态视觉——图片理解、图表阅读、OCR、扫码、屏幕截图自查；聊天模型直接看图，无需切换模式 |
 | 💬 **说得出** | 对话 / 深度思考 / 语音合成（Piper 本地离线 · Edge 在线 · SAPI，可逐句流式跟读）/ 语音转文字 |
-| ⚡ **做得了** | 文件 / 代码 / 数据库 / 浏览器 / 邮件 / 媒体 / 桌面 RPA / 应用管理 / 快照恢复，共 148 项工具 |
+| ⚡ **做得了** | 文件 / 代码 / 数据库 / 浏览器 / 邮件 / 媒体 / 桌面 RPA / 应用管理 / 快照恢复，共 149 项工具 |
 | 🧬 **会进化** | evolve(action=\"propose\") 提案审阅、evolve(action=\"apply\") 四层验证与回滚——合入权始终在你 |
 | 🔁 **能自疗** | 同一调用连续失败即时换路径、工具循环提醒；不依赖历史经验库 |
 
 ---
 
-## ⚡ 能力总览（148 工具）
+## ⚡ 能力总览（149 工具）
 
-全部 148 项工具由 `@tool()` 装饰器统一声明（单一事实源），分为 11 个能力组。智能模式下不一次性注入全部 schema，而是常驻「能力地图」+ 关键词预激活 + `activate_tools` 按需点菜，兼顾成本与命中率。
+全部 149 项工具由 `@tool()` 装饰器统一声明（单一事实源），分为 11 个能力组。智能模式下不一次性注入全部 schema，而是常驻「能力地图」+ 关键词预激活 + `activate_tools` 按需点菜，兼顾成本与命中率。
 
-### Agent 工具链（148 项）
+### Agent 工具链（149 项）
 
 | 能力组 | 代表工具 |
 |---|---|
@@ -120,7 +120,7 @@
 ├───────────────────────────────────────────────────────────────┤
 │                    deepseek_client.py                         │
 │   统一模型客户端（thinking/多模态/tool/压缩/缓存）+ smart_tools │
-│   六层工具注册表（@tool 单一源 · 148 工具）                    │
+│   六层工具注册表（@tool 单一源 · 149 工具）                    │
 ├───────────────────────────────────────────────────────────────┤
 │  agent_tools/（13 个工具域模块） · toolkit.py（声明/注册）     │
 │  横切收口：context_providers · tool_hooks · degrade · egress · │
@@ -132,7 +132,7 @@
 - **入口**：`web_app.py`（唯一入口）——启动本地 API + 自动打开浏览器 + 系统托盘常驻；`--server` 无头 API，`--no-tray` / `--no-browser` 可选。
 - **数据目录**：便携版 / 源码运行默认 `<程序目录>\data\`；**安装版**（程序目录含 `.installed` 标记）默认 `%LOCALAPPDATA%\WhaleTalk\data\`，配置在 `%LOCALAPPDATA%\WhaleTalk\config.json`——程序文件与用户数据分离，升级/卸载不丢数据；安装版首次启动会把旧 `<程序目录>\data\`、`config.json` 或 `~/Documents/WhaleTalk` 的数据**复制**过来（只复制不删旧、目标已有内容不覆盖、只迁一次）。`WHALETALK_DATA_DIR` / `WHALETALK_CONFIG` 可覆盖；只读盘时回退 `~/Documents/WhaleTalk`。API Key 经 DPAPI 加密。
 - **安全**：仅 `127.0.0.1` 监听 + Bearer token；默认自由权限（黑名单为唯一限制来源 + 一键全放行）。
-- **规模**：148 工具（11 组）· 113 个 `/v1` 路由 · 后端 148 个 pytest 文件 / 1485 用例 · 前端 49 个 node 套件（自动发现，`npm test` 全跑）。
+- **规模**：149 工具（11 组）· 115 个 `/v1` 路由 · 后端 155 个 pytest 文件 / 1587 用例 · 前端 50 个 node 套件（自动发现，`npm test` 全跑）。
 
 ---
 
@@ -190,7 +190,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 
 安全模型为「**默认自由 + 用户黑名单 + 程序内置底线 + 硬限额**」四层：
 
-- **默认自由**：默认任务模式零审批、零白名单，AI 可调用全部 148 项工具；`run_python` / `run_command` 等同本机直接执行（无沙箱）。
+- **默认自由**：默认任务模式零审批、零白名单，AI 可调用全部 149 项工具；`run_python` / `run_command` 等同本机直接执行（无沙箱）。
 - **黑名单**：唯一限制来源——用户在权限页添加 shell 命令 / 文件路径 / 网络主机黑名单；`blocklist_enabled` 可一键全放行。
 - **程序内置底线（两条）**：
   1. **网络 SSRF 硬底线**——私网段 / 链路本地（含云元数据）/ 保留段一律拦截，域名先做 DNS 解析防重绑定；回环默认放行，可加严。
@@ -242,7 +242,7 @@ python web_app.py --no-tray       # 常驻但不启用系统托盘
 
 **WhaleTalk v3.35.0** is a local-first Windows AI desktop agent built around **DeepSeek V4.1 Flash** (`deepseek-flash`, natively multimodal), with optional **DeepSeek V4 Pro** (`deepseek-v4-pro`, text-only). It runs as a local API (`127.0.0.1:8745`) with a React 19 / Vite 8 web UI and a system-tray resident process — the browser is the only window.
 
-- **Capabilities**: **148 Agent tools** (files / browser / databases / docs / media / desktop RPA / app management / snapshots), native vision (image / OCR / screenshots) and speech (Whisper / TTS).
+- **Capabilities**: **149 Agent tools** (files / browser / databases / docs / media / desktop RPA / app management / snapshots), native vision (image / OCR / screenshots) and speech (Whisper / TTS).
 - **Self-evolution**: proposal branches, failure-pattern lifecycle, success-pattern reuse — merging stays in your hands.
 - **Security**: default-open permission model, user blocklist as the only restriction source, plus an SSRF hard floor and a trust kernel that makes edits to authorization code declarable, visible, and reversible.
 - **Stack**: Python 3.11+ · React 19 (Vite 8) · local HTTP API (openai / httpx) · Windows 10/11.

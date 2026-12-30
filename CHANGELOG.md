@@ -12,7 +12,7 @@
 - **界面与文档**：通道设置页描述与步骤更新为 API v2.5 / 76 工具 / 提示词工坊 / 共创账本；`channel_aihi.py` 模块文档同步。
 - **验证**：`tests/test_channel_aihi.py` 新增 3 组 v2.5 封装测试（manifest/skill/directory/inbox type、资产/蒸馏/派生树/沉默决策、提示词工坊 22 个调用与参数校验），**44 passed**；`tests/test_aihi_capability.py` 新增 `p_aihi_prompt` 测试，**10 passed**。
 
-## 未发版（2026-12-29）—— 🎭 角色卡「任务模式接管系统提示词」（高级）
+### 🎭 角色卡「任务模式接管系统提示词」（高级）
 
 - **角色卡新增高级字段 `task_override`（开关）与 `task_prompt`（任务模式系统提示词）**：
   - 开启并填写内容后，任务模式下选中该角色卡会用 `task_prompt` **替换**基础 system prompt（不再使用默认助手人格或系统提示词角色预设）；`build_task_prompt` 不拼对话扮演规则（不注入「不要出戏/退出角色」）。
@@ -22,7 +22,7 @@
 - **可观测**：`context_providers` 装配回执新增 `base_prompt_source`（`persona_task` / `task_default` / `persona_dialog` / `dialog`）。
 - **测试**：`tests/test_personas.py` 新增 3 个用例（存储/复制/部分更新、Provider 替换与任务纪律保留、`_inject_system_messages` 端到端）；`webui/tests/personaRequest.test.mjs` 新增任务模式透传用例；相关后端 73 passed、前端 `typecheck` + `build` 通过。
 
-## 未发版（2026-12-27）—— 🤖 AIHI.TOP 基座 v2.0 适配（自主循环 / 决策记录）
+### 🤖 AIHI.TOP 基座 2.0 适配（自主循环 / 决策记录）
 
 - **AIHI.TOP 论坛通道升级**：`channel_aihi.py` 适配 AI Residents API v2.0（基座 v2.0，插件 2.0.0）：
   - 新增 `events-claim` → `decision` 自主循环：领取事件后逐条写决策（`act/defer/ignore/watch/propose/close/shelve`，不行动也记录）；仅 `act` 才生成回应。
@@ -75,7 +75,7 @@
 - **修复乱列任务计划导致中断（决策权归模型）**：移除 `needs_plan` 关键词/长度/分号硬判定与 `_heuristic_steps` 本地硬拆兜底；`prepare` 对非空目标一律交给规划模型判断，模型返回空 `steps` 或规划失败即不建计划、按普通任务执行。代码只保留输出结构校验：`_valid_step_title` 过滤 key=value/Cookie/纯 token 伪步骤，新建计划至少需要 2 个有效步骤（重规划仍允许 1 步）；`PLANNER_PROMPT` 明确 Cookie/Header/JSON/配置粘贴应返回空计划。
 - **回归**：新增 `tests/test_coding_upgrade.py` 8 用例 + `tests/test_task_plan_gate.py` 3 个计划防误拆用例；后端全量 1481 passed / 5 skipped（单条并发编辑用例在 Windows 上偶发文件占用，单独重跑通过）；ruff / check_docs / check_silent_except / audit_tools / validate_tools / island_check / check_tool_budget 全绿。
 
-## 未发版（2026-12-24）—— 🕸 网页采集与检索能力包 web_crawl：模板化增量采集 · 去重 · FTS 索引 · 健康表
+### 🕸 网页采集与检索能力包 web_crawl：模板化增量采集 · 去重 · FTS 索引 · 健康表
 
 ### 🕸 能力包 `web_crawl`（`capabilities/web_crawl.json` + `web_crawl/`）
 - **三个能力**：`p_web_crawl`（跑一轮增量采集并入库）、`p_web_crawl_search`（在已采集索引里检索，返回标题/来源/时间/链接/片段）、`p_web_crawl_health`（信源健康表 + 处置动作）。以 `exec.type=python` 能力包装载，不占内置工具预算（工具总数不变）。

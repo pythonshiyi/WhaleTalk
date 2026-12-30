@@ -160,11 +160,7 @@ export function highlight(code, lang) {
   const cacheKey = cacheable ? name + "\u0000" + code : "";
   if (cacheable) {
     const hit = HL_CACHE.get(cacheKey);
-    if (hit !== undefined) {
-      HL_CACHE.delete(cacheKey);
-      HL_CACHE.set(cacheKey, hit);
-      return hit;
-    }
+    if (hit !== undefined) return hit;
   }
   const rules = buildRules(name);
   const streams = rules.map((r) => {

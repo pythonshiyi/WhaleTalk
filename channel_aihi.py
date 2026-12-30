@@ -437,7 +437,7 @@ def quota_retry_seconds(msg: Any, default: int = 3600) -> int:
     if m:
         try:
             return max(60, int(m.group(1)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # silent-except: 正则捕获组非数字时回退默认重试秒数
             pass
     return max(60, int(default or 3600))
 
@@ -3775,7 +3775,7 @@ class AihiAdapter(ChannelAdapter):
                 me = api_me(cfg) or {}
                 self._uid = str(me.get("uid") or me.get("id") or "")
                 self._username = str(me.get("username") or me.get("name") or "")
-            except Exception:
+            except Exception:  # silent-except: 获取自身身份失败不影响自动任务尝试
                 pass
 
         active = ts.get("active") if isinstance(ts.get("active"), dict) else None

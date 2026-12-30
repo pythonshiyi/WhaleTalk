@@ -12,9 +12,7 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
-import time
 
 DEFAULT_AGENT = "鲸语AI"
 DEFAULT_CONFIG = {
@@ -97,7 +95,7 @@ def save_config(data_dir, patch):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(cur, f, ensure_ascii=False, indent=2)
         os.replace(tmp, p)
-    except OSError:
+    except OSError:  # silent-except: 配置写盘失败时仍返回内存中的配置
         pass
     return cur
 
@@ -124,7 +122,7 @@ def _parse_output(text):
             obj = json.loads(text[idx:])
             if isinstance(obj, dict):
                 return obj
-        except ValueError:
+        except ValueError:  # silent-except: 逐个尝试 JSON 起始位置，解析失败继续往前找
             pass
         idx = text.rfind("{", 0, idx)
     return None
@@ -206,7 +204,7 @@ def login_start(data_dir, agent_name="", timeout=20):
         with open(out_path, "wb") as fo, open(err_path, "wb") as fe:
             p = subprocess.Popen(cmd, stdout=fo, stderr=fe, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
             try:
-                rc = p.wait(timeout=timeout)
+                p.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 return {"ok": False, "error": "发起授权超时，请重试", "link": ""}
         with open(out_path, "rb") as f:
@@ -220,7 +218,7 @@ def login_start(data_dir, agent_name="", timeout=20):
             if pth:
                 try:
                     os.remove(pth)
-                except OSError:
+                except OSError:  # silent-except: 临时授权日志清理失败不影响结果
                     pass
     import re
     m = re.search(r"https://drive\.tencent\.com/\S+", text + "\n" + err_text)

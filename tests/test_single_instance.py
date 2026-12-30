@@ -174,6 +174,34 @@ def test_serve_forever_normal_start_writes_and_clears_instance_info(isolated_ins
     assert cleared == [9124], "退出时应清理当前实例信息"
 
 
+def test_serve_forever_multi_instance_skips_global_instance(isolated_instance, monkeypatch):
+    """评测/隔离实例（ALLOW_MULTI_INSTANCE=1）不接管也不改写全局实例信息。"""
+    import api_server
+    import web_app
+    monkeypatch.setenv("WHALETALK_ALLOW_MULTI_INSTANCE", "1")
+    monkeypatch.setattr(api_server, "is_running", lambda: False)
+    monkeypatch.setattr(api_server, "stop_server", lambda: None)
+    monkeypatch.setattr(web_app, "_find_running_instance",
+                        lambda p: (_ for _ in ()).throw(AssertionError("不应探测全局实例")))
+    monkeypatch.setattr(web_app, "_single_instance_held",
+                        lambda: (_ for _ in ()).throw(AssertionError("不应等待单实例锁")))
+    monkeypatch.setattr(web_app, "_start_api", lambda p: (p, "tok", None))
+    written = []
+    cleared = []
+    monkeypatch.setattr(web_app, "_write_instance_info",
+                        lambda p: written.append(p) or {"port": p})
+    monkeypatch.setattr(web_app, "_clear_instance_info",
+                        lambda p=None: cleared.append(p))
+
+    def fake_sleep(_secs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(web_app.time, "sleep", fake_sleep)
+    rc = web_app._serve_forever(9125, open_browser=False, tray=False)
+    assert rc == 0
+    assert written == [] and cleared == []
+
+
 def test_instance_wait_timeout_env_override(isolated_instance, monkeypatch):
     import web_app
     monkeypatch.setenv("WHALETALK_INSTANCE_WAIT", "2.5")

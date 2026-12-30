@@ -165,7 +165,6 @@ def start_if_enabled() -> None:
 
 def _compute_status() -> Dict[str, Any]:
     a = _ensure_registered()
-    cfg = load_config()
     st = tdc.public_status(_data_dir())
     err = getattr(a, "_last_error", "") or ""
     connected = bool(st["connected"])

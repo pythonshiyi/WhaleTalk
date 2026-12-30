@@ -129,7 +129,6 @@ class _MdParser(HTMLParser):
     def _ensure_newline(self, n):
         if not self.buf:
             return
-        tail = self.buf[-2:] if n >= 2 else self.buf[-1:]
         want = "\n" * n
         if not self.buf.endswith(want):
             if self.buf.endswith("\n"):
@@ -359,7 +358,7 @@ def html_to_markdown(body_html):
     try:
         parser.feed(str(body_html or ""))
         parser.close()
-    except Exception:  # noqa: BLE001 - 解析异常时尽量返回已收集内容
+    except Exception:  # silent-except: 解析异常时尽量返回已收集内容
         pass
     return cleanup_markdown(parser.buf)
 
@@ -375,7 +374,7 @@ def validate_wechat_url(url):
     try:
         p = urlparse(url)
     except Exception:
-        raise WeChatImportError("链接格式不正确")
+        raise WeChatImportError("链接格式不正确") from None
     host = (p.hostname or "").lower()
     if host != "mp.weixin.qq.com":
         raise WeChatImportError("仅支持微信公众号文章链接（mp.weixin.qq.com），当前链接域名：%s" % (host or "未知"))
@@ -410,12 +409,12 @@ def fetch_wechat_html(url, timeout=_TIMEOUT):
     try:
         r = requests.get(url, headers=headers, timeout=timeout, allow_redirects=True)
     except Exception as e:  # noqa: BLE001
-        raise WeChatImportError("抓取微信文章失败：%s: %s" % (type(e).__name__, str(e)[:120]))
+        raise WeChatImportError("抓取微信文章失败：%s: %s" % (type(e).__name__, str(e)[:120])) from e
     if r.status_code != 200:
         raise WeChatImportError("抓取微信文章失败：HTTP %s" % r.status_code)
     try:
         r.encoding = "utf-8"
-    except Exception:  # noqa: BLE001
+    except Exception:  # silent-except: requests 响应编码为兼容属性，赋值失败不影响后续读取
         pass
     txt = r.text or ""
     if len(txt.strip()) < 200:
@@ -434,12 +433,12 @@ def _parse_published(html):
             try:
                 ts = int(m.group(1))
                 break
-            except ValueError:
+            except ValueError:  # silent-except: 时间戳字段非数字时继续尝试下一个字段
                 pass
     if ts:
         try:
             return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
-        except (OSError, OverflowError, ValueError):
+        except (OSError, OverflowError, ValueError):  # silent-except: 时间戳超出平台范围时回退 ISO 发布时间
             pass
     iso = _meta(html, "article:published_time", "og:release_date", "publishdate")
     if iso:

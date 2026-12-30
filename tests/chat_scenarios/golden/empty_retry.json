@@ -96,6 +96,13 @@
           "content_sha": "2a0f6e1e1f4b",
           "content_len": 3,
           "has_image": false
+        },
+        {
+          "role": "system",
+          "content": "[空响应重试] 上一轮只输出了思考过程，没有输出任何给用户的正文，也没有发起工具调用。请立即直接输出最终回答/结论；如果确实还需要操作工具，请立刻发起工具调用，不要只思考不输出。",
+          "content_sha": "69c6d6946701",
+          "content_len": 89,
+          "has_image": false
         }
       ],
       "tools": [

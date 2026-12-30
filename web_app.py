@@ -795,9 +795,12 @@ def _serve_forever(port, open_browser=False, tray=True):
     只做有界等待（默认 10s）并在超时后给出明确中文提示，绝不空等约 80s。
     """
     import api_server
+    multi = os.environ.get("WHALETALK_ALLOW_MULTI_INSTANCE") == "1"
     started_here = False
     if not api_server.is_running():
-        running = _find_running_instance(port)
+        # 多实例模式（评测/开发隔离实例）不接管全局实例信息：既不复用已在运行的
+        # 用户实例端口，也不覆盖/清空共享 instance.json，避免污染主程序状态。
+        running = None if multi else _find_running_instance(port)
         if running:
             # 已有实例在运行（同端口或其它端口）：本进程只负责打开其界面后退出
             if open_browser:
@@ -805,7 +808,7 @@ def _serve_forever(port, open_browser=False, tray=True):
             note = "" if running == port else f"（本请求端口 {port}，实际实例端口 {running}）"
             print(f"已有鲸语实例在运行：http://127.0.0.1:{running}{note}（已打开界面，本进程退出）")
             return 0
-        if _single_instance_held():
+        if not multi and _single_instance_held():
             # 另一个启动器持有单实例锁（可能正在起服务，尚未写入 instance.json）
             target = _wait_for_other_instance(port)
             if target:
@@ -828,7 +831,8 @@ def _serve_forever(port, open_browser=False, tray=True):
             print(f"API 启动失败: {err}")
             return 1
         started_here = True
-        _write_instance_info(port)
+        if not multi:
+            _write_instance_info(port)
     if open_browser:
         _open_browser(port)
     print(f"鲸语 Web API 就绪：http://127.0.0.1:{port}（托盘常驻，关闭浏览器不退出）")
@@ -845,7 +849,7 @@ def _serve_forever(port, open_browser=False, tray=True):
         pass
     finally:
         api_server.stop_server()
-        if started_here:
+        if started_here and not multi:
             _clear_instance_info(port)
     return 0
 

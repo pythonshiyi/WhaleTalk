@@ -1,6 +1,6 @@
 # 静默吞异常基线（tools/check_silent_except.py 维护）
 # 每行 = 一个「except 体只有 pass」位置的指纹；新增位置必须走 degrade() 或加豁免注释。
-# 生成时间见 git 提交历史；当前共 354 处。
+# 生成时间见 git 提交历史；当前共 345 处。
 003570ca48d4
 006d12ad0c41
 029b973e453a
@@ -64,9 +64,7 @@
 2cc6fb5a3400
 2e845dd94185
 2f36083c924e
-2f4fbe546e56
 300f90190a6e
-3014b15d1f82
 3148a3d2803f
 3303ff8fc23b
 33b73bd7e1b2
@@ -79,7 +77,6 @@
 373aee510fa9
 378930dffde8
 383a143a9c1e
-383bf8b2128e
 38eea212ed17
 3a8a3ecb6f9d
 3b9c81f7f0f9
@@ -95,7 +92,6 @@
 4131c64ce1c5
 4254074f5e0b
 42a84d0b4961
-42ac97c2d88d
 42e5faa98d84
 448e0e3fadec
 455c51b08e12
@@ -254,7 +250,6 @@ a87696937f37
 a87b997c67d9
 a8a86ceb6fb4
 a99e6250669c
-ac9e93919058
 b138181cd1f2
 b1407f82a54f
 b15574bb71c3
@@ -271,7 +266,6 @@ bc41a03dd801
 bc4f3d3caa55
 bd3d771e6cd1
 bde810c42ae7
-bef0630bdd99
 bf35d578a8b1
 bf9d8c43f5ea
 bfad21528d37
@@ -329,7 +323,6 @@ ec49ff7a14f2
 ed00020d7815
 ee38cb5c344e
 eec9d53a8b7c
-ef696fb2ef70
 ef7cb6e5120e
 f010f9b293b9
 f0a4700a00fb
@@ -340,7 +333,6 @@ f44ff36bf664
 f48338348506
 f4ffe102315c
 f59ac61fbdc4
-f6b499466eb5
 f717cc2572c1
 f71cb508288c
 f90e2512b3a0
@@ -352,6 +344,5 @@ fd489f2f2eb6
 fd9a31466350
 fd9cd66f17a8
 fdea787c27a6
-fe6f51d8c69d
 fe75c2a19715
 ff19e804d2a4

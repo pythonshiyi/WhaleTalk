@@ -25,3 +25,5 @@
   removed: daily_brief, lyric_align, mv_compose, mv_produce
 2026-12-27 19:59:17 | WhaleTalk | +0 -1 | 按用户要求彻底删除公众号写作能力包遗留代码：移除内置工具 run_wechat_writer 及其 wechat_writer 子包/设置/接口
   removed: run_wechat_writer
+2026-12-30 09:38:12 | WhaleTalk | +1 -0 | 腾讯网盘通道与外部服务共用 tencent_drive 工具（列出/上传/下载/删除/状态），通道面板需在对话内直接驱动，与内置工具/通道注册强耦合，不能做成独立能力包
+  added: tencent_drive

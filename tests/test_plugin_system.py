@@ -855,7 +855,7 @@ def test_bundled_weaver_is_second_default_plugin_and_valid():
     assert manifest["id"] == "weaver" and manifest["version"] == "2.4.0"
     okw, errsw, mw = ps.validate_plugin_dir(os.path.join(root, "wechat_pub"))
     assert okw, errsw
-    assert mw["id"] == "wechat_pub" and mw["version"] == "3.1.0"
+    assert mw["id"] == "wechat_pub" and mw["version"] == "3.6.1"
     caps = manifest["contributes"]["capabilities"]
     names = {c["name"] for c in caps}
     assert {"p_weaver_fetch", "p_weaver_run", "p_weaver_query", "p_weaver_login", "p_weaver_diff"} <= names

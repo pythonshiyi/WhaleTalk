@@ -398,7 +398,7 @@ def _save_article_version(art, old, keep=10):
         for fn in files[:-max(1, int(keep or 10))]:
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(vdir, fn))
-    except OSError:
+    except OSError:  # silent-except: 版本快照清理属尽力而为，失败不阻断保存
         pass
 
 
@@ -947,7 +947,7 @@ def _wrap_lines(draw, text, font, max_w, max_lines=2):
         try:
             while last and draw.textlength(last + "…", font=font) > max_w:
                 last = last[:-1]
-        except Exception:  # noqa: BLE001
+        except Exception:  # silent-except: 仅用于估算省略号宽度，字体度量异常时保留原行
             pass
         lines[-1] = (last + "…") if len(last) < len(lines[-1]) or not lines[-1].endswith("…") else last
     return lines
@@ -1071,7 +1071,7 @@ def _data_url(path, preview_width=480, max_b64_bytes=90 * 1024):
                 b = buf.getvalue()
                 if len(b) <= max_b64_bytes:
                     return "data:image/jpeg;base64,%s" % base64.b64encode(b).decode("ascii")
-    except Exception:  # noqa: BLE001 - PIL 不可用/图片异常时退回原图读取
+    except Exception:  # silent-except: PIL 不可用/图片异常时退回原图读取
         pass
     ext = os.path.splitext(path)[1].lower()
     mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
@@ -1145,7 +1145,7 @@ def _image_map(art):
                 try:
                     if _file_sha(full) != sha:
                         continue
-                except OSError:
+                except OSError:  # silent-except: 本地图片读取失败时视为哈希不匹配，跳过映射
                     pass
         out[src] = str(e["wechat_url"])
     return out
