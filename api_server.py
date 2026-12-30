@@ -217,7 +217,13 @@ class _ChatJob:
                 if self._evfile is None:
                     os.makedirs(os.path.dirname(path), exist_ok=True)
                     self._evfile = open(path, "a", encoding="utf-8", buffering=8192)
-                self._evfile.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+                line = json.dumps(payload, ensure_ascii=False, default=str)
+                try:
+                    line.encode("utf-8")
+                except UnicodeEncodeError:
+                    from chat.prompt import sanitize_surrogates
+                    line = sanitize_surrogates(line)
+                self._evfile.write(line + "\n")
                 now = time.time()
                 if now - self._evlast >= 0.5:
                     self._evfile.flush()
@@ -5620,7 +5626,12 @@ class _Handler(BaseHTTPRequestHandler):
     def _sse_send(self, event, data):
         try:
             # event 放最后：避免调用方 data 里恰好带 "type" 覆盖事件名（前端按 type 派发）
-            payload = json.dumps({**(data or {}), "type": event}, ensure_ascii=False).encode("utf-8")
+            text = json.dumps({**(data or {}), "type": event}, ensure_ascii=False)
+            try:
+                payload = text.encode("utf-8")
+            except UnicodeEncodeError:
+                from chat.prompt import sanitize_surrogates
+                payload = sanitize_surrogates(text).encode("utf-8")
             frame = b"data: " + payload + b"\n\n"
             chunk = f"{len(frame):X}\r\n".encode("ascii") + frame + b"\r\n"
             self.wfile.write(chunk)

@@ -13,6 +13,56 @@ from typing import Any, Callable, Dict, List, Optional
 logger = logging.getLogger("whaletalk")
 
 
+def sanitize_surrogates(text: str) -> str:
+    """替换孤立代理项（UTF-16 半截 emoji），避免 UTF-8 编码抛 UnicodeEncodeError。
+
+    合法增补平面字符（如完整 emoji）是单个码点，编码正常不受影响；只有被截断
+    的代理项（\\ud800-\\udfff 单现）会被替换为 ?。快路径：可编码则原样返回。
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def sanitize_surrogates_obj(obj):
+    """递归清洗消息树中的孤立代理项；无变化时返回原对象（避免无谓拷贝）。"""
+    if isinstance(obj, str):
+        return sanitize_surrogates(obj)
+    if isinstance(obj, dict):
+        changed = False
+        out = {}
+        for k, v in obj.items():
+            nk = sanitize_surrogates(k) if isinstance(k, str) else k
+            nv = sanitize_surrogates_obj(v)
+            if nk != k or nv is not v:
+                changed = True
+            out[nk] = nv
+        return out if changed else obj
+    if isinstance(obj, list):
+        changed = False
+        items = []
+        for v in obj:
+            nv = sanitize_surrogates_obj(v)
+            if nv is not v:
+                changed = True
+            items.append(nv)
+        return items if changed else obj
+    if isinstance(obj, tuple):
+        changed = False
+        items = []
+        for v in obj:
+            nv = sanitize_surrogates_obj(v)
+            if nv is not v:
+                changed = True
+            items.append(nv)
+        return tuple(items) if changed else obj
+    return obj
+
+
 def restore_text_content(m: Dict[str, Any]) -> Dict[str, Any]:
     """把发送时内联的图片内容块还原为纯文本 content（UI/存档只保留文本与图片路径）。"""
     if not (isinstance(m, dict) and isinstance(m.get("content"), list)):
@@ -207,6 +257,7 @@ class PromptBuilder:
         trailing_text: Optional[Any],
     ) -> PreparedPrompt:
         messages[:] = sanitize_messages(messages)
+        messages[:] = sanitize_surrogates_obj(messages)
         # 图片内联：仅替换受影响的 user 消息副本；原始消息对象（content 文本 +
         # images 路径）不受影响，chat() 结束时再同步回调用方（含新增 assistant/tool 消息）。
         # 统一模型原生多模态，默认路径不会走到兜底；此处仅对「自定义 OpenAI 兼容端点 +

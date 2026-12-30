@@ -21,6 +21,7 @@ import { buildHistory, withAttachRefs, withSegmentBreak } from "../chatChain.js"
 import { speakText, getVoiceConfig, onSpeechState, stopSpeak, resumeSpeak } from "../ttsUtil.js";
 import { nowClock } from "../timeFmt.js";
 import formatToolResult from "../formatToolResult.js";
+import { safeSlice } from "../safeText.js";
 import extractProducts from "../extractProducts.js";
 import { intentToRequest, readIntent } from "../intent.js";
 
@@ -1151,7 +1152,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     const isActive = activeRtRef.current === rt;
     const sid0 = rt.sessionIdRef.current || rt.sessionId || "";
     const titleFromList = sid0 ? ((sessionsRef.current.find((s) => s.id === sid0) || {}).title || "") : "";
-    const fallbackTitle = String(userText || "").replace(/\s+/g, " ").slice(0, 24) || "会话";
+    const fallbackTitle = safeSlice(String(userText || "").replace(/\s+/g, " "), 0, 24) || "会话";
     const rtTitle = titleFromList || rt.title || fallbackTitle;
     const saveChatFinished = async () => {
       if (ok) {
@@ -1199,7 +1200,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
           role: "tool",
           tool_call_id: `call_${i}`,
           name: t.tool,
-          content: String(t.result || "").slice(0, 4000),
+          content: safeSlice(String(t.result || ""), 0, 4000),
         }));
         // 已有会话 id → 追加（后端合并旧消息）；新会话 → 新建，名称取首条用户消息
         const isExisting = !!sid0;
@@ -1383,14 +1384,14 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     const args = { id: target.articleId };
     let append = false;
     if (parsed && (parsed.title || parsed.digest || parsed.content)) {
-      if (parsed.title) args.title = parsed.title.slice(0, 64);
-      if (parsed.digest) args.digest = parsed.digest.slice(0, 120);
+      if (parsed.title) args.title = safeSlice(parsed.title, 0, 64);
+      if (parsed.digest) args.digest = safeSlice(parsed.digest, 0, 120);
       if (parsed.content) args.content = parsed.content;
-      const preview = parsed.content ? parsed.content.slice(0, 140).replace(/\s+/g, " ") : "";
+      const preview = parsed.content ? safeSlice(parsed.content, 0, 140).replace(/\s+/g, " ") : "";
       const ok = await confirmDialog("插入到公众号编辑器",
         "将把这条回复写回《" + (target.title || target.articleId) + "》：\n\n" +
         (parsed.title ? "新标题：" + parsed.title + "\n" : "") +
-        (parsed.digest ? "新摘要：" + parsed.digest.slice(0, 60) + (parsed.digest.length > 60 ? "…" : "") + "\n" : "") +
+        (parsed.digest ? "新摘要：" + safeSlice(parsed.digest, 0, 60) + (parsed.digest.length > 60 ? "…" : "") + "\n" : "") +
         (parsed.content ? "正文约 " + parsed.content.length + " 字符（替换当前正文，旧版本自动留档）\n预览：" + preview + "…\n\n" : "") +
         "确定写入？", "写入编辑器");
       if (!ok) return;
@@ -2177,7 +2178,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
       }
       const userMsg = parsed.find((m) => m.role === "user");
       const sid = await api.saveSession({
-        name: (userMsg?.content || "导入会话").replace(/\s+/g, " ").slice(0, 24),
+        name: safeSlice((userMsg?.content || "导入会话").replace(/\s+/g, " "), 0, 24),
         messages: parsed.map((m) => ({ role: m.role, content: String(m.content || "") })),
       });
       if (sid) refreshSessions();

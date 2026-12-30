@@ -23,6 +23,7 @@ import { buildHistory, withAttachRefs, withSegmentBreak } from "../chatChain.js"
 import { speakText, getVoiceConfig, onSpeechState, stopSpeak, resumeSpeak } from "../ttsUtil.js";
 import { nowClock } from "../timeFmt.js";
 import formatToolResult from "../formatToolResult.js";
+import { safeSlice } from "../safeText.js";
 import extractProducts from "../extractProducts.js";
 import { intentToRequest, readIntent } from "../intent.js";
 
@@ -231,7 +232,7 @@ export function useBackendChat({
             // 同 id 重复请求视为订阅同一作业，不会重复跑生成。
             stream_id: streamId,
             // 会话名（后端无人订阅时兜底落盘用）
-            session_name: (userText || "").replace(/\s+/g, " ").slice(0, 24) || undefined,
+            session_name: safeSlice((userText || "").replace(/\s+/g, " "), 0, 24) || undefined,
             // 网关会话 id（OpenCode Go/Zen 的 x-opencode-session）：每个会话稳定，
             // 供网关做路由/缓存亲和；与业务 session_id 解耦（后端不用于落盘）。
             gw_session: (gwSessionRef && gwSessionRef.current) || undefined,
@@ -299,7 +300,7 @@ export function useBackendChat({
               // 的共享对象，原地改会污染旧快照（isContinue 分支此前即如此）。
               const finishTools = (tools) => {
                 const out = [...(tools || [])];
-                const res = formatToolResult(result).slice(0, 8000);
+                const res = safeSlice(formatToolResult(result), 0, 8000);
                 const idx = findToolCard(out, { id, name, status: "running" });
                 if (idx >= 0) out[idx] = { ...out[idx], status: "done", result: res };
                 else out.push({ tool: name, result: res, status: "done", ...(id ? { id } : {}) });
@@ -661,7 +662,7 @@ export function useDataSources() {
                 tool: tc.function?.name || "?",
                 args,
                 status: "done",
-                result: hit >= 0 ? String(d.messages[hit].content || "").slice(0, 500) : "",
+                result: hit >= 0 ? safeSlice(String(d.messages[hit].content || ""), 0, 500) : "",
                 duration: "—",
                 ...(tc.id ? { id: tc.id } : {}),
               };
@@ -696,7 +697,7 @@ export function useDataSources() {
                 tool: mm.name || mm.tool_call_id || "tool",
                 args: {},
                 status: "done",
-                result: String(mm.content || "").slice(0, 500),
+                result: safeSlice(String(mm.content || ""), 0, 500),
                 duration: "—",
               });
             }

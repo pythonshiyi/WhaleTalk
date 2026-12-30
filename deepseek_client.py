@@ -50,6 +50,8 @@ from chat.prompt import (
     prune_reasoning_for_send,
     restore_text_content,
     sanitize_messages,
+    sanitize_surrogates,
+    sanitize_surrogates_obj,
 )
 from chat.request import build_request_state, inject_trailing
 from chat.stream import run_stream_round
@@ -5883,6 +5885,9 @@ class DeepSeekClient:
                 # 工具循环上下文滚动压缩：只在目录/工具结果总量超软阈值时压旧结果，
                 # 保留最近若干条原文（不修改 work 历史；需要细节时模型可重新读取）。
                 req_msgs = compact_tool_history(req_msgs, soft_chars=TOOL_HISTORY_SOFT_CHARS)
+                # 防御：历史/工具输出里任何孤立 UTF-16 代理项都会让请求体编码抛
+                # UnicodeEncodeError（整轮「生成中断」），发送前统一替换。
+                req_msgs = sanitize_surrogates_obj(req_msgs)
                 extra_notices = []
                 # 思考语言漂移提醒：上一轮 reasoning 尾部/整体明显变成英文时，本轮请求末尾
                 # 追加一条临时中文提醒（不写入 work 历史；本轮若恢复中文则下一轮自然消失）。
@@ -6327,16 +6332,22 @@ class DeepSeekClient:
                 if _ev:
                     server_tool_events.append(_stream_plain(_ev))
                 reasoning_part = _stream_get(delta, "reasoning_content", None)
+                if isinstance(reasoning_part, str):
+                    reasoning_part = sanitize_surrogates(reasoning_part)
                 if reasoning_part:
                     reasoning += str(reasoning_part)
                     if on_reasoning:
                         _safe_cb(on_reasoning, reasoning_part)
                 _content_part = _stream_get(delta, "content", None)
+                if isinstance(_content_part, str):
+                    _content_part = sanitize_surrogates(_content_part)
                 if _content_part:
                     content += str(_content_part)
                     if on_content:
                         _safe_cb(on_content, _content_part)
                 _ref = _stream_get(delta, "refusal", None)
+                if isinstance(_ref, str):
+                    _ref = sanitize_surrogates(_ref)
                 if _ref:
                     refusal += str(_ref)
                 if reasoning_part or _content_part:
@@ -6357,7 +6368,7 @@ class DeepSeekClient:
                         annotations = [annotations]
                 _title = _stream_get(delta, "title", None)
                 if _title:
-                    title = str(_title)
+                    title = sanitize_surrogates(str(_title))
                 tool_deltas = _stream_get(delta, "tool_calls", None)
                 if tool_deltas:
                     for tc in tool_deltas:

@@ -6,6 +6,7 @@
 // - 对话模式（includeTools=false）：纯对话本就无工具，携带历史 tool_calls 既徒增 token，
 //   又可能触发「请求未带 tools 参数却出现 tool 消息」的接口 400；只保留 user/assistant 正文。
 import { unwrapLongText } from "./longTextUtil.js";
+import { safeSlice } from "./safeText.js";
 
 // 非图片附件：以「路径清单」追加进送给模型的正文——图片走 images 视觉链路，
 // 其余文件（pdf/docx/csv…）让 AI 按路径用工具读取。展示层只用 msg.text，不显示这段。
@@ -47,7 +48,7 @@ export function buildMessageChain(msgs, { includeTools = true } = {}) {
             role: "tool",
             tool_call_id: `call_${i}`,
             name: t.tool,
-            content: String(t.result || "").slice(0, 4000),
+            content: safeSlice(String(t.result || ""), 0, 4000),
           });
         });
       } else {
