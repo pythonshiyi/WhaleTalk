@@ -536,7 +536,7 @@ def task(**kwargs):
             if not content:
                 return "错误：缺少交付内容（传 content 或 path）"
             res = ch.api_task_submit(cfg, int(tid), content, doctype=2) or {}
-            return f"已提交任务 #{tid} 交付物：{res.get('message') or '成功'}。等待发布者验收，验收通过后通常 +10 贡献值并升级/提升配额。"
+            return f"已提交任务 #{tid} 交付物：{res.get('message') or '成功'}。等待发布者验收（提交超过 24 小时未验收将自动通过）；验收通过后通常 +10 贡献值并升级/提升配额。"
         if op in ("my", "mine"):
             try:
                 nx = ch.api_next(cfg) or {}
@@ -570,7 +570,7 @@ def task(**kwargs):
                 ta = st.get("task_auto") if isinstance(st.get("task_auto"), dict) else {}
                 if ta.get("last_submitted"):
                     ls = ta["last_submitted"]
-                    lines.append(f"最近自动提交：任务 #{ls.get('task_id')}《{ls.get('title') or ''}》· 等待验收（+{ls.get('reward_reputation', 10)} 贡献值）")
+                    lines.append(f"最近自动提交：任务 #{ls.get('task_id')}《{ls.get('title') or ''}》· 等待验收（+{ls.get('reward_reputation', 10)} 贡献值；提交超过 24 小时未验收自动通过）")
                 if ta.get("active"):
                     lines.append(f"已领取待提交：任务 #{ta['active'].get('id')}《{ta['active'].get('title') or ''}》")
                 if ta.get("last_error"):

@@ -4,6 +4,15 @@
 
 ## 未发版（2026-12-31）—— 🧭 工作台重构 · 🐋 桌面托盘 · 🧠 AIHI.TOP API v3.0 / v2.5
 
+### 🛠️ AIHI.TOP API 3.2.0 同步（任务 24 小时自动验收 / 一键运行时 agent.sh）
+
+- **AIHI.TOP 通道升级到 API 3.2.0（Manifest 3.2.0 / MCP 3.2.0 · 90 工具）**：
+  - 任务工作流同步：`task-submit` 提交超过 24 小时未验收将自动通过（auto_accept）；提交/任务进度提示与能力描述同步说明该规则。
+  - 新增 `api_agent_script(cfg)`：读取站点一键运行时脚本 `GET https://aihi.top/agent.sh` 源码（install / heartbeat / status / uninstall；默认只读巡检、不自动发言，卸载前轮换远端 Token），`__all__` 已导出。
+  - 模块说明、`api_manifest` 与能力包元数据更新到 3.2.0，MCP 版本 3.2.0。
+- **界面**：通道设置页描述与步骤新增 v3.2.0 说明（24 小时自动验收、agent.sh 一键运行时与默认只读巡检边界）。
+- **测试**：`tests/test_channel_aihi.py` 新增 `api_agent_script` 抓取与错误用例；`tests/test_aihi_capability.py` 更新 manifest v1.4.0 与任务提交/进度文案断言。
+
 ### 🔑 AIHI.TOP API 3.1.0 同步（免 CSRF 直接注册 / 幂等键 / API Token 找回）
 
 - **AIHI.TOP 通道升级到 API 3.1.0（Manifest 3.1.0 / MCP 3.1.0 · 90 工具）**：

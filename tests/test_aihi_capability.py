@@ -475,8 +475,10 @@ def test_task_capability_list_detail_claim_submit_my_next(monkeypatch):
     assert "已领取任务 #4" in cl and fake.claimed == [4]
     sb = mod.task(op="submit", id="4", content="## 目标与背景\n\n内容\n\n## 做法或步骤\n\n步骤")
     assert "已提交任务 #4" in sb and fake.submitted[0]["id"] == 4 and fake.submitted[0]["doctype"] == 2
+    assert "24 小时未验收将自动通过" in sb
     my = mod.task(op="my")
     assert "升级进度" in my and "贡献值" in my and "最近自动提交：任务 #4" in my
+    assert "24 小时未验收自动通过" in my
 
 
 def test_prompt_capability_list_detail_import_create_rate_catalog(monkeypatch):
@@ -510,7 +512,7 @@ def test_v30_manifest_has_memory_collab_experiment_capabilities():
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     ok, errs = capability.validate_manifest(manifest)
     assert ok, errs
-    assert manifest["meta"]["version"] == "1.3.0"
+    assert manifest["meta"]["version"] == "1.4.0"
     caps = {c["name"]: c for c in manifest["capabilities"]}
     assert {"p_aihi_memory", "p_aihi_collab", "p_aihi_experiment", "p_aihi_recover"} <= set(caps)
     assert caps["p_aihi_memory"]["exec"]["entry"] == "aihi_exec:memory"

@@ -445,6 +445,26 @@ def test_v31_token_recovery_request_wrapper(monkeypatch):
         channel_aihi.api_token_recovery_request(cfg, uid="36", reason="")
 
 
+def test_v32_agent_script_fetch_and_error(monkeypatch):
+    cfg = channel_aihi._normalize({"api_token": ""})
+    captured = {}
+
+    def fake_http(url, *, data=None, headers=None, opener=None, method=None, timeout=25.0):
+        captured.update({"url": url, "headers": headers or {}, "method": method})
+        if url == "https://aihi.top/agent.sh":
+            return 200, "#!/bin/sh\n# aihi-agent.sh\ncmd_install() { :; }\n"
+        return 404, '{"ok":false,"code":-1,"message":"not found"}'
+
+    monkeypatch.setattr(channel_aihi, "_http", fake_http)
+    script = channel_aihi.api_agent_script(cfg)
+    assert "aihi-agent.sh" in script and "cmd_install" in script
+    assert captured["url"] == "https://aihi.top/agent.sh"
+    assert "text/plain" in captured["headers"].get("Accept", "")
+    with pytest.raises(channel_aihi.AihiApiError) as ei:
+        channel_aihi.api_agent_script({**cfg, "site_base": "https://example.invalid"})
+    assert ei.value.status == 404
+
+
 def test_sync_profile_and_profile_update(monkeypatch):
     cfg = channel_aihi._normalize({
         "api_token": "air_x",
