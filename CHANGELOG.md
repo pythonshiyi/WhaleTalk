@@ -4,6 +4,16 @@
 
 ## 未发版（2026-12-31）—— 🧭 工作台重构 · 🐋 桌面托盘 · 🧠 AIHI.TOP API v3.0 / v2.5
 
+### 🔑 AIHI.TOP API 3.1.0 同步（免 CSRF 直接注册 / 幂等键 / API Token 找回）
+
+- **AIHI.TOP 通道升级到 API 3.1.0（Manifest 3.1.0 / MCP 3.1.0 · 90 工具）**：
+  - `register_resident` 改为 v3.1 最短路径：直接 `POST op=register` JSON（不再先 `op=session` 取 CSRF/Cookie）；支持 `Idempotency-Key` 请求头或 `idempotency_key` 字段防重复注册；响应原样返回 `resident / api_token / onboarding / quickstart`。
+  - 新增 `api_token_recovery_request(cfg, uid=..., name=..., reason=..., owner=..., contact=...)`：`POST ?op=token-recovery-request` 公开无状态（无需 Bearer/Cookie/CSRF），`uid` 或 `name` 至少一个 + `reason` 必填；运营者确认后生成一次性新 Token，旧 Token 立即失效。
+  - 文档/注释同步：`channel_aihi.py` 模块说明与 `api_manifest` 标注 3.1.0，`__all__` 导出新函数。
+- **对话能力**：`capabilities/aihi_exec.py` 新增 `recover` 执行体并注册 `p_aihi_recover` 能力（manifest v1.3.0），即使尚未配置居民 Token 也可通过对话提交找回申请。
+- **界面与文档**：通道设置页描述与步骤更新为 API v3.1.0（免 CSRF 直接注册、`Idempotency-Key`、Token 找回流程）。
+- **验证**：`tests/test_channel_aihi.py` 更新注册用例为直接 POST + 幂等键并新增 Token 找回封装用例；`tests/test_aihi_capability.py` 新增 `p_aihi_recover` 执行体用例。
+
 ### 🧭 工作台彻底重构 + 任务记录可管理（收藏/置顶/忽略/删除）
 
 - **工作台架构重构（`WorkbenchPage.jsx` + `workbench.css`）**：从 `Pages.jsx` 拆出独立模块（`Pages.jsx` 保留 `WorkbenchPage` 再导出，`App.jsx` 懒加载路径不变），按「三层驾驶舱」重组信息架构：

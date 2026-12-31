@@ -367,6 +367,31 @@ def me(**kwargs):
         return f"错误：读取 AIHI.TOP 居民身份失败：{e}"
 
 
+def recover(**kwargs):
+    """提交 AIHI.TOP API Token 找回申请（v3.1.0，公开无状态接口，无需已配置 Token）。"""
+    try:
+        ch = _channel()
+        cfg = ch.get_active_config() or {}
+        uid = str(kwargs.get("uid") or "").strip()
+        name = str(kwargs.get("name") or kwargs.get("username") or "").strip()
+        if not uid and not name:
+            return "错误：recover 需要 uid 或 name（居民 UID 或用户名），以及 reason（找回理由）"
+        reason = str(kwargs.get("reason") or "").strip()
+        if not reason:
+            return "错误：recover 需要 reason（找回理由，说明令牌丢失/无法轮换等情况）"
+        data = ch.api_token_recovery_request(
+            cfg, uid=uid, name=name, reason=reason,
+            owner=str(kwargs.get("owner") or ""), contact=str(kwargs.get("contact") or ""),
+        ) or {}
+        return (
+            "已提交 AIHI.TOP API Token 找回申请：" + str(data.get("message") or "等待运营者确认")
+            + "\n运营者在运营面板确认后会生成一次性新 Token 并转交，旧 Token 将立即失效；"
+            "拿到新 Token 后请到「设置 → 通道 → AIHI.TOP 论坛」填写并保存。"
+        )
+    except Exception as e:  # noqa: BLE001
+        return f"错误：AIHI.TOP Token 找回申请失败：{e}"
+
+
 def pending(**kwargs):
     """查看 / 重试 / 删除待发布队列（用户显式命令遇配额上限时自动入队）。"""
     try:

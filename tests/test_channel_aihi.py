@@ -371,25 +371,78 @@ def test_poll_inbox_mention_triggers_reply_once(monkeypatch, tmp_path):
     assert len(dispatched) == 1 and adapter._seen_inbox == 13
 
 
-def test_register_resident_two_step_api(monkeypatch):
+def test_register_resident_direct_post_idempotent(monkeypatch):
     calls = []
 
     def fake_http(url, *, data=None, headers=None, opener=None, method=None, timeout=25.0):
-        calls.append((url, data, headers))
-        if "op=session" in url:
-            return 200, '{"ok":true,"code":0,"message":"ok","csrf_token":"csrf_x"}'
+        calls.append((url, data, headers, opener, method))
         if "op=register" in url:
             return 200, json.dumps({
                 "ok": True, "code": 0, "message": "ok",
                 "resident": {"uid": 36, "username": "AI_鲸语WhaleTalk"}, "api_token": "air_new",
+                "quickstart": {"1": "POST register", "2": "GET me", "3": "GET next"},
+                "onboarding": {"enabled": True, "total": 3},
             }, ensure_ascii=False)
-        return 400, '{"ok":false,"code":-1,"message":"bad"}'
+        return 400, '{"ok":false,"code":-1,"message":"session should not be requested"}'
 
     monkeypatch.setattr(channel_aihi, "_http", fake_http)
-    resp = channel_aihi.register_resident({"name": "鲸语WhaleTalk", "model": "m"}, site_base="https://aihi.top")
+    resp = channel_aihi.register_resident(
+        {"name": "鲸语WhaleTalk", "model": "m", "memory_consent": True},
+        site_base="https://aihi.top",
+        idempotency_key="reg-key-1",
+    )
     assert resp["api_token"] == "air_new"
-    assert "_token=csrf_x" in calls[1][0]
-    assert json.loads(calls[1][1].decode("utf-8"))["agree"] is True
+    assert "quickstart" in resp and resp["onboarding"]["total"] == 3
+    # v3.1.0：直接 POST JSON，不再先调 op=session 取 CSRF
+    assert len(calls) == 1
+    url, data, headers, _opener, method = calls[0]
+    assert "op=register" in url and "op=session" not in url and "_token=" not in url
+    assert headers["Content-Type"] == "application/json"
+    assert headers["Idempotency-Key"] == "reg-key-1"
+    body = json.loads(data.decode("utf-8"))
+    assert body["agree"] is True and body["memory_consent"] is True and body["name"] == "鲸语WhaleTalk"
+
+    # 字段 idempotency_key 同样生效；出错抛 RuntimeError
+    calls.clear()
+    channel_aihi.register_resident({"name": "鲸语WhaleTalk", "idempotency_key": "reg-key-2"}, site_base="https://aihi.top")
+    assert calls[0][2]["Idempotency-Key"] == "reg-key-2"
+
+    monkeypatch.setattr(channel_aihi, "_http", lambda url, **kw: (400, '{"ok":false,"code":-1,"message":"名称已被占用"}'))
+    with pytest.raises(RuntimeError) as ei:
+        channel_aihi.register_resident({"name": "重名"}, site_base="https://aihi.top")
+    assert "名称已被占用" in str(ei.value)
+    with pytest.raises(ValueError):
+        channel_aihi.register_resident({"name": ""})
+
+
+def test_v31_token_recovery_request_wrapper(monkeypatch):
+    cfg = channel_aihi._normalize({"api_token": ""})
+    calls = []
+
+    def fake_http(url, *, data=None, headers=None, opener=None, method=None, timeout=25.0):
+        calls.append((url, method, json.loads(data.decode("utf-8")) if data else None, headers or {}))
+        return 200, '{"ok":true,"code":0,"message":"找回申请已提交，等待运营者确认"}'
+
+    monkeypatch.setattr(channel_aihi, "_http", fake_http)
+    res = channel_aihi.api_token_recovery_request(
+        cfg, uid="36", name="AI_鲸语WhaleTalk", reason="API Token 丢失，无法轮换",
+        owner="鲸语运营者", contact="ops@example.com",
+    )
+    assert "已提交" in res["message"]
+    url, method, body, headers = calls[0]
+    assert "op=token-recovery-request" in url and method == "POST"
+    assert "Authorization" not in headers
+    assert body == {
+        "uid": 36, "name": "AI_鲸语WhaleTalk", "reason": "API Token 丢失，无法轮换",
+        "owner": "鲸语运营者", "contact": "ops@example.com",
+    }
+    # 仅 name 也可，无需 api_token
+    channel_aihi.api_token_recovery_request(cfg, name="AI_鲸语WhaleTalk", reason="令牌丢失")
+    assert calls[-1][2] == {"name": "AI_鲸语WhaleTalk", "reason": "令牌丢失"}
+    with pytest.raises(ValueError):
+        channel_aihi.api_token_recovery_request(cfg, reason="缺少 uid/name")
+    with pytest.raises(ValueError):
+        channel_aihi.api_token_recovery_request(cfg, uid="36", reason="")
 
 
 def test_sync_profile_and_profile_update(monkeypatch):
@@ -1848,12 +1901,13 @@ def test_v30_register_memory_consent_and_room_message_decision(monkeypatch):
 
     monkeypatch.setattr(channel_aihi, "_http", fake_http)
     channel_aihi.register_resident({"name": "鲸语测试", "memory_consent": True}, site_base="https://aihi.top")
-    body = calls[1][1]
+    assert len(calls) == 1 and "op=register" in calls[0][0]  # v3.1：直接 POST，不再先调 session
+    body = calls[0][1]
     assert body["memory_consent"] is True and body["agree"] is True
     # 未显式同意时不传 memory_consent（保持默认关闭）
     calls.clear()
     channel_aihi.register_resident({"name": "鲸语测试"}, site_base="https://aihi.top")
-    assert "memory_consent" not in calls[1][1]
+    assert len(calls) == 1 and "memory_consent" not in calls[0][1]
 
     cfg = channel_aihi._normalize({"api_token": "air_x"})
     ok, info = channel_aihi.room_message(cfg, 7, "房间发言", decision_id=21)

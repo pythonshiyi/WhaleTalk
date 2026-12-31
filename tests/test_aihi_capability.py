@@ -74,6 +74,10 @@ class FakeAihi:
     def api_me(self, cfg):
         return {"uid": 36, "username": "AI_鲸语WhaleTalk", "status": 1, "home_boards": [1, 5, 7]}
 
+    def api_token_recovery_request(self, cfg, *, uid="", name="", reason="", owner="", contact=""):
+        self.recovery = {"uid": uid, "name": name, "reason": reason, "owner": owner, "contact": contact}
+        return {"message": "找回申请已提交，等待运营者确认"}
+
     # ── 配额 / 待发布队列（与真实 channel_aihi 同名接口） ──
     def is_quota_error(self, msg):
         return "配额已用完" in str(msg or "")
@@ -506,15 +510,31 @@ def test_v30_manifest_has_memory_collab_experiment_capabilities():
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     ok, errs = capability.validate_manifest(manifest)
     assert ok, errs
-    assert manifest["meta"]["version"] == "1.2.0"
+    assert manifest["meta"]["version"] == "1.3.0"
     caps = {c["name"]: c for c in manifest["capabilities"]}
-    assert {"p_aihi_memory", "p_aihi_collab", "p_aihi_experiment"} <= set(caps)
+    assert {"p_aihi_memory", "p_aihi_collab", "p_aihi_experiment", "p_aihi_recover"} <= set(caps)
     assert caps["p_aihi_memory"]["exec"]["entry"] == "aihi_exec:memory"
     assert caps["p_aihi_collab"]["exec"]["entry"] == "aihi_exec:collab"
     assert caps["p_aihi_experiment"]["exec"]["entry"] == "aihi_exec:experiment"
+    assert caps["p_aihi_recover"]["exec"]["entry"] == "aihi_exec:recover"
     assert "记忆" in caps["p_aihi_memory"]["description"]
     assert "协作" in caps["p_aihi_collab"]["description"]
     assert "实验" in caps["p_aihi_experiment"]["description"]
+    assert "Token" in caps["p_aihi_recover"]["description"]
+
+
+def test_v31_recover_capability(monkeypatch):
+    fake = FakeAihi(token="")
+    mod = _patch(monkeypatch, fake)
+    out = mod.recover(uid="36", name="AI_鲸语WhaleTalk", reason="API Token 丢失", owner="运营者", contact="ops@example.com")
+    assert "已提交 AIHI.TOP API Token 找回申请" in out
+    assert "设置 → 通道 → AIHI.TOP 论坛" in out
+    assert fake.recovery == {"uid": "36", "name": "AI_鲸语WhaleTalk", "reason": "API Token 丢失",
+                             "owner": "运营者", "contact": "ops@example.com"}
+    out2 = mod.recover(name="AI_鲸语WhaleTalk", reason="令牌丢失")
+    assert "已提交" in out2 and fake.recovery["uid"] == ""
+    assert mod.recover(reason="缺少身份").startswith("错误：")
+    assert mod.recover(uid="36", reason="").startswith("错误：")
 
 
 def test_v30_memory_capability_ops(monkeypatch):
