@@ -66,11 +66,17 @@ import toolkit
 API_VERSION = "whaletalk.tool/1"
 NAME_PREFIX = "p_"
 FAIL_PREFIX = "错误"
-DEFAULT_TIMEOUT = 60.0
-MAX_TIMEOUT = 3600.0        # 上限放宽到 1 小时：MV 成片这类长任务的声明不该被静默压到 600s
-DEFAULT_MAX_CHARS = 20000
-BREAKER_FAILS = 3           # 连续失败多少次进入熔断
-BREAKER_COOLDOWN = 60.0     # 熔断冷却秒数
+def _env_int(name, default):
+    try:
+        return int(os.environ.get("WHALETALK_" + name, str(default)) or 0)
+    except Exception:
+        return default
+
+DEFAULT_TIMEOUT = float(_env_int("CAPABILITY_DEFAULT_TIMEOUT", 0))  # 0 = 不限
+MAX_TIMEOUT = float(_env_int("CAPABILITY_MAX_TIMEOUT", 0))          # 0 = 不限
+DEFAULT_MAX_CHARS = _env_int("CAPABILITY_MAX_CHARS", 0)             # 0 = 不限
+BREAKER_FAILS = _env_int("CAPABILITY_BREAKER_FAILS", 0)             # 0 = 关闭熔断
+BREAKER_COOLDOWN = float(_env_int("CAPABILITY_BREAKER_COOLDOWN", 60))
 EXEC_TYPES = ("http", "python", "builtin_ref", "cli", "mcp", "plugin")
 LEGACY_GROUP = "🧩 扩展能力"   # 旧插件迁移时的默认分组（能力地图里要有位置）
 _BUILTIN_DIR = ""   # 仓库内 capabilities/（随包分发，不可卸载）
@@ -158,11 +164,14 @@ def _norm_perms(perms) -> dict:
 def _norm_budget(budget) -> dict:
     b = budget if isinstance(budget, dict) else {}
     try:
-        timeout = float(b.get("timeout") or DEFAULT_TIMEOUT)
+        timeout = float(b.get("timeout") if b.get("timeout") is not None else DEFAULT_TIMEOUT)
     except (TypeError, ValueError):
         timeout = DEFAULT_TIMEOUT
+    timeout = max(0.0, timeout)
+    if MAX_TIMEOUT > 0:
+        timeout = min(timeout, MAX_TIMEOUT)
     return {
-        "timeout": max(1.0, min(timeout, MAX_TIMEOUT)),
+        "timeout": timeout,
         "idempotent": bool(b.get("idempotent", True)),
         "write": bool(b.get("write", False)),
     }
@@ -292,7 +301,7 @@ def _exec_http(spec: dict, args: dict, timeout: float) -> str:
         data = json.dumps(args, ensure_ascii=False).encode("utf-8")
         headers.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=(timeout if timeout and timeout > 0 else None)) as resp:
         raw = resp.read()
     try:
         text = raw.decode("utf-8")
@@ -340,7 +349,7 @@ def _exec_cli(ex: dict, args: dict, timeout: float) -> str:
         if not allowed:
             return _fail(reason or "命令被权限策略拒绝")
     try:
-        proc = subprocess.run(argv, capture_output=True, timeout=timeout, text=True,
+        proc = subprocess.run(argv, capture_output=True, timeout=(timeout if timeout and timeout > 0 else None), text=True,
                               encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return _fail(f"命令不存在：{cmd}")
@@ -367,7 +376,7 @@ def _exec_mcp(ex: dict, args: dict, timeout: float) -> str:
     tool = str(ex.get("tool") or "").strip()
     if not tool:
         return _fail("exec.tool 为空")
-    return mcp_client.call_tool(server, tool, args, timeout=max(5.0, float(timeout)))
+    return mcp_client.call_tool(server, tool, args, timeout=(float(timeout) if timeout and timeout > 0 else 0))
 
 
 def _exec_plugin(ex: dict, args: dict, timeout: float) -> str:
@@ -506,15 +515,19 @@ def _state_of(name: str, epoch: int):
 def _guard(name: str, spec: dict, epoch: int):
     """返回带守卫的执行体（注册进 toolkit 的那个函数）。"""
     budget = spec.get("budget") or {}
-    timeout = float(budget.get("timeout") or DEFAULT_TIMEOUT)
-    max_chars = int((spec.get("io") or {}).get("max_chars") or DEFAULT_MAX_CHARS)
+    timeout = float(budget.get("timeout") if budget.get("timeout") is not None else DEFAULT_TIMEOUT)
+    timeout = max(0.0, timeout)
+    if MAX_TIMEOUT > 0:
+        timeout = min(timeout, MAX_TIMEOUT)
+    _raw_max = (spec.get("io") or {}).get("max_chars")
+    max_chars = DEFAULT_MAX_CHARS if _raw_max is None else int(_raw_max)
 
     def run(**kwargs):
         st = _state_of(name, epoch)
         if st is None:
             return _fail(f"能力 {name} 已卸载（本次调用来自过期句柄）")
         with _lock:
-            if st["breaker_until"] and _now() < st["breaker_until"]:
+            if BREAKER_FAILS > 0 and st["breaker_until"] and _now() < st["breaker_until"]:
                 left = int(st["breaker_until"] - _now())
                 return _fail(f"能力 {name} 已熔断（连续失败 {st['fails']} 次），约 {left}s 后自动恢复")
             st["calls"] += 1
@@ -538,19 +551,19 @@ def _guard(name: str, spec: dict, epoch: int):
             elif etype == "mcp":
                 fut = _POOL.submit(_exec_mcp, spec["exec"], kwargs, timeout)
                 try:
-                    out = fut.result(timeout=timeout)
+                    out = fut.result(timeout=None if timeout <= 0 else timeout)
                 except FutureTimeout as e:
                     raise CapabilityTimeout(f"执行超时（>{timeout:.0f}s）") from e
             elif etype == "plugin":
                 fut = _POOL.submit(_exec_plugin, spec["exec"], kwargs, timeout)
                 try:
-                    out = fut.result(timeout=timeout)
+                    out = fut.result(timeout=None if timeout <= 0 else timeout)
                 except FutureTimeout as e:
                     raise CapabilityTimeout(f"执行超时（>{timeout:.0f}s）") from e
             else:
                 fut = _POOL.submit(_exec_python, spec, kwargs, {"base_dir": st.get("base_dir")})
                 try:
-                    out = fut.result(timeout=timeout)
+                    out = fut.result(timeout=None if timeout <= 0 else timeout)
                 except FutureTimeout as e:
                     raise CapabilityTimeout(f"执行超时（>{timeout:.0f}s）") from e
             ok = not str(out).startswith(FAIL_PREFIX)
@@ -564,7 +577,7 @@ def _guard(name: str, spec: dict, epoch: int):
                             f"能力 {name} 执行异常", critical=False)
         dur = _now() - t0
         text = "" if out is None else str(out)
-        if len(text) > max_chars:
+        if max_chars > 0 and len(text) > max_chars:
             text = text[:max_chars] + f"\n…（输出已截断，共 {len(text)} 字符，上限 {max_chars}）"
         with _lock:
             st["total_ms"] += dur * 1000.0
@@ -576,7 +589,7 @@ def _guard(name: str, spec: dict, epoch: int):
                 st["fail"] += 1
                 st["fails"] += 1
                 st["last_error"] = text[:200]
-                if st["fails"] >= BREAKER_FAILS:
+                if BREAKER_FAILS > 0 and st["fails"] >= BREAKER_FAILS:
                     st["breaker_until"] = _now() + BREAKER_COOLDOWN
         return text
 

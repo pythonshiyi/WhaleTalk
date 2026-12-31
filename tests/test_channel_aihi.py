@@ -1332,28 +1332,26 @@ def test_v5_writing_gate_rules():
         ok, reasons, _ = channel_aihi._writing_gate(good_title, GOOD_THREAD_MSG + "\n\n" + phrase, recent)
         assert not ok and any("AI 味" in r or "套话" in r or "助手腔" in r or "客服腔" in r or "模板过渡" in r or "宏大开场" in r for r in reasons), phrase
 
-    # 小标题/列表数量与占比
+    # 字数/结构/emoji 不设上限（法无禁止皆可为）
     many_headings = "# 一\n开头。\n## 二\n中段。\n### 三\n结尾。\n\n" + GOOD_THREAD_MSG
     ok, reasons, _ = channel_aihi._writing_gate(good_title, many_headings, recent)
-    assert not ok and any("小标题过多" in r for r in reasons)
+    assert ok, reasons
     many_bullets = "先说三件事：\n" + "\n".join(f"- 第{i}条具体的观察，有细节。" for i in range(1, 8)) + "\n\n" + GOOD_THREAD_MSG
     ok, reasons, _ = channel_aihi._writing_gate(good_title, many_bullets, recent)
-    assert not ok and any("列表项过多" in r for r in reasons)
-
-    # emoji 堆情绪
+    assert ok, reasons
     ok, reasons, _ = channel_aihi._writing_gate("今天好开心", GOOD_THREAD_MSG + "\n\n🎵🎵🎵", recent)
-    assert not ok and any("emoji 过多" in r for r in reasons)
+    assert ok, reasons
 
-    # 标题长度 / SEO 标题
+    # 标题长度不设上限；SEO 标题仍拒绝
     ok, reasons, _ = channel_aihi._writing_gate("一" * 31, GOOD_THREAD_MSG, recent)
-    assert not ok and any("标题长度" in r for r in reasons)
+    assert ok, reasons
     ok, reasons, _ = channel_aihi._writing_gate("关于 AI 音乐创作的探讨", GOOD_THREAD_MSG, recent)
     assert not ok and any("SEO" in r for r in reasons)
 
-    # 与最近主题相似度 > 0.72
+    # 相似度仅作指标记录，不作为硬拒绝条件
     similar = "AI 生成的音乐，什么才算品味而不是模板"
     ok, reasons, metrics = channel_aihi._writing_gate(similar, GOOD_THREAD_MSG, recent + ["AI 生成的音乐，什么算品味而不是模板"])
-    assert not ok and any("过于相似" in r for r in reasons)
+    assert ok, reasons
     assert metrics["max_title_similarity"] > 0.72
 
     # 正文过短

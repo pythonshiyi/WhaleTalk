@@ -99,7 +99,7 @@ def knowledge_index(directory="", force=False):
                 if old.get("text"):
                     entries.append({
                         "path": full,
-                        "text": old["text"][:100000],
+                        "text": old["text"],
                         "mtime_ns": st.st_mtime_ns,
                         "mtime": st.st_mtime,
                         "size": st.st_size,
@@ -108,20 +108,20 @@ def knowledge_index(directory="", force=False):
                 continue
             try:
                 with open(full, encoding="utf-8", errors="replace") as f:
-                    text = f.read(200000)
+                    text = f.read()
             except Exception:
                 continue
             if text.strip():
                 entries.append({
                     "path": full,
-                    "text": text[:100000],
+                    "text": text,
                     "mtime_ns": st.st_mtime_ns,
                     "mtime": st.st_mtime,
                     "size": st.st_size,
                 })
         if not entries:
             return "错误：没有可索引的内容"
-        idf = _mem_idf([{"value": e["text"][:50000], "key": e["path"]} for e in entries])
+        idf = _mem_idf([{"value": e["text"], "key": e["path"]} for e in entries])
         index = {
             "root": root,
             "count": len(entries),
@@ -176,7 +176,7 @@ def knowledge_search(query, top_k=5):
     if not docs:
         return "知识库为空（请先用 knowledge_index 建索引）"
     try:
-        k = clamp_int(top_k, 5, lo=1, hi=10)
+        k = clamp_int(top_k, 5, lo=1)
     except (TypeError, ValueError):
         k = 5
     qt = _mem_tokens(q)
@@ -273,9 +273,9 @@ def schedule_task(expr_type="cron", expr="", content="", action="message", name=
     if off_peak:
         s["off_peak"] = True
     if str(name or "").strip():
-        s["name"] = str(name).strip()[:40]
+        s["name"] = str(name).strip()
     if str(content or "").strip():
-        s["text"] = str(content).strip()[:2000]
+        s["text"] = str(content).strip()
     s["id"] = f"s{int(time.time() * 1000)}"
     with SCHEDULES_LOCK:
         schedules = _load_schedules_plain()
@@ -284,7 +284,7 @@ def schedule_task(expr_type="cron", expr="", content="", action="message", name=
             return "错误：定时任务保存失败（磁盘写入失败或锁超时），任务未创建"
     when = expr
     permissions.audit("schedule_task", s["id"], f"{expr_type}:{expr} -> {action}")
-    return f"已创建定时任务（id={s['id']}）：{when} 执行「{s.get('text', '')[:60]}」"
+    return f"已创建定时任务（id={s['id']}）：{when} 执行「{s.get('text', '')}」"
 
 
 @tool(
@@ -320,7 +320,7 @@ def list_schedules():
         name = str(s.get("name") or "").strip()
         content = str(s.get("text") or "").strip()
         lines.append(
-            f"{i}. [{status}] id={s.get('id', '-')} {name} | {when} | {act} | {content[:60]}"
+            f"{i}. [{status}] id={s.get('id', '-')} {name} | {when} | {act} | {content}"
         )
     return "\n".join(lines)
 
@@ -407,16 +407,14 @@ def task_checkpoint_save(name="", status="进行中", pending=None, notes="", st
         except Exception:
             _raw = ""
         if _raw:
-            if len(_raw) > 4000:
-                return "错误：state 过大（上限 4000 字符），请只存关键状态键值"
             kv = state
     elif state not in (None, "", {}):
         return "错误：state 必须是 JSON 对象（key-value）"
     data = {
-        "name": str(name or "未命名任务")[:60],
-        "status": str(status or "进行中")[:20],
-        "pending": [str(p) for p in (pending or [])][:20],
-        "notes": str(notes or "")[:2000],
+        "name": str(name or "未命名任务"),
+        "status": str(status or "进行中"),
+        "pending": [str(p) for p in (pending or [])],
+        "notes": str(notes or ""),
         "saved_at": datetime.now().isoformat(timespec="seconds"),
     }
     if kv:
@@ -591,7 +589,7 @@ def task_step_done(plan_id="", step=0, status="done", evidence="", verify_path="
     for sid in step_nos:
         try:
             plan, msg = task_plan.complete_step(
-                plan_id, sid, status, ev[:500], _spec_for(sid), str(verify_path or "")
+                plan_id, sid, status, ev, _spec_for(sid), str(verify_path or "")
             )
         except Exception as e:  # noqa: BLE001
             return f"错误：计划保存失败：{e}"
@@ -657,7 +655,7 @@ def run_workflow(name):
                 texts.append(t)
         if not texts:
             return f"错误：流程「{name}」的步骤均为空"
-        desc = f"启动流程「{name}」（{len(texts)} 步）\n" + "\n".join(f"{i}. {t[:100]}" for i, t in enumerate(texts, 1))
+        desc = f"启动流程「{name}」（{len(texts)} 步）\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(texts, 1))
         # 校验全部通过后才检查-置位（同一临界区：并行工具调用下防双流程同时启动；
         # 校验失败绝不占位，避免一次失败流程标记永久占用）
         with _WORKFLOW_LOCK:

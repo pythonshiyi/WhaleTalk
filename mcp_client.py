@@ -93,7 +93,7 @@ def manifest_for_server(server: dict, tools) -> dict:
             "phrases": f"调用外部 MCP 工具 {tool_name}",
             "preactivate": [(name.lower(), tool_name.lower())],
             "budget": {"timeout": 60, "write": False},
-            "io": {"max_chars": 20000},
+            "io": {"max_chars": 0},
         })
     return {"api": "whaletalk.tool/1", "meta": {"name": f"MCP: {name}"}, "capabilities": caps}
 

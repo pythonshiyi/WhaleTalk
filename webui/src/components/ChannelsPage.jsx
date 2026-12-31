@@ -154,7 +154,7 @@ const emptyCfg = (ch) => {
     enabled: false,
     default_persona_id: "",
     allowed_users: [],
-    max_reply_chars: 1200,
+    max_reply_chars: 0,
     rate_limit_per_minute: 10,
     quiet_hours: "",
   };
@@ -353,7 +353,7 @@ function ChannelPanel({ ch, personas, onOpenSession }) {
       enabled: cfg.enabled,
       default_persona_id: cfg.default_persona_id || "",
       allowed_users: usersText,
-      max_reply_chars: Number(cfg.max_reply_chars) || 1200,
+      max_reply_chars: Number.isFinite(Number(cfg.max_reply_chars)) ? Math.max(0, Number(cfg.max_reply_chars)) : 0,
       rate_limit_per_minute: Number(cfg.rate_limit_per_minute) || 10,
       quiet_hours: cfg.quiet_hours || "",
     };
@@ -480,8 +480,8 @@ function ChannelPanel({ ch, personas, onOpenSession }) {
           <div className="pm-form">
             <div className="pm-row">
               <div className="pm-field">
-                <label>单条回复上限（字符）</label>
-                <input className="set-select" value={cfg.max_reply_chars || ""} placeholder="1200"
+                <label>单条回复上限（字符，0=不限）</label>
+                <input className="set-select" value={cfg.max_reply_chars ?? ""} placeholder="0"
                   onChange={(e) => setCfg((s) => ({ ...s, max_reply_chars: e.target.value }))} />
               </div>
               <div className="pm-field">

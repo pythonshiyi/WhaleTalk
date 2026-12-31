@@ -168,7 +168,7 @@ TASK_QUALITY_CODING = (
 # 按需追加：长任务后台化
 TASK_QUALITY_LONGRUN = (
     "[长任务]\n"
-    "14 预计超 1 分钟的（渲染/编译/下载/训练/批量/起服务）可用 process(action=\"start\") 后台起，再用 process(action=\"list\") 轮询。run_python 上限 60s、run_command 120s，超时会杀整个进程树，切小块也救不回来。"
+    "14 预计较久的（渲染/编译/下载/训练/批量/起服务）可用 process(action=\"start\") 后台起，再用 process(action=\"list\") 轮询。同步执行默认不设超时/输出上限（可由环境变量配置），超时会杀整个进程树。"
 )
 
 # 触发词：判断「本任务是编码类 / 长任务」用。
@@ -456,9 +456,9 @@ DEFAULT_CONFIG = {
     "privacy_mode": False,
     "check_update": True,  # 初始自动检测 GitHub Releases 更新
     "welcomed": False,
-    "max_tool_rounds": 24,  # 单条消息工具轮数上限：默认 24 轮；0 = 不限（需 max_tool_rounds_explicit=true）
-    "max_tool_rounds_explicit": False,  # 用户是否显式改过轮数上限（区分历史默认 0 与主动不限）
-    "coding_max_tool_rounds": 64,  # 编码任务默认轮次上限（未显式改过 max_tool_rounds 时生效）
+"max_tool_rounds": 0,  # 单条消息工具轮数上限：0 = 不限（默认）
+"max_tool_rounds_explicit": True,  # 用户是否显式改过轮数上限
+"coding_max_tool_rounds": 0,  # 编码任务默认轮次上限：0 = 不限
     "task_plan_enabled": False,  # 默认不自动建任务计划（实测计划步骤验收开销大、未提升通过率）；需要时设 true 或 WHALETALK_TASK_PLAN=1
     "monthly_budget": 0.0,
     "block_on_budget": False,

@@ -727,7 +727,10 @@ def _auto_effort(work):
     return "none"
 
 
-FETCH_URL_MAX_CHARS = 500000
+try:
+    FETCH_URL_MAX_CHARS = int(os.environ.get("WHALETALK_FETCH_URL_MAX_CHARS", "0") or 0)
+except Exception:
+    FETCH_URL_MAX_CHARS = 0  # 0 = 不限
 
 
 JSON_HINT_MESSAGE = (
@@ -871,10 +874,11 @@ _EXTERNAL_SOURCE_TOOLS = {
 
 
 def _fetch_url_raw(url, headers=None, timeout=None):
-    """抓取 URL 原始文本（SSRF 逐跳校验 + 500KB 截断 + 统一编码解码）。
+    """抓取 URL 原始文本（SSRF 逐跳校验 + 可选长度上限 + 统一编码解码）。
 
     headers：可选附加/覆盖请求头（web_crawl 的 request.user_agent 经此生效）；
     timeout：可选单次请求超时秒数（默认 FETCH_URL_TIMEOUT，夹在 1–120s）。
+    FETCH_URL_MAX_CHARS<=0（默认）时不截断。
     """
     err = _safe_url(url)
     if err:
@@ -893,15 +897,16 @@ def _fetch_url_raw(url, headers=None, timeout=None):
             resp.raise_for_status()
             raw = b""
             truncated = False
+            cap = int(FETCH_URL_MAX_CHARS or 0)
             for chunk in resp.iter_bytes(64 * 1024):
                 raw += chunk
-                if len(raw) >= FETCH_URL_MAX_CHARS * 3:  # UTF-8 中文 1 字 3 字节
+                if cap > 0 and len(raw) >= cap * 3:  # UTF-8 中文 1 字 3 字节
                     truncated = True
                     break  # 提前断开，连接随 with 释放
         from net_utils import decode_bytes
         text = decode_bytes(raw, resp.headers.get("content-type") or "")
         if truncated:
-            text = text[:FETCH_URL_MAX_CHARS] + "\n[内容较大，已截断前 500KB]"
+            text = text[:cap] + f"\n[内容较大，已截断前 {cap} 字符]"
         return text
     except Exception as e:
         return f"错误：{e}"
@@ -1313,9 +1318,9 @@ def _read_optional_text(path, max_chars):
     if not ok:
         return None, reason
     try:
-        max_chars = max(1000, min(100000, int(max_chars or 20000)))
+        max_chars = max(0, int(max_chars or 0))  # 0 = 不限
     except (TypeError, ValueError):
-        max_chars = 20000
+        max_chars = 0
     return p, max_chars
 
 
@@ -4517,8 +4522,8 @@ def _env_int(name, default):
 
 
 MAX_TOOL_ROUNDS = _env_int("MAX_TOOL_ROUNDS", 24)          # 0 = 不限轮数；默认 24 轮防无限碎片循环
-TOOL_HISTORY_SOFT_CHARS = _env_int("TOOL_HISTORY_SOFT_CHARS", 300000)  # 工具循环上下文压缩软阈值（字符）
-TASK_TIME_BUDGET = _env_int("TASK_TIME_BUDGET", 600)      # 单任务墙钟软预算（秒）；0 = 关闭
+TOOL_HISTORY_SOFT_CHARS = _env_int("TOOL_HISTORY_SOFT_CHARS", 0)  # 工具循环上下文压缩软阈值（字符）；0 = 不压缩（默认）
+TASK_TIME_BUDGET = _env_int("TASK_TIME_BUDGET", 0)        # 单任务墙钟软预算（秒）；0 = 关闭（默认）
 MAX_EMPTY_RETRIES = _env_int("MAX_EMPTY_RETRIES", 2)
 # 循环「提醒」阈值：相同参数连续调用达到该轮数时，在工具结果尾部附一句轻量提示
 # （请模型自查是否空转）。**不再拦截、不再终止**——判断权交给模型。0 = 关闭提醒。
@@ -4527,14 +4532,12 @@ MAX_SAME_TOOL_REPEATS = _env_int("MAX_SAME_TOOL_REPEATS", 3)
 # 现改为纯提醒、不终止，故该开关不再有任何行为；保留仅为避免旧配置报错。
 MAX_LOOP_GUARD_TRIPS = _env_int("MAX_LOOP_GUARD_TRIPS", 3)
 MAX_PLAN_REJECTIONS = _env_int("MAX_PLAN_REJECTIONS", 3)      # 0 = 不限
-_RESULT_INTO_CONTEXT_MAX = _env_int("RESULT_INTO_CONTEXT_MAX", 120000)  # 0 = 不落盘/不截断；默认 12 万字符，适配长代码读取
+_RESULT_INTO_CONTEXT_MAX = _env_int("RESULT_INTO_CONTEXT_MAX", 0)  # 0 = 不落盘/不截断（默认）；>0 时超限落盘保留路径
 # 停止后等待已提交工具结果的宽限期：副作用已发生的工具（发信/写文件/启进程）
 # 要拿到真实结果写回历史，模型下轮才不会重试造成重复执行
 _STOP_TOOL_GRACE_S = 1.5
-# 工具执行总超时（秒）：防止个别无内部超时的工具把整轮生成永久卡死。
-# 超时后聊天继续（该工具结果如实标记超时），worker 由工具自带超时最终释放。
-# WHALETALK_TOOL_TOTAL_TIMEOUT 可调（如长视频渲染/大构建）；<=0 表示不限。
-_TOOL_TOTAL_TIMEOUT = _env_int("TOOL_TOTAL_TIMEOUT", 300)
+# 工具执行总超时（秒）：0 = 不限（默认）。>0 时防止个别无内部超时的工具把整轮生成永久卡死。
+_TOOL_TOTAL_TIMEOUT = _env_int("TOOL_TOTAL_TIMEOUT", 0)
 
 
 def _interrupted_result(name):
@@ -4748,15 +4751,17 @@ _TOOL_INDEX_COMPACT_CACHE = None
 # 紧凑地图每组列出几个「代表作」。4 个足以让模型判断「这组是不是我要的」，
 # 又不至于退化成完整枚举；组内其余成员靠 activate_tools(组名) 一次激活即可见。
 _COMPACT_HEAD_PER_GROUP = 3
-# 能力地图硬预算（字符）。超了自动降级每组代表数直到达标。
-_TOOL_MAP_MAX_CHARS = 1000
+# 能力地图硬预算（字符）。0 = 不限（默认），由环境变量 WHALETALK_TOOL_MAP_MAX_CHARS 调整。
+_TOOL_MAP_MAX_CHARS = _env_int("TOOL_MAP_MAX_CHARS", 0)
 # 「工具能力」相关常驻文本的总预算：能力地图 + activate_tools 自身的 schema。
-# 这两块是每一轮都要付的成本，因此共用同一个上限（默认 1000 字符）。
-TOOL_MAP_TOTAL_BUDGET = 1000
+# 0 = 不限（默认），由环境变量 WHALETALK_TOOL_MAP_TOTAL_BUDGET 调整。
+TOOL_MAP_TOTAL_BUDGET = _env_int("TOOL_MAP_TOTAL_BUDGET", 0)
 
 
 def _tool_map_budget():
-    """留给能力地图的字符数 = 总预算 - activate_tools schema 占用。"""
+    """留给能力地图的字符数 = 总预算 - activate_tools schema 占用；0 = 不限。"""
+    if TOOL_MAP_TOTAL_BUDGET <= 0:
+        return 0
     try:
         act = len(json.dumps(ACTIVATE_TOOL, ensure_ascii=False))
     except Exception:
@@ -4970,12 +4975,13 @@ def _expand_activation(wanted, available_names, activated):
     return activated, notes
 
 
-# 激活回执的精简签名预算：一屏内（避免把已激活工具全量 schema 再喷一遍）。
-ACTIVATION_REPLY_MAX_CHARS = 800
-_ACTIVATION_MAX_PARAMS = 8
+# 激活回执的精简签名预算：0 = 不限（默认），由 WHALETALK_ACTIVATION_REPLY_MAX_CHARS 调整。
+ACTIVATION_REPLY_MAX_CHARS = _env_int("ACTIVATION_REPLY_MAX_CHARS", 0)
+# 回执里展示的参数个数上限：0 = 不限（默认），由 WHALETALK_ACTIVATION_MAX_PARAMS 调整。
+_ACTIVATION_MAX_PARAMS = _env_int("ACTIVATION_MAX_PARAMS", 0)
 
 
-def compact_tool_signature(schema, max_desc=60):
+def compact_tool_signature(schema, max_desc=0):
     """把工具 schema 压成一行精简签名：``name(必填, 可选?) — 首句说明``。
 
     只在 activate_tools 回执里用：模型刚点完菜即可看到参数名与用途，减少
@@ -4992,14 +4998,16 @@ def compact_tool_signature(schema, max_desc=60):
     props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
     required = {str(x) for x in (params.get("required") or []) if str(x).strip()}
     keys = list(props.keys())
-    parts = [k if k in required else f"{k}?" for k in keys[:_ACTIVATION_MAX_PARAMS]]
-    if len(keys) > _ACTIVATION_MAX_PARAMS:
+    _cap = int(_ACTIVATION_MAX_PARAMS or 0)
+    shown_keys = keys[:_cap] if _cap > 0 else keys
+    parts = [k if k in required else f"{k}?" for k in shown_keys]
+    if _cap > 0 and len(keys) > _cap:
         parts.append("…")
     desc = " ".join(str(fn.get("description") or "").split())
     for sep in ("。", "；", "\n"):
         if sep in desc:
             desc = desc.split(sep, 1)[0].strip()
-    if len(desc) > max_desc:
+    if max_desc and max_desc > 0 and len(desc) > max_desc:
         desc = desc[: max_desc - 1].rstrip() + "…"
     sig = f"{name}({', '.join(parts)})"
     return f"{sig} — {desc}" if desc else sig
@@ -5008,10 +5016,9 @@ def compact_tool_signature(schema, max_desc=60):
 def build_activation_reply(activated, new_names, all_tools, max_chars=None):
     """构造 activate_tools 的回执：已激活列表 + 本轮新增工具的精简签名（限长）。"""
     try:
-        limit = int(max_chars or ACTIVATION_REPLY_MAX_CHARS)
+        limit = int(max_chars if max_chars is not None else (ACTIVATION_REPLY_MAX_CHARS or 0))
     except (TypeError, ValueError):
-        limit = ACTIVATION_REPLY_MAX_CHARS
-    limit = max(200, limit)
+        limit = 0
     active_sorted = sorted(str(n) for n in (activated or ()) if str(n).strip())
     header = "已激活工具: " + (", ".join(active_sorted) or "（无）")
     lines = [header]
@@ -5035,19 +5042,19 @@ def build_activation_reply(activated, new_names, all_tools, max_chars=None):
         tail_reserve = 90
         for idx, sig in enumerate(sigs):
             reserve = tail_reserve if idx < len(sigs) - 1 else 0
-            if used + len(sig) + 1 + reserve > limit:
+            if limit > 0 and used + len(sig) + 1 + reserve > limit:
                 break
             lines.append(sig)
             used += len(sig) + 1
             shown += 1
-        if shown < len(sigs):
+        if limit > 0 and shown < len(sigs):
             tail = f"…（还有 {len(sigs) - shown} 项未展开，可直接调用或单独 activate_tools）"
             while shown and len("\n".join(lines)) + 1 + len(tail) > limit:
                 lines.pop()
                 shown -= 1
             lines.append(tail)
     text = "\n".join(lines)
-    if len(text) > limit:
+    if limit > 0 and len(text) > limit:
         text = text[: max(0, limit - 1)].rstrip() + "…"
     return text
 
@@ -5183,10 +5190,11 @@ def build_tool_index(tools=None, compact=True, max_chars=None):
     tools = tools if tools is not None else TOOLS
     # 缓存键用内容指纹（工具名 + 描述），而非 id(tools)：传入深拷贝/重建列表时
     # id 会变导致缓存失效 → index_msg 内容漂移 → 前缀缓存不命中（成本翻几十倍）。
-    key = tuple(sorted(
+    limit = int(max_chars if max_chars is not None else (_TOOL_MAP_MAX_CHARS or 0))
+    key = (limit, tuple(sorted(
         (t["function"]["name"], t["function"].get("description", ""))
         for t in (tools or [])
-    ))
+    )))
     if compact:
         if _TOOL_INDEX_COMPACT_CACHE is not None and key == _TOOL_INDEX_KEY:
             return _TOOL_INDEX_COMPACT_CACHE
@@ -5198,20 +5206,18 @@ def build_tool_index(tools=None, compact=True, max_chars=None):
         phrase = _TOOL_ACTION_PHRASES.get(name) or ""
         if not phrase:
             desc = by_name[name]["function"].get("description", "")
-            phrase = re.sub(r"\s+", " ", desc).strip()[:60]
+            phrase = re.sub(r"\s+", " ", desc).strip()
         return phrase
 
-    if compact:
+    if compact and limit > 0:
         # 组级发现（目录式）：组名 + 成员数 + 少量代表工具名，**不写动作短语**。
-        # 目标：能力地图 ≤ _TOOL_MAP_MAX_CHARS 字符（硬预算，见下方逐级降级）。
-        # 发现路径不变：组名 → activate_tools([组名]) 整组激活；或 list_my_capabilities 查清单。
+        # 仅当用户显式配置了预算（>0）时才做截断降级；默认 0 = 不限，返回完整能力地图。
         header = (
             "你拥有 %d 项能力，分 %d 组（此处只列目录）。未列出的能力同样归你所有："
             "用 activate_tools([\"组名\"]) 整组激活，或 list_my_capabilities 查清单。"
             % (len(by_name), sum(1 for _c, m in TOOL_GROUPS if m))
         )
         text = header
-        limit = int(max_chars or _TOOL_MAP_MAX_CHARS)
         ext_line = "扩展：create_capability 能力包 / create_plugin 独立应用插件"
         # 仅当工具集里确实存在扩展工具时才展示扩展行（兼容自定义工具子集）
         has_ext = "create_capability" in by_name or "create_plugin" in by_name
@@ -5247,6 +5253,8 @@ def build_tool_index(tools=None, compact=True, max_chars=None):
         if rows:
             lines.append(f"{cat}: " + "、".join(rows))
     _TOOL_INDEX_CACHE = "\n".join(lines)
+    if compact:
+        _TOOL_INDEX_COMPACT_CACHE = _TOOL_INDEX_CACHE
     _TOOL_INDEX_KEY = key
     return _TOOL_INDEX_CACHE
 
@@ -5260,7 +5268,7 @@ def build_smart_hint(loaded=None, tools=None):
     """
     tools = tools if tools is not None else TOOLS
     names = sorted(str(n) for n in (loaded or ()) if str(n).strip())
-    shown = "、".join(names[:40]) + ("…" if len(names) > 40 else "") if names else "（无）"
+    shown = "、".join(names) if names else "（无）"
     return (
         "[能力提示] 你共拥有 %d 项能力，当前已加载 %d 项：%s。\n"
         "其余能力同样归你所有，只是定义未加载；需要时调用 activate_tools([\"工具名或组名\"]) 激活后立即可用。\n"

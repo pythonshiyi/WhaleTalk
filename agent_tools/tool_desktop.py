@@ -157,7 +157,7 @@ def rpa_click(x, y, button="left", clicks=1, wait_sec=0, wait_pixel="", wait_tim
         y = int(y)
         button = str(button or "left").strip().lower()
         from shared import clamp_int
-        clicks = clamp_int(clicks, 1, lo=1, hi=5)  # D4: 收敛钳制（非法/缺省→1）
+        clicks = clamp_int(clicks, 1, lo=1)  # 缺省/非法→1，不设上限
         if button not in ("left", "right", "middle"):
             return "错误：button 仅支持 left/right/middle"
         # L0：窗口相对坐标 → 屏幕绝对坐标（窗口移动/缩放后仍可用）
@@ -609,7 +609,7 @@ def vision_loop(goal, steps="", max_iters=3, area=""):
         return "错误：屏幕截图需要 Pillow，请先安装：pip install Pillow"
     try:
         from shared import clamp_int
-        max_iters = clamp_int(max_iters, 5, lo=1, hi=12)  # D4: 收敛钳制
+        max_iters = clamp_int(max_iters, 5, lo=1)
     except (TypeError, ValueError):
         max_iters = 5
     steps_hint = str(steps or "").strip()
@@ -719,7 +719,7 @@ def tts_save(text, path, rate=0, voice=""):
         import pythoncom
         import win32com.client
 
-        synth = str(text)[:8000]  # 文本上限：超长合成会长时间占住共享工具线程池
+        synth = str(text)  # 文本不再截断
         result = {"err": None}
 
         def _speak():
@@ -868,18 +868,13 @@ def tts_speak(text, voice="", rate=0, volume=100, save_path=""):
     t = str(text or "").strip()
     if not t:
         return "错误：text 必填"
-    truncated = len(t) > 4000
-    if truncated:
-        t = t[:4000]  # 与 _speak_aloud 的实际上限对齐（此前声明 8000 但只读 4000）
     sid = _speak_aloud(t, rate=rate, volume=volume, voice=voice, label="工具朗读")
     if not sid:
         return "错误：本机没有可用的 TTS 引擎（需要 pywin32 的 SAPI），或系统无中文语音包"
     out = f"✅ 已开始后台朗读（会话 {sid}）。可用 tts_stop 停止；语速 {rate}，音量 {volume}。"
-    if truncated:
-        out += "\n（注意：文本超过 4000 字，仅朗读前 4000 字）"
     p = str(save_path or "").strip()
     if p:
-        saved = tts_save(t[:4000], p, rate=rate)
+        saved = tts_save(t, p, rate=rate)
         out += f"\n另存：{saved}"
     return out
 
@@ -955,7 +950,7 @@ def voice_chat_loop(rounds=3, model="base", max_seconds=15, speak=True, rate=0):
     from shared import clamp_int
     rounds_n = 3
     try:
-        rounds_n = clamp_int(rounds, 3, lo=1, hi=20)
+        rounds_n = clamp_int(rounds, 3, lo=1)
     except (TypeError, ValueError):
         rounds_n = 3
     client = get_active_client()
@@ -1187,7 +1182,7 @@ def image_generate(prompt, path="", size="1024x1024", n=1, reference="", mask=""
                 return f"错误：size 每边须在 64-4096 之间：{size}"
             sz = f"{w}x{h}"
     try:
-        num = clamp_int(n, 1, lo=1, hi=10)
+        num = clamp_int(n, 1, lo=1)
     except (TypeError, ValueError):
         num = 1
     if str(path or "").strip():
@@ -1926,8 +1921,8 @@ def media_ffmpeg(action="info", input="", output="", time="", width=0, format=""
                     "type": "object",
                     "properties": {
                         "goal": {"type": "string", "description": "总目标（一句话说清要交付什么）"},
-                        "roles": {"type": "array", "items": {"type": "string"}, "description": "可选：团队成员角色名列表（默认 [研究员,工程师,评审]；自定义角色名会按名字推断专长，最多 5 个）"},
-                        "steps": {"type": "integer", "description": "可选：限制最大步数（0-8）。不填则由协调者自行拆解（默认约 6 步）"},
+                        "roles": {"type": "array", "items": {"type": "string"}, "description": "可选：团队成员角色名列表（默认 [研究员,工程师,评审]；自定义角色名会按名字推断专长）"},
+                        "steps": {"type": "integer", "description": "可选：限制最大步数（0/不填 = 由协调者自行拆解）"},
                     },
                     "required": ["goal"],
                 },
@@ -1957,9 +1952,8 @@ def team_run(goal, roles=("研究员", "工程师", "评审"), steps=0):
             role_list.append(rs)
     if not role_list:
         role_list = ["研究员", "工程师", "评审"]
-    role_list = role_list[:5]
     try:
-        steps_n = clamp_int(steps or 0, 0, lo=0, hi=8)
+        steps_n = clamp_int(steps or 0, 0, lo=0)
     except (TypeError, ValueError):
         steps_n = 0
 
@@ -1987,7 +1981,7 @@ def team_run(goal, roles=("研究员", "工程师", "评审"), steps=0):
     role_brief = "\n".join(f"- {r}：{_TEAM_ROLE_PRESETS.get(r, '该领域专业智能体')}" for r in role_list)
     plan_raw = _chat(
         "你是多智能体团队的协调者。把总目标拆解为按序执行的子任务并指派给合适的角色，"
-        "只输出一个 JSON 对象：{\"tasks\": [{\"role\": \"角色名\", \"task\": \"该步要做的事\"}]}，最多 6 步，"
+        "只输出一个 JSON 对象：{\"tasks\": [{\"role\": \"角色名\", \"task\": \"该步要做的事\"}]}，"
         "角色必须从给定名单中选择。最后一步应是综合/评审类收尾。",
         f"【团队名单】\n{role_brief}\n\n【总目标】\n{g}",
     )
@@ -2019,10 +2013,10 @@ def team_run(goal, roles=("研究员", "工程师", "评审"), steps=0):
         prior = ""
         if board:
             digest = "\n".join(
-                f"[{rr}] {tt} → {oo[:1200]}" for rr, tt, oo in board[-3:]
+                f"[{rr}] {tt} → {oo}" for rr, tt, oo in board[-3:]
             )
             prior = f"\n\n【前序成果黑板】\n{digest}"
-        sys_p = f"你是团队中的「{role}」。{preset} 只以本角色身份完成分配的任务，输出干货结论（不超过 600 字）。"
+        sys_p = f"你是团队中的「{role}」。{preset} 只以本角色身份完成分配的任务，输出干货结论。"
         out = _chat(sys_p, f"【总目标】{g}\n【你的任务】{task}{prior}")
         if not out:
             out = "（本步骤执行失败，继续后续步骤）"
@@ -2041,13 +2035,13 @@ def team_run(goal, roles=("研究员", "工程师", "评审"), steps=0):
     try:
         struct = {
             "team_steps": [
-                {"role": r, "task": t, "output": o[:800]}
+                {"role": r, "task": t, "output": o}
                 for r, t, o in board
             ],
-            "final": (final or "")[:2000],
+            "final": (final or ""),
         }
         lines.append("\n\n__TEAM_JSON__" + json.dumps(struct, ensure_ascii=False))
-    except Exception:
+    except Exception:  # silent-except: 结构化附加段失败不影响文本结果
         pass
     return "\n".join(lines)
 

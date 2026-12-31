@@ -87,8 +87,8 @@ def test_previously_damaged_params_keep_their_constraints():
     by_name = {t["function"]["name"]: t for t in dc.TOOLS}
     # (工具, 参数) -> 描述里必须出现的关键词
     samples = {
-        ("search_web", "num"): "1-20",
-        ("read_file", "max_lines"): "5000",
+        ("search_web", "num"): "不限",
+        ("read_file", "max_lines"): "文件末尾",
         ("edit_file", "replacements"): "正则",       # JSON 格式示例曾整体被删
         ("batch_rename", "pattern"): "字面",
         ("database_execute", "sql"): "WHERE",

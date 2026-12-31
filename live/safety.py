@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import re
 
-MAX_LINE_CHARS = 110
+import os as _os
+try:
+    MAX_LINE_CHARS = int(_os.environ.get("WHALETALK_LIVE_MAX_LINE_CHARS", "0") or 0)  # 0 = 不限
+except Exception:
+    MAX_LINE_CHARS = 0
 
 # 索要打赏/诱导消费
 _FORBIDDEN = re.compile(
@@ -34,7 +38,7 @@ def clean_line(text: str) -> str:
     s = _STAGE_DIRECTION.sub("", s).strip()
     s = s.split("\n")[0].strip()
     s = re.sub(r"\s{2,}", " ", s)
-    return s[:MAX_LINE_CHARS]
+    return s[:MAX_LINE_CHARS] if (MAX_LINE_CHARS and MAX_LINE_CHARS > 0) else s
 
 
 def is_safe_line(text: str) -> bool:

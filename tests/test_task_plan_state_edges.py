@@ -107,6 +107,7 @@ def test_done_step_cannot_be_marked_failed_and_progress_not_regress(tmp_path, mo
 
 def test_failed_step_retry_keeps_pending_and_blocks_after_max_attempts(tmp_path, monkeypatch):
     ws, _ = _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(task_plan, "MAX_STEP_ATTEMPTS", 3)
     for _ in range(task_plan.MAX_STEP_ATTEMPTS):
         plan, _msg = task_plan.complete_step("edge1234abcd", 1, "failed", "工具不可用")
     assert plan.steps[0]["status"] == "blocked"

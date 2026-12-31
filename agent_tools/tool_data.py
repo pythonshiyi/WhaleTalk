@@ -4,7 +4,6 @@
 import；函数体内按需导入标准库（csv 等）保持原样。
 """
 
-import itertools
 import os
 
 import permissions
@@ -37,7 +36,7 @@ def _csv_read_text(path):
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "CSV 文件绝对路径"},
-                        "max_rows": {"type": "integer", "description": "可选：最多返回行数（默认 100）"},
+                        "max_rows": {"type": "integer", "description": "可选：最多返回行数（0 或留空 = 不限）"},
                         "delimiter": {"type": "string", "description": "可选：分隔符（默认逗号）"},
                         "has_header": {"type": "boolean", "description": "可选：首行是否为表头（默认 true；false 时补占位列名 col_1..col_n）"},
                     },
@@ -49,7 +48,7 @@ def _csv_read_text(path):
     phrases='读 CSV',
     preactivate=(('表格', 'excel', 'csv', '报表'),),
 )
-def read_csv(path, max_rows=100, delimiter=",", has_header=True):
+def read_csv(path, max_rows=0, delimiter=",", has_header=True):
     """读取 CSV 文件，返回 markdown 表格。首行默认作表头；has_header=false 时补占位表头。"""
     if not path or not str(path).strip():
         return "错误：path 必填"
@@ -63,9 +62,9 @@ def read_csv(path, max_rows=100, delimiter=",", has_header=True):
 
     try:
         _hi = TABLE_READ_MAX_ROWS if (TABLE_READ_MAX_ROWS and TABLE_READ_MAX_ROWS > 0) else None
-        limit = clamp_int(max_rows, 100, lo=1, hi=_hi)
+        limit = clamp_int(max_rows if max_rows not in (None, "") else 0, 0, lo=0, hi=_hi)
     except (TypeError, ValueError):
-        limit = 100
+        limit = 0
     try:
         delim = str(delimiter or ",")
         if len(delim) != 1:
@@ -73,14 +72,17 @@ def read_csv(path, max_rows=100, delimiter=",", has_header=True):
         if delim == "\\t":
             delim = "\t"
         text, used_enc = _csv_read_text(path)
-        # 多读一行以准确判断是否被截断（旧实现用 >= limit，恰好 limit 行会误报截断）
         # 用 StringIO 而非 splitlines()：引号内的换行是多行单元格的一部分，不能被拆掉
         import io as _io
-        rows = list(itertools.islice(_csv.reader(_io.StringIO(text), delimiter=delim), limit + 1))
-        if not rows:
+        all_rows = list(_csv.reader(_io.StringIO(text), delimiter=delim))
+        if not all_rows:
             return "（空文件）"
-        truncated = len(rows) > limit
-        rows = rows[:limit]
+        if limit > 0:
+            truncated = len(all_rows) > limit
+            rows = all_rows[:limit]
+        else:
+            truncated = False
+            rows = all_rows
         # 列宽截断交由 _table_to_md 统一处理（含单元格 | 转义）
         if not bool(has_header):
             # 无表头：补占位列名 col_1..col_n，使首行可作为 markdown 表头

@@ -324,7 +324,7 @@ def list_windows(include_empty=False, max_items=40) -> tuple[list[dict] | None, 
     if err:
         return None, err
     ensure_dpi_aware()
-    limit = max(1, min(200, int(max_items or 40)))
+    limit = max(1, int(max_items or 40))
     out: list[dict] = []
 
     def _cb(hwnd, _lparam):
@@ -429,7 +429,7 @@ def _control_depth(child, root):
 def _control_text(hwnd, max_len=200, mask_password=True):
     if mask_password and _is_password(hwnd):
         return "（密码框，已隐藏）"
-    limit = max(16, min(4096, int(max_len or 200)))
+    limit = max(16, int(max_len or 200))
     try:
         ok, n = _send_timeout(hwnd, _WM_GETTEXTLENGTH, 0, None, 300)
         n = int(n) if ok else 0
@@ -450,8 +450,8 @@ def list_controls(window="", max_items=120, max_text=200, depth=3,
     hwnd, info, err = resolve_window(window)
     if err:
         return None, err
-    limit = max(1, min(500, int(max_items or 120)))
-    max_depth = max(0, min(12, int(depth or 3)))
+    limit = max(1, int(max_items or 120))
+    max_depth = max(0, int(depth or 3))
     controls: list[dict] = []
 
     def _cb(child, _lparam):
@@ -563,7 +563,7 @@ def _click_screen(x, y, button="left", clicks=1):
         from shared import RPA_FAILSAFE
         pyautogui.FAILSAFE = RPA_FAILSAFE
         pyautogui.click(int(x), int(y), button=str(button or "left"),
-                        clicks=max(1, min(5, int(clicks or 1))))
+                        clicks=max(1, int(clicks or 1)))
         return True, ""
     except Exception as e:  # noqa: BLE001
         return False, f"错误：鼠标点击失败: {e}"
@@ -709,8 +709,8 @@ def _uia_walk_pairs(root, max_depth=4, max_items=120):
     避免「字典过滤后的下标」与「全树对象下标」错位（会把动作发到别的控件）。
     """
     out = []
-    depth_limit = max(0, min(12, int(max_depth or 4)))
-    limit = max(1, min(800, int(max_items or 120)))
+    depth_limit = max(0, int(max_depth or 4))
+    limit = max(1, int(max_items or 120))
     stack = [(root, 0)]
     while stack and len(out) < limit:
         ctrl, d = stack.pop()

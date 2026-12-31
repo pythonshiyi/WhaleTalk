@@ -12,8 +12,8 @@ import api_server as _s
 
 # ── 指令库（prompts.json：用户指令 + 内置指令，统一管理与调用）──────────
 # 数据模型向后兼容：老数据仅 {name, text}，缺字段一律补默认值（绝不丢数据）。
-_PROMPT_MAX_TEXT = 4000
-_PROMPT_MAX_NAME = 40
+_PROMPT_MAX_TEXT = 0  # 0 = 不限
+_PROMPT_MAX_NAME = 0  # 0 = 不限
 
 
 def _prompt_new_id():
@@ -25,24 +25,26 @@ def _prompt_normalize(p):
     """规范化单条指令：老数据（仅 name/text）自动补全新字段。"""
     if not isinstance(p, dict):
         return None
-    name = str(p.get("name") or "").strip()[:_s._PROMPT_MAX_NAME]
+    name = str(p.get("name") or "").strip()
+    if _s._PROMPT_MAX_NAME and _s._PROMPT_MAX_NAME > 0:
+        name = name[:_s._PROMPT_MAX_NAME]
     if not name:
         return None
     try:
         cnt = int(p.get("use_count") or 0)
     except (TypeError, ValueError):
         cnt = 0
-    sc = str(p.get("shortcut") or "").strip()[:30]
+    sc = str(p.get("shortcut") or "").strip()
     if sc and not sc.startswith("/"):
         sc = "/" + sc.lstrip("/")
     item = {
         "id": str(p.get("id") or "").strip() or _s._prompt_new_id(),
         "name": name,
-        "text": str(p.get("text") or "")[:_s._PROMPT_MAX_TEXT],
-        "desc": str(p.get("desc") or "").strip()[:200],
-        "category": str(p.get("category") or "").strip()[:20] or "未分类",
-        "tags": [str(t).strip()[:20] for t in (p.get("tags") or []) if str(t).strip()][:10],
-        "icon": str(p.get("icon") or "").strip()[:8],
+        "text": (str(p.get("text") or "")[:_s._PROMPT_MAX_TEXT] if (_s._PROMPT_MAX_TEXT and _s._PROMPT_MAX_TEXT > 0) else str(p.get("text") or "")),
+        "desc": str(p.get("desc") or "").strip(),
+        "category": str(p.get("category") or "").strip() or "未分类",
+        "tags": [str(t).strip() for t in (p.get("tags") or []) if str(t).strip()],
+        "icon": str(p.get("icon") or "").strip(),
         "shortcut": sc,
         "enabled": p.get("enabled", True) is not False,
         "auto_send": bool(p.get("auto_send")),

@@ -513,7 +513,7 @@ def _run_flow_step(step):
             r = _td.rpa_click(
                 _step_int(step, "x"), _step_int(step, "y"),
                 button=str(step.get("button") or "left"),
-                clicks=clamp_int(_step_int(step, "clicks", 1), 1, lo=1, hi=5),
+                clicks=clamp_int(_step_int(step, "clicks", 1), 1, lo=1),
                 window=window,
             )
         elif act == "type":
@@ -675,7 +675,7 @@ def rpa_flow(steps, retries=1, retry_delay=0.5, stop_on_error=True):
     if not isinstance(steps, list) or not steps:
         return fail("steps 必填（对象数组，每步至少含 action）")
     try:
-        retry_n = max(0, min(3, int(retries if retries is not None else 1)))
+        retry_n = max(0, int(retries if retries is not None else 1))
     except (TypeError, ValueError):
         retry_n = 1
     try:

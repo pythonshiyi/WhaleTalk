@@ -17,7 +17,8 @@ def test_readonly_rejects_explain_analyze():
     assert db_utils.readonly_stmt("EXPLAIN SELECT 1") is True
 
 
-def test_force_limit_ignores_string_literal_and_appends_after_line_comment():
+def test_force_limit_ignores_string_literal_and_appends_after_line_comment(monkeypatch):
+    monkeypatch.setenv("WHALETALK_DB_FORCE_LIMIT", "1")
     out = db_utils.force_limit("SELECT * FROM t WHERE note='LIMIT'", 20)
     assert "LIMIT 20" in out.upper()
     out2 = db_utils.force_limit("SELECT * FROM t--c", 20)
@@ -25,7 +26,8 @@ def test_force_limit_ignores_string_literal_and_appends_after_line_comment():
     assert "\nLIMIT 20" in out2.upper()
 
 
-def test_force_limit_keeps_existing_limit():
+def test_force_limit_keeps_existing_limit(monkeypatch):
+    monkeypatch.setenv("WHALETALK_DB_FORCE_LIMIT", "1")
     s = "SELECT * FROM t LIMIT 5"
     assert db_utils.force_limit(s, 20).strip() == s
 

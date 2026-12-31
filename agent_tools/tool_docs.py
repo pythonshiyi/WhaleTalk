@@ -73,7 +73,7 @@ def _format_query_rows(cols, rows, limit):
     lines = [" | ".join(cols)] if cols else []
     for r in rows:
         lines.append(" | ".join(_truncate_cells(r)))
-    extra = "" if len(rows) < limit else " [已截断]"
+    extra = " [已截断]" if (limit and limit > 0 and len(rows) >= limit) else ""
     return "\n".join(lines) + extra if lines else "执行成功（无结果集）"
 
 
@@ -96,8 +96,12 @@ def _readonly_query(kind, driver, connect, connection, sql, max_rows, setting_up
         return err
     if not _readonly_stmt(sql):
         return "错误：仅允许只读查询（SELECT / SHOW / DESC）"
-    limit = clamp_int(max_rows, 20, lo=1, hi=200)
-    sql = force_limit(sql, limit)  # L3: SQL 层强制 LIMIT
+    try:
+        limit = int(max_rows) if max_rows is not None else 0
+    except (TypeError, ValueError):
+        limit = 0
+    limit = limit if limit > 0 else 0  # 0 = 不限
+    sql = force_limit(sql, limit)  # limit<=0 时不追加 LIMIT
     try:
         conn = connect(cfg)
         try:
@@ -134,7 +138,7 @@ def _readonly_query(kind, driver, connect, connection, sql, max_rows, setting_up
                     "properties": {
                         "connection": {"type": "string", "description": "可选：连接名（默认 default）"},
                         "sql": {"type": "string", "description": "只读 SQL 语句"},
-                        "max_rows": {"type": "integer", "description": "可选：最多返回行数（默认 20）"},
+                        "max_rows": {"type": "integer", "description": "可选：最多返回行数（0 或留空 = 不限，默认不限）"},
                     },
                     "required": ["sql"],
                 },
@@ -144,7 +148,7 @@ def _readonly_query(kind, driver, connect, connection, sql, max_rows, setting_up
     phrases='MySQL 只读查询',
     preactivate=(('数据库', 'sql', 'mysql', 'postgres'),),
 )
-def database_query_mysql(connection="default", sql="", max_rows=20):
+def database_query_mysql(connection="default", sql="", max_rows=0):
     """MySQL 只读查询（SELECT/SHOW/DESC；连接在 db_config.json 配置）。"""
     def _connect(cfg):
         import pymysql
@@ -174,7 +178,7 @@ def database_query_mysql(connection="default", sql="", max_rows=20):
                     "properties": {
                         "connection": {"type": "string", "description": "可选：连接名（默认 default）"},
                         "sql": {"type": "string", "description": "只读 SQL 语句"},
-                        "max_rows": {"type": "integer", "description": "可选：最多返回行数（默认 20）"},
+                        "max_rows": {"type": "integer", "description": "可选：最多返回行数（0 或留空 = 不限，默认不限）"},
                     },
                     "required": ["sql"],
                 },
@@ -184,7 +188,7 @@ def database_query_mysql(connection="default", sql="", max_rows=20):
     phrases='PostgreSQL 只读查询',
     preactivate=(('数据库', 'sql', 'mysql', 'postgres'),),
 )
-def database_query_postgres(connection="default", sql="", max_rows=20):
+def database_query_postgres(connection="default", sql="", max_rows=0):
     """PostgreSQL 只读查询（SELECT/SHOW/DESC；连接在 db_config.json 配置）。"""
     def _connect(cfg):
         import psycopg2
@@ -213,7 +217,7 @@ def database_query_postgres(connection="default", sql="", max_rows=20):
                     "properties": {
                         "path": {"type": "string", "description": "Excel 文件绝对路径"},
                         "sheet": {"type": "string", "description": "可选：工作表名或序号（默认第一个）"},
-                        "max_rows": {"type": "integer", "description": "可选：最多返回行数（默认 100）"},
+                        "max_rows": {"type": "integer", "description": "可选：最多返回行数（0 或留空 = 不限，默认不限）"},
                         "has_header": {"type": "boolean", "description": "可选：首行是否为表头（默认 true；false 时补占位列名 col_1..col_n）"},
                     },
                     "required": ["path"],
@@ -224,7 +228,7 @@ def database_query_postgres(connection="default", sql="", max_rows=20):
     phrases='读 Excel',
     preactivate=(('表格', 'excel', 'csv', '报表'),),
 )
-def read_excel(path, sheet=0, max_rows=100, has_header=True):
+def read_excel(path, sheet=0, max_rows=0, has_header=True):
     """读取 Excel 文件（openpyxl，.xlsx）。返回 markdown 表格；首行默认作表头。"""
     try:
         from openpyxl import load_workbook
@@ -240,9 +244,9 @@ def read_excel(path, sheet=0, max_rows=100, has_header=True):
         return reason
     try:
         _hi = TABLE_READ_MAX_ROWS if (TABLE_READ_MAX_ROWS and TABLE_READ_MAX_ROWS > 0) else None
-        limit = clamp_int(max_rows, 100, lo=1, hi=_hi)
+        limit = clamp_int(max_rows if max_rows not in (None, "") else 0, 0, lo=0, hi=_hi)
     except (TypeError, ValueError):
-        limit = 100
+        limit = 0  # 0 = 不限
     try:
         wb = load_workbook(p, read_only=True, data_only=True)
         try:
@@ -256,7 +260,7 @@ def read_excel(path, sheet=0, max_rows=100, has_header=True):
             return f"错误：工作表不存在：{sheet}"
         grid = []
         for i, row in enumerate(ws.iter_rows(values_only=True)):
-            if i >= limit:
+            if limit > 0 and i >= limit:
                 break
             grid.append([("" if v is None else v) for v in row])
         if not grid:
@@ -306,7 +310,7 @@ def read_excel(path, sheet=0, max_rows=100, has_header=True):
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "EPUB 文件绝对路径"},
-                        "max_chars": {"type": "integer", "description": "可选：最多返回字符数（默认 20000）"},
+                        "max_chars": {"type": "integer", "description": "可选：最多返回字符数（0 或留空 = 不限，默认不限）"},
                     },
                     "required": ["path"],
                 },
@@ -316,7 +320,7 @@ def read_excel(path, sheet=0, max_rows=100, has_header=True):
     phrases='读取 epub 电子书',
     preactivate=(('电子书', 'epub', 'mobi', 'kindle'),),
 )
-def epub_read(path, max_chars=20000):
+def epub_read(path, max_chars=0):
     """读取 EPUB 电子书正文为纯文本（依赖 ebooklib，缺失时返回安装指引）。"""
     p_or_err = _read_optional_text(path, max_chars)
     if p_or_err[0] is None:
@@ -336,7 +340,7 @@ def epub_read(path, max_chars=20000):
         text = "\n\n".join(x for x in parts if x)
         if not text:
             return "（EPUB 无正文内容）"
-        if len(text) > limit:
+        if limit and limit > 0 and len(text) > limit:
             text = text[:limit] + f"\n[正文已截断前 {limit} 字符]"
         return text
     except Exception as e:
@@ -353,7 +357,7 @@ def epub_read(path, max_chars=20000):
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "MOBI 文件绝对路径"},
-                        "max_chars": {"type": "integer", "description": "可选：最多返回字符数（默认 20000）"},
+                        "max_chars": {"type": "integer", "description": "可选：最多返回字符数（0 或留空 = 不限，默认不限）"},
                     },
                     "required": ["path"],
                 },
@@ -363,7 +367,7 @@ def epub_read(path, max_chars=20000):
     phrases='读取 mobi 电子书',
     preactivate=(('电子书', 'epub', 'mobi', 'kindle'),),
 )
-def mobi_read(path, max_chars=20000):
+def mobi_read(path, max_chars=0):
     """读取 MOBI 电子书正文为纯文本（依赖 mobi 库，缺失时返回安装指引）。"""
     p_or_err = _read_optional_text(path, max_chars)
     if p_or_err[0] is None:
@@ -396,7 +400,7 @@ def mobi_read(path, max_chars=20000):
                 text = res
         else:
             return "错误：当前 mobi 库无可用的解析接口，建议转 EPUB 后用 epub_read"
-        if len(text) > limit:
+        if limit and limit > 0 and len(text) > limit:
             text = text[:limit] + f"\n[正文已截断前 {limit} 字符]"
         return text or "（MOBI 解析无文本，可先转 EPUB 再读）"
     except Exception as e:
@@ -978,7 +982,7 @@ def _docx_check_summary(path):
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": ".doc 文件绝对路径"},
-                        "max_chars": {"type": "integer", "description": "可选：最多返回字符数（默认 20000）"},
+                        "max_chars": {"type": "integer", "description": "可选：最多返回字符数（0 或留空 = 不限，默认不限）"},
                         "offset": {"type": "integer", "description": "可选：起始字符偏移（默认 0；截断后按 next_offset 续读）"},
                     },
                     "required": ["path"],
@@ -989,7 +993,7 @@ def _docx_check_summary(path):
     phrases='读取 doc/rtf 等旧格式',
     preactivate=(('outlook', 'msg邮件', 'msg文件', '旧版doc', 'rtf'),),
 )
-def doc_read(path, max_chars=20000, offset=0):
+def doc_read(path, max_chars=0, offset=0):
     """读取旧版 .doc 二进制文档（olefile 原生 piece table，回退 antiword/catdoc）。"""
     p_or_err = _read_optional_text(path, max_chars)
     if p_or_err[0] is None:
@@ -1022,7 +1026,7 @@ def doc_read(path, max_chars=20000, offset=0):
                         "tables": {"type": "boolean", "description": "可选：是否返回 tables（默认 true）"},
                         "include_text": {"type": "boolean", "description": "可选：是否返回正文 text（默认 true）"},
                         "offset": {"type": "integer", "description": "可选：正文起始字符偏移（默认 0）"},
-                        "max_chars": {"type": "integer", "description": "可选：正文最多返回字符数（默认 20000）"},
+                        "max_chars": {"type": "integer", "description": "可选：正文最多返回字符数（0 或留空 = 不限，默认不限）"},
                     },
                     "required": ["path"],
                 },
@@ -1032,7 +1036,7 @@ def doc_read(path, max_chars=20000, offset=0):
     phrases='提取文档结构与表格（doc/docx）',
     preactivate=(('word', 'docx', '旧版doc', '读取文档', '提取表格', '字段表'),),
 )
-def doc_extract(path, tables=True, include_text=True, offset=0, max_chars=20000):
+def doc_extract(path, tables=True, include_text=True, offset=0, max_chars=0):
     """统一提取 .doc/.docx：标题结构 + 表格 + 正文 JSON（带游标续读与全文落盘）。"""
     if not str(path or "").strip():
         return "错误：path 必填"
@@ -1065,13 +1069,13 @@ def doc_extract(path, tables=True, include_text=True, offset=0, max_chars=20000)
     except (TypeError, ValueError):
         start = 0
     try:
-        limit = int(max_chars or 20000)
+        limit = int(max_chars or 0)
     except (TypeError, ValueError):
-        limit = 20000
-    if limit <= 0:
-        limit = 20000
+        limit = 0
+    if limit < 0:
+        limit = 0  # 0 = 不限
     if include_text:
-        chunk = body[start:start + limit]
+        chunk = body[start:start + limit] if limit > 0 else body[start:]
         end = start + len(chunk)
     else:
         chunk, end = "", 0
@@ -1339,7 +1343,7 @@ def docx_check(path):
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": ".msg 文件绝对路径"},
-                        "max_chars": {"type": "integer", "description": "可选：正文最多返回字符数（默认 20000）"},
+                        "max_chars": {"type": "integer", "description": "可选：正文最多返回字符数（0 或留空 = 不限，默认不限）"},
                     },
                     "required": ["path"],
                 },
@@ -1349,7 +1353,7 @@ def docx_check(path):
     phrases='读取邮件消息',
     preactivate=(('outlook', 'msg邮件', 'msg文件', '旧版doc', 'rtf'),),
 )
-def msg_read(path, max_chars=20000):
+def msg_read(path, max_chars=0):
     """读取 .msg Outlook 邮件（依赖 extract_msg，缺失时返回安装指引），返回主题/发件人/正文/附件清单。"""
     p_or_err = _read_optional_text(path, max_chars)
     if p_or_err[0] is None:
@@ -1369,11 +1373,11 @@ def msg_read(path, max_chars=20000):
             f"日期：{msg.date}",
         ]
         if attachments:
-            lines.append(f"附件（{len(attachments)}）：{', '.join(attachments[:20])}")
+            lines.append(f"附件（{len(attachments)}）：{', '.join(attachments)}")
         body = str(msg.body or "").strip()
         if body:
             lines.append("正文：")
-            if len(body) > limit:
+            if limit and limit > 0 and len(body) > limit:
                 body = body[:limit] + f"\n[正文已截断前 {limit} 字符]"
             lines.append(body)
         return "\n".join(lines)
@@ -1415,40 +1419,32 @@ def archive_list(path):
             with zipfile.ZipFile(p) as zf:
                 infos = zf.infolist()
                 lines = [f"压缩包 {path} 共 {len(infos)} 个条目："]
-                for info in infos[:100]:
+                for info in infos:
                     lines.append(f"· {info.filename}（{info.file_size} 字节）")
-                if len(infos) > 100:
-                    lines.append(f"… 其余 {len(infos) - 100} 个条目略")
                 return "\n".join(lines)
         if ext in (".tar", ".gz", ".tgz"):
             import tarfile
             with tarfile.open(p) as tf:
                 members = tf.getmembers()
                 lines = [f"压缩包 {path} 共 {len(members)} 个条目："]
-                for m in members[:100]:
+                for m in members:
                     lines.append(f"· {m.name}（{m.size} 字节）")
-                if len(members) > 100:
-                    lines.append(f"… 其余 {len(members) - 100} 个条目略")
                 return "\n".join(lines)
         if ext == ".7z":
             import py7zr
             with py7zr.SevenZipFile(p, "r") as z:
                 items = z.getnames()
                 lines = [f"压缩包 {path} 共 {len(items)} 个条目："]
-                for name in items[:100]:
+                for name in items:
                     lines.append(f"· {name}")
-                if len(items) > 100:
-                    lines.append(f"… 其余 {len(items) - 100} 个条目略")
                 return "\n".join(lines)
         if ext == ".rar":
             import rarfile
             with rarfile.RarFile(p) as rf:
                 infos = rf.infolist()
                 lines = [f"压缩包 {path} 共 {len(infos)} 个条目："]
-                for info in infos[:100]:
+                for info in infos:
                     lines.append(f"· {info.filename}（{info.file_size} 字节）")
-                if len(infos) > 100:
-                    lines.append(f"… 其余 {len(infos) - 100} 个条目略")
                 return "\n".join(lines)
         return f"错误：不支持的压缩格式 {ext or '（无扩展名）'}（支持 zip/tar/gz/7z/rar）"
     except ImportError as e:
@@ -2075,7 +2071,7 @@ def chart_data(data, path, kind="line", title="", x_label="", y_label=""):
                     "properties": {
                         "db_path": {"type": "string", "description": "SQLite 数据库文件绝对路径"},
                         "sql": {"type": "string", "description": "只读 SQL 语句（SELECT / PRAGMA）"},
-                        "max_rows": {"type": "integer", "description": "可选：返回行数上限（默认 20）"},
+                        "max_rows": {"type": "integer", "description": "可选：返回行数上限（0 或留空 = 不限，默认不限）"},
                     },
                     "required": ["db_path", "sql"],
                 },
@@ -2085,7 +2081,7 @@ def chart_data(data, path, kind="line", title="", x_label="", y_label=""):
     phrases='SQLite 只读查询',
     preactivate=(('数据库', 'sql', 'mysql', 'postgres'),),
 )
-def database_query(db_path, sql, max_rows=20):
+def database_query(db_path, sql, max_rows=0):
     """对本地 SQLite 数据库执行只读查询（SELECT/PRAGMA），路径需在允许目录内。"""
     if not db_path or not str(db_path).strip():
         return "错误：请提供数据库文件路径"
@@ -2110,12 +2106,12 @@ def database_query(db_path, sql, max_rows=20):
             f"file:{urllib.parse.quote(p)}?mode=ro", uri=True, timeout=5
         )
         try:
-            # L3: SQL 层强制 LIMIT——仅 fetchmany 截断不够，无 LIMIT 的查询仍会全量执行
-            limit = 20
+            # 0 = 不限；>0 时在 SQL 层追加 LIMIT 并限制返回行数
             try:
-                limit = clamp_int(max_rows, 20, lo=1, hi=200)
+                limit = int(max_rows) if max_rows is not None else 0
             except (TypeError, ValueError):
-                pass
+                limit = 0
+            limit = limit if limit > 0 else 0
             stmt = force_limit(stmt, limit)
             # L3: 语句级超时（progress handler 每 500 条虚拟机指令检查一次，超时中断）
             _q_start = _t.monotonic()
@@ -2127,12 +2123,12 @@ def database_query(db_path, sql, max_rows=20):
             if cur.description is None:
                 return "执行成功（无结果集）"
             cols = [d[0] for d in cur.description]
-            rows = cur.fetchmany(limit)
+            rows = cur.fetchmany(limit) if limit > 0 else cur.fetchall()
             lines = [f"查询结果（{len(rows)} 行）:", " | ".join(str(c) for c in cols)]
             for r in rows:
                 cells = _truncate_cells(r)
                 lines.append(" | ".join(cells))
-            if len(rows) >= limit:
+            if limit > 0 and len(rows) >= limit:
                 lines.append("⚠ 已达行数上限，如需更多请缩小范围后分页查询")
             return "\n".join(lines)
         finally:
@@ -2731,7 +2727,7 @@ def pdf_visual_check(path, out_dir="", max_pages=20, dpi=90):
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": ".docx 文件绝对路径"},
-                        "max_chars": {"type": "integer", "description": "可选：输出字符上限（不传则用配置 WHALETALK_DOCX_MAX_DEFAULT，默认 50000；0=不限）"},
+                        "max_chars": {"type": "integer", "description": "可选：输出字符上限（不传则用配置 WHALETALK_DOCX_MAX_DEFAULT，默认不限；0=不限）"},
                         "offset": {"type": "integer", "description": "可选：起始字符偏移（默认 0；按截断提示的 next_offset 续读）"},
                     },
                     "required": ["path"],
@@ -3825,8 +3821,7 @@ def kv_store(action="get", key="", value="", pattern="", ttl_seconds=0):
                 k = str(key or "").strip()
                 if not k:
                     return "错误：set 需要 key"
-                if len(k) > 256:
-                    return "错误：key 过长（上限 256 字符）"
+
                 # 区分 None 与 0/False：None 存空串，0/False 保留字面值
                 v = str(value if value is not None else "")
                 if over_limit(len(v.encode("utf-8", "replace")), KV_VALUE_MAX_BYTES):
@@ -3863,7 +3858,7 @@ def kv_store(action="get", key="", value="", pattern="", ttl_seconds=0):
                 for i, k in enumerate(sorted(keys), 1):
                     try:
                         v = cache.get(k) or ""
-                        lines.append(f"{i}. {k} = {str(v)[:80]}")
+                        lines.append(f"{i}. {k} = {str(v)}")
                     except Exception:
                         lines.append(f"{i}. {k} = ?")
                 return "\n".join(lines)
@@ -3880,9 +3875,7 @@ def kv_store(action="get", key="", value="", pattern="", ttl_seconds=0):
                 except Exception:
                     continue
                 if pat in k.lower() or pat in v.lower():
-                    hits.append(f"{k}: {v[:120]}")
-                    if len(hits) >= 50:
-                        break
+                    hits.append(f"{k}: {v}")
             if not hits:
                 return f"未找到包含「{pattern}」的键或值"
             return f"命中 {len(hits)} 项：\n" + "\n".join(hits)

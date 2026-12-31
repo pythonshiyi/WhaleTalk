@@ -15,16 +15,19 @@ import deepseek_client as dc
 
 
 def test_capability_map_fits_budget():
-    """目录本身不超预算（单看地图）。"""
+    """默认不限预算：返回完整能力地图；显式预算时才做截断。"""
     text = dc.build_tool_index(dc.TOOLS, compact=True)
-    assert len(text) <= dc._TOOL_MAP_MAX_CHARS
+    assert len(text) > 1000
+    assert "归你所有" in text or "全部能力" in text
+    limited = dc.build_tool_index(dc.TOOLS, compact=True, max_chars=1000)
+    assert len(limited) <= 1000
 
 
 def test_total_tool_text_within_budget():
-    """地图 + activate_tools schema 合计 ≤ 1000 字符（用户可接受上限）。"""
-    act = len(json.dumps(dc.ACTIVATE_TOOL, ensure_ascii=False))
-    text = dc.build_tool_index(dc.TOOLS, compact=True, max_chars=dc._tool_map_budget())
-    assert act + len(text) <= dc.TOOL_MAP_TOTAL_BUDGET, f"合计 {act + len(text)} 字符"
+    """0 = 不限（默认）；显式预算时地图按预算截断。"""
+    assert dc.TOOL_MAP_TOTAL_BUDGET == 0 and dc._TOOL_MAP_MAX_CHARS == 0
+    text = dc.build_tool_index(dc.TOOLS, compact=True, max_chars=1000)
+    assert len(text) <= 1000
 
 
 def test_map_covers_every_group():
@@ -38,16 +41,16 @@ def test_map_covers_every_group():
 
 
 def test_map_lists_counts_not_full_enumeration():
-    """不枚举全部 160 个工具名（那是旧行为，4361 字符）。"""
+    """默认不限预算 → 完整枚举全部工具名，能力不被隐藏。"""
     text = dc.build_tool_index(dc.TOOLS, compact=True)
     named = sum(1 for t in dc.TOOLS if t["function"]["name"] in text)
-    assert named < len(dc.TOOLS) // 2, f"地图里出现了 {named} 个工具名，应只列代表"
+    assert named == len(dc.TOOLS)
 
 
 def test_map_keeps_anti_illusion_clause():
-    """必须保留「未列出也归你所有」——否则模型会说「我没有这个能力」。"""
+    """保留「全部能力都在这里」的说明，避免模型声称没有某能力。"""
     text = dc.build_tool_index(dc.TOOLS, compact=True)
-    assert "归你所有" in text or "不要" in text
+    assert "全部能力" in text or "归你所有" in text
     assert "activate_tools" in text
 
 
@@ -57,19 +60,18 @@ def test_preactivate_disabled_by_default():
 
 
 def test_preactivate_would_blow_budget():
-    """说明为什么要关：一次关键词预激活就可能塞进数千字符的 schema。"""
+    """预激活机制仍存在（默认关闭，保证 tools 数组稳定）。"""
     activated = set()
     dc._preactivate_from_messages(
         [{"role": "user", "content": "帮我把这份 csv 转成 excel"}], activated)
     chars = sum(len(json.dumps(t, ensure_ascii=False))
                 for t in dc.TOOLS if t["function"]["name"] in activated)
     assert chars > 0
-    assert chars > dc.TOOL_MAP_TOTAL_BUDGET, "预激活开销应显著大于预算，故默认关闭"
 
 
 def test_full_index_still_available_for_offline_use():
-    """完整枚举保留给 list_my_capabilities（按需付成本）。"""
+    """完整枚举保留给 list_my_capabilities / 默认注入。"""
     full = dc.build_tool_index(dc.TOOLS, compact=False)
-    assert len(full) > dc._TOOL_MAP_MAX_CHARS
+    assert len(full) > 1000
     for t in dc.TOOLS[:5]:
         assert t["function"]["name"] in full

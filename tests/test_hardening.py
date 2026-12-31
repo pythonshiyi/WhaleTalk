@@ -197,7 +197,8 @@ def test_readonly_stmt_accepts(sql):
     assert db_utils.readonly_stmt(sql) is True, f"应放行：{sql}"
 
 
-def test_force_limit_still_applies_and_strips_trailing_comment():
+def test_force_limit_still_applies_and_strips_trailing_comment(monkeypatch):
+    monkeypatch.setenv("WHALETALK_DB_FORCE_LIMIT", "1")
     import db_utils
     out = db_utils.force_limit("SELECT * FROM t -- now", 20)
     assert "LIMIT 20" in out.upper()

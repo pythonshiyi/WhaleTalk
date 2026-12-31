@@ -22,9 +22,15 @@ from persistence import atomic_json_write
 logger = logging.getLogger("whaletalk.persona_memory")
 
 MEMORY_DIR: Optional[str] = None
-MAX_ITEMS = 2000
-MAX_TEXT = 500
-MAX_FILE_BYTES = 2 * 1024 * 1024
+def _env_int(name, default):
+    try:
+        return int(os.environ.get("WHALETALK_" + name, str(default)) or 0)
+    except Exception:
+        return default
+
+MAX_ITEMS = _env_int("PERSONA_MEMORY_MAX_ITEMS", 0)       # 0 = 不限
+MAX_TEXT = _env_int("PERSONA_MEMORY_MAX_TEXT", 0)         # 0 = 不限
+MAX_FILE_BYTES = _env_int("PERSONA_MEMORY_MAX_FILE_BYTES", 0)  # 0 = 不限
 
 _lock = threading.RLock()
 _ID_RE = re.compile(r"^p_[a-z0-9_]{4,32}$")
@@ -64,7 +70,7 @@ def _load(pid: str) -> List[Dict[str, Any]]:
     if not path or not os.path.exists(path):
         return []
     try:
-        if os.path.getsize(path) > MAX_FILE_BYTES:
+        if MAX_FILE_BYTES > 0 and os.path.getsize(path) > MAX_FILE_BYTES:
             logger.warning("角色记忆文件过大，已跳过读取：%s", path)
             return []
         with open(path, encoding="utf-8") as f:
@@ -81,7 +87,7 @@ def _load(pid: str) -> List[Dict[str, Any]]:
                 continue
             out.append({
                 "id": str(f.get("id") or ""),
-                "text": text[:MAX_TEXT],
+                "text": text[:MAX_TEXT] if (MAX_TEXT and MAX_TEXT > 0) else text,
                 "ts": str(f.get("ts") or ""),
                 "origin": str(f.get("origin") or "agent"),
                 "confidence": f.get("confidence", _confidence(str(f.get("origin") or "agent"))),
@@ -98,7 +104,7 @@ def _write(pid: str, facts: List[Dict[str, Any]]) -> bool:
     path = _path(pid)
     if not path:
         return False
-    if len(facts) > MAX_ITEMS:
+    if MAX_ITEMS > 0 and len(facts) > MAX_ITEMS:
         facts = facts[-MAX_ITEMS:]
     try:
         data = {"persona_id": pid, "updated_at": _now(), "facts": facts}
@@ -121,7 +127,9 @@ def count(pid: str) -> int:
 def add(pid: str, text: str, *, origin: str = "agent", confidence: Optional[float] = None,
         tags: str = "自动", type_: str = "对话") -> bool:
     """追加一条角色记忆；完全相同文本不重复写入。"""
-    text = str(text or "").strip()[:MAX_TEXT]
+    text = str(text or "").strip()
+    if MAX_TEXT and MAX_TEXT > 0:
+        text = text[:MAX_TEXT]
     if not text or not _path(pid):
         return False
     origin = str(origin or "agent").strip().lower() or "agent"
@@ -140,8 +148,8 @@ def add(pid: str, text: str, *, origin: str = "agent", confidence: Optional[floa
             "ts": _now(),
             "origin": origin if origin in ("user", "agent", "web", "system", "unknown") else "unknown",
             "confidence": conf,
-            "tags": str(tags or "")[:80],
-            "type": str(type_ or "")[:40],
+            "tags": str(tags or ""),
+            "type": str(type_ or ""),
         })
         return _write(pid, items)
 

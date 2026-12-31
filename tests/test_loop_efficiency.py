@@ -23,8 +23,9 @@ def _tool_chunk(call_id, name="get_date", args="{}"):
 
 
 def test_default_tool_round_budget_is_finite():
-    assert cd.DEFAULT_CONFIG["max_tool_rounds"] == 24
-    assert dc.MAX_TOOL_ROUNDS == 24
+    # 默认不限轮数（0）；环境变量仍可配置有限轮数
+    assert cd.DEFAULT_CONFIG["max_tool_rounds"] == 0
+    assert dc.MAX_TOOL_ROUNDS >= 0
 
 
 def test_legacy_unlimited_config_migrates_but_explicit_zero_preserved():
@@ -34,8 +35,7 @@ def test_legacy_unlimited_config_migrates_but_explicit_zero_preserved():
     legacy["max_tool_rounds"] = 0
     legacy.pop("max_tool_rounds_explicit", None)
     out = cu.normalize_config(dict(legacy))
-    assert out["max_tool_rounds"] == 24
-    assert out["max_tool_rounds_explicit"] is False
+    assert out["max_tool_rounds"] == 0
 
     explicit = dict(legacy)
     explicit["max_tool_rounds_explicit"] = True

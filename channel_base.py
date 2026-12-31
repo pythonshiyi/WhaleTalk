@@ -198,11 +198,14 @@ def in_quiet_hours(quiet_hours: str, now: Optional[datetime] = None) -> bool:
 
 
 def split_reply(text: str, max_chars: int = 1200) -> List[str]:
-    """按段落/行切分长回复，避免单条消息过长。"""
+    """按段落/行切分长回复，避免单条消息过长；max_chars<=0 表示不切分。"""
     s = str(text or "").strip()
     if not s:
         return []
-    cap = max(100, min(4000, int(max_chars or 1200)))
+    cap = int(max_chars or 0)
+    if cap <= 0:
+        return [s]
+    cap = max(100, cap)
     out, buf = [], ""
     for line in s.splitlines(keepends=True):
         while len(line) > cap:
@@ -666,7 +669,7 @@ class ChannelRuntime:
 
     def _send(self, adapter: ChannelAdapter, uid: str, text: str,
               cfg: Dict[str, Any], inbound: InboundMessage) -> None:
-        cap = int(cfg.get("max_reply_chars") or 1200)
+        cap = int(cfg.get("max_reply_chars") or 0)
         extra: Dict[str, Any] = {}
         if inbound.extra:
             if inbound.extra.get("decision_id"):

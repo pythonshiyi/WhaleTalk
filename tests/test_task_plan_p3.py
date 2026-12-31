@@ -92,6 +92,7 @@ def test_dag_dependency_waiting_and_failure_isolation(tmp_path, monkeypatch):
     assert plan.steps[1]["status"] == "waiting"
     assert [s["id"] for s in plan.ready_steps()] == [1, 3]
 
+    monkeypatch.setattr(task_plan, "MAX_STEP_ATTEMPTS", 3)
     task_plan.complete_step("p3abc123", 1, "done", "A 完成")
     plan = task_plan.load("p3abc123")
     assert plan.steps[1]["status"] == "pending"
@@ -114,6 +115,7 @@ def test_dag_dependency_waiting_and_failure_isolation(tmp_path, monkeypatch):
 
 def test_runtime_error_backoff_and_resume(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(task_plan, "MAX_RUNTIME_RETRIES", 3)
     task_plan.bind_stream("p3abc123", "stream-xyz")
     plan, wait, blocked = task_plan.note_runtime_error("p3abc123", "429", "请求过快")
     assert plan.runtime["stream_id"] == "stream-xyz"

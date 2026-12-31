@@ -29,8 +29,14 @@ SKIP_DIRS = {
     "out", "trust", "logs", "log", "tmp", "temp",
 }
 
-DEFAULT_MAX_FILES = 2000
-MAX_FILE_BYTES = 512 * 1024
+try:
+    DEFAULT_MAX_FILES = int(os.environ.get("WHALETALK_CODE_MAX_FILES", "0") or 0)  # 0 = 不限
+except Exception:
+    DEFAULT_MAX_FILES = 0
+try:
+    MAX_FILE_BYTES = int(os.environ.get("WHALETALK_CODE_MAX_FILE_BYTES", "0") or 0)  # 0 = 不限
+except Exception:
+    MAX_FILE_BYTES = 0
 CACHE_TTL = 6.0
 
 _INDEX_LOCK = threading.RLock()
@@ -130,7 +136,7 @@ def _scan(root, max_files=DEFAULT_MAX_FILES):
     for dp, dirs, fnames in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
         for fn in sorted(fnames):
-            if len(files) >= max_files:
+            if max_files and max_files > 0 and len(files) >= max_files:
                 truncated = True
                 break
             ext = os.path.splitext(fn)[1].lower()
@@ -141,7 +147,7 @@ def _scan(root, max_files=DEFAULT_MAX_FILES):
                 st = os.stat(full)
             except OSError:
                 continue
-            if st.st_size > MAX_FILE_BYTES:
+            if MAX_FILE_BYTES and MAX_FILE_BYTES > 0 and st.st_size > MAX_FILE_BYTES:
                 continue
             rel = os.path.relpath(full, root).replace("\\", "/")
             try:
@@ -160,7 +166,7 @@ def _scan(root, max_files=DEFAULT_MAX_FILES):
                 "mtime": st.st_mtime, "symbols": syms, "imports": imports,
                 "error": err,
             })
-        if len(files) >= max_files:
+        if max_files and max_files > 0 and len(files) >= max_files:
             truncated = True
             break
     return {"root": root, "files": files, "truncated": truncated, "ts": time.monotonic()}
@@ -185,7 +191,7 @@ def _clip(text, limit):
     return s if len(s) <= limit else s[: max(0, limit - 1)] + "…"
 
 
-def _sym_text(syms, limit=10):
+def _sym_text(syms, limit=0):
     if not syms:
         return ""
     parts = []
@@ -199,15 +205,16 @@ def _sym_text(syms, limit=10):
             continue
         seen.add(item)
         parts.append(item)
-        if len(parts) >= limit:
+        if limit and limit > 0 and len(parts) >= limit:
             break
     return ", ".join(parts)
 
 
-def build_repo_map(root=None, max_files=150, max_chars=50000):
-    """project_map 工具的实现：文件树 + Python/JS/TS 符号表 + import 依赖。"""
-    idx = get_index(root, max_files=max(DEFAULT_MAX_FILES, int(max_files or 150)))
-    files = idx["files"][: max(1, int(max_files or 150))]
+def build_repo_map(root=None, max_files=0, max_chars=0):
+    """project_map 工具的实现：文件树 + Python/JS/TS 符号表 + import 依赖。0 = 不限。"""
+    _mf = int(max_files or 0)
+    idx = get_index(root, max_files=_mf if _mf > 0 else DEFAULT_MAX_FILES)
+    files = idx["files"][:_mf] if _mf > 0 else idx["files"]
     np = sum(1 for f in files if f["lang"] == "python")
     nj = sum(1 for f in files if f["lang"] == "js")
     lines = [
@@ -222,11 +229,11 @@ def build_repo_map(root=None, max_files=150, max_chars=50000):
     sym_lines = []
     dep_lines = []
     for f in files:
-        st = _sym_text(f["symbols"], limit=20)
+        st = _sym_text(f["symbols"])
         if st:
             sym_lines.append(f"  {f['rel']}: {st}")
         if f["imports"]:
-            dep_lines.append(f"  {f['rel']} -> {', '.join(f['imports'][:12])}")
+            dep_lines.append(f"  {f['rel']} -> {', '.join(f['imports'])}")
     if sym_lines:
         lines += ["", "[符号表]"] + sym_lines
     if dep_lines:
@@ -234,7 +241,11 @@ def build_repo_map(root=None, max_files=150, max_chars=50000):
     if not sym_lines and not dep_lines:
         lines += ["", "（未发现可解析的符号或 import）"]
     out = "\n".join(lines)
-    return out if len(out) <= max_chars else out[: max_chars - 1] + "…"
+    try:
+        _mc = int(max_chars or 0)
+    except (TypeError, ValueError):
+        _mc = 0
+    return out if _mc <= 0 or len(out) <= _mc else out[: _mc - 1] + "…"
 
 
 def find_symbols(root, name, max_files=DEFAULT_MAX_FILES):
@@ -269,12 +280,8 @@ def find_symbols(root, name, max_files=DEFAULT_MAX_FILES):
                     if any(d["file"] == f["rel"] and d["line"] == lineno for d in defs):
                         continue
                     refs.append({"file": f["rel"], "line": lineno})
-                    if len(refs) >= 200:
-                        break
         except OSError:
             continue
-        if len(refs) >= 200:
-            break
     return defs, refs
 
 

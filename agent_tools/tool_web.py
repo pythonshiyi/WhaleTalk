@@ -133,7 +133,7 @@ def _maybe_extract_article(text):
             "type": "function",
             "function": {
                 "name": "fetch_url",
-                "description": "抓取指定 URL 的文本/JSON 内容（超时 10 秒，最多 500KB；HTML 页面自动提取正文，去导航/脚本噪音）",
+                "description": "抓取指定 URL 的文本/JSON 内容（HTML 页面自动提取正文，去导航/脚本噪音；默认不截断，可由 WHALETALK_FETCH_URL_MAX_CHARS 配置上限）",
                 "parameters": {
                     "type": "object",
                     "properties": {"url": {"type": "string", "description": "完整 URL，含 http(s)://"}},
@@ -158,7 +158,7 @@ def fetch_url(url):
             "type": "function",
             "function": {
                 "name": "download_file",
-                "description": "下载二进制文件（图片/附件/文档/安装包等任意格式）到工作区或指定目录；流式写盘，单文件 200MB 上限；可选 expected_sha256 下载后校验完整性",
+                "description": "下载二进制文件（图片/附件/文档/安装包等任意格式）到工作区或指定目录；流式写盘，默认不设大小上限（可由 WHALETALK_DOWNLOAD_MAX_BYTES 配置）；可选 expected_sha256 下载后校验完整性",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -249,12 +249,12 @@ def download_file(url, local_path="", expected_sha256=""):
             "type": "function",
             "function": {
                 "name": "search_web",
-                "description": "联网搜索，标题/链接/摘要多源聚合去重（默认 5 条最多 20 条）。覆盖通用网页（Bing/360），并混入专用源：GitHub 仓库（⭐star/语言）、Stack Overflow 问答（答案数/是否解决）、CSDN/掘金/V2EX 中文技术文章与讨论、Hacker News 技术讨论（分数/评论）、B 站视频（播放量）、微信公众号文章、微博热搜、知乎热搜词。每条结果标注来源引擎，可按出处判断可信度。site/offset 保证生效，since/until 依赖引擎支持。适合找库、查报错、找中文教程与视频、看技术圈与社媒热点；网页全文再配合 fetch_url。",
+                "description": "联网搜索，标题/链接/摘要多源聚合去重（默认返回 20 条，数量可由 SEARCH_MAX_RESULTS 配置）。覆盖通用网页（Bing/360），并混入专用源：GitHub 仓库（⭐star/语言）、Stack Overflow 问答（答案数/是否解决）、CSDN/掘金/V2EX 中文技术文章与讨论、Hacker News 技术讨论（分数/评论）、B 站视频（播放量）、微信公众号文章、微博热搜、知乎热搜词。每条结果标注来源引擎，可按出处判断可信度。site/offset 保证生效，since/until 依赖引擎支持。适合找库、查报错、找中文教程与视频、看技术圈与社媒热点；网页全文再配合 fetch_url。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "query": {"type": "string", "description": "搜索关键词（建议简洁明确）"},
-                        "num": {"type": "integer", "description": "可选：返回条数（1-20，默认 5）"},
+                        "num": {"type": "integer", "description": "可选：返回条数（默认 20；0/留空 = 不限）"},
                         "offset": {"type": "integer", "description": "可选：翻页偏移（0 起，如 5 表示跳过前 5 条看第 6-10 条）"},
                         "since": {"type": "string", "description": "可选：起始日期过滤（YYYY-MM-DD，依赖引擎支持，可能不严格）"},
                         "until": {"type": "string", "description": "可选：截止日期过滤（YYYY-MM-DD，依赖引擎支持，可能不严格）"},
@@ -302,21 +302,19 @@ def search_web(query, num=SEARCH_MAX_RESULTS, offset=0, since="", until="", site
     if _n <= 0:
         _n = _default_num
     try:
-        # SEARCH_MAX_RESULTS<=0 = 不限条数（不设 hi 上限）；否则沿用至少 20 的上限
-        _hi = max(20, int(SEARCH_MAX_RESULTS)) if (SEARCH_MAX_RESULTS and SEARCH_MAX_RESULTS > 0) else None
+        # SEARCH_MAX_RESULTS<=0 = 不限条数（默认）；否则作为上限
+        _hi = int(SEARCH_MAX_RESULTS) if (SEARCH_MAX_RESULTS and SEARCH_MAX_RESULTS > 0) else None
         num = clamp_int(_n, _default_num, lo=1, hi=_hi)
-        offset = clamp_int(offset, 0, lo=0, hi=200)
+        offset = max(0, int(offset or 0))
     except (TypeError, ValueError):
         num, offset = _default_num, 0
     for tag, val in (("since", since), ("until", until)):
         if val and not re.match(r"^\d{4}-\d{2}-\d{2}$", str(val)):
             return f"错误：{tag} 日期格式应为 YYYY-MM-DD"
     q = str(query).strip()
-    if len(q) > 200:
-        return "错误：搜索词过长（上限 200 字符）"
     site = str(site or "").strip()
     if site:
-        if len(site) > 100 or not re.match(r"^[A-Za-z0-9.\-]+$", site):
+        if not re.match(r"^[A-Za-z0-9.\-]+$", site):
             return "错误：site 参数应为域名（如 openai.com）"
         q = f"{q} site:{site}"
     since = str(since or "").strip()
@@ -433,9 +431,7 @@ def search_web(query, num=SEARCH_MAX_RESULTS, offset=0, since="", until="", site
                     "若切题则忽略本条提示。"
                 )
         if requested_num > len(merged):
-            hint = f"（注：期望 {requested_num} 条，实返 {len(merged)} 条"
-            hint += "——num 上限 20" if requested_num > 20 else ""
-            hint += "；聚合去重/站点过滤后不足）"
+            hint = f"（注：期望 {requested_num} 条，实返 {len(merged)} 条；聚合去重/站点过滤后不足）"
             lines.append(hint)
         for i, r in enumerate(merged, 1):
             _src = str(r.get("source") or "").strip()
@@ -491,7 +487,7 @@ def _gh_rate_hint(resp):
                     "type": "object",
                     "properties": {
                         "query": {"type": "string", "description": "搜索关键词；org:/topic:/stars:/in:readme 等原生语法需写在此字符串内（language 另有独立参数）"},
-                        "num": {"type": "integer", "description": "可选：返回条数（1-20，默认 5）"},
+                        "num": {"type": "integer", "description": "可选：返回条数（默认 20；0/留空 = 不限）"},
                         "language": {"type": "string", "description": "可选：限定编程语言（如 python、javascript）"},
                     },
                     "required": ["query"],
@@ -510,12 +506,10 @@ def search_github(query, num=5, language=""):
     if not query or not str(query).strip():
         return "错误：搜索词为空"
     try:
-        num = clamp_int(num, 1, lo=1, hi=20)
+        num = max(1, int(num))
     except (TypeError, ValueError):
         num = 5
     q = str(query).strip()
-    if len(q) > 200:
-        return "错误：搜索词过长（上限 200 字符）"
     language = str(language or "").strip()
     if language:
         if len(language) > 40 or not re.match(r"^[A-Za-z0-9+#.\-]+$", language):
@@ -541,7 +535,7 @@ def search_github(query, num=5, language=""):
     if rate_hint:
         lines.append(rate_hint)
     for i, it in enumerate(items, 1):
-        desc = (it.get("description") or "").strip()[:120]
+        desc = (it.get("description") or "").strip()
         stars = it.get("stargazers_count", 0)
         lines.append(f"{i}. {it.get('full_name', '?')} ⭐{stars}\n   {it.get('html_url', '')}\n   {desc}".rstrip())
     return "\n\n".join(lines)
@@ -565,7 +559,7 @@ def _search_hn(query, num):
             return f"Hacker News 未找到与「{q}」相关的结果"
         lines = [f"Hacker News 搜索结果（{len(hits)} 条）:"]
         for i, h in enumerate(hits, 1):
-            title = str(h.get("title") or "").strip()[:120]
+            title = str(h.get("title") or "").strip()
             url = str(h.get("url") or "").strip() or (
                 f"https://news.ycombinator.com/item?id={h.get('objectID')}"
             )
@@ -601,7 +595,7 @@ def _search_hn(query, num):
         return "Hacker News 热点获取失败"
     lines = [f"Hacker News 实时热点（{len(items)} 条）:"]
     for i, it in enumerate(items, 1):
-        title = str(it.get("title") or "").strip()[:120]
+        title = str(it.get("title") or "").strip()
         url = str(it.get("url") or "").strip() or (
             f"https://news.ycombinator.com/item?id={it.get('id')}"
         )
@@ -613,8 +607,6 @@ def _search_hn(query, num):
 def _search_github_hot(query, num):
     """C4: GitHub 源——无 query 返回近 7 天创建的热门仓库（按 Star）；有 query 走仓库搜索。"""
     q = str(query or "").strip()
-    if len(q) > 200:
-        return "错误：搜索词过长（上限 200 字符）"
     params = {"per_page": num, "sort": "stars", "order": "desc"}
     if q:
         params["q"] = q
@@ -639,7 +631,7 @@ def _search_github_hot(query, num):
     head = "GitHub 近期热门仓库（近 7 天创建，按 Star）" if not q else f"GitHub 仓库搜索（{len(items)} 个）"
     lines = [f"{head}:"]
     for i, it in enumerate(items, 1):
-        desc = (it.get("description") or "").strip()[:120]
+        desc = (it.get("description") or "").strip()
         stars = it.get("stargazers_count", 0)
         lines.append(f"{i}. {it.get('full_name', '?')} ⭐{stars}\n   {it.get('html_url', '')}\n   {desc}".rstrip())
     return "\n\n".join(lines)
@@ -663,7 +655,7 @@ def _search_bilibili_hot(num):
         return "B站热门视频暂时为空"
     lines = [f"B站热门视频（{len(items)} 条）:"]
     for i, it in enumerate(items, 1):
-        title = str(it.get("title") or "").strip()[:120]
+        title = str(it.get("title") or "").strip()
         bvid = str(it.get("bvid") or "")
         owner = (it.get("owner") or {}).get("name") or ""
         views = (it.get("stat") or {}).get("view") or 0
@@ -676,8 +668,6 @@ def _search_stackoverflow(query, num):
     q = str(query or "").strip()
     if not q:
         return "错误：stackoverflow 源需要 query 关键词"
-    if len(q) > 120:
-        return "错误：搜索词过长（上限 120 字符）"
     try:
         resp = _http_client().get(
             "https://api.stackexchange.com/2.3/search/advanced",
@@ -696,7 +686,7 @@ def _search_stackoverflow(query, num):
         return f"Stack Overflow 未找到与「{q}」相关的问题"
     lines = [f"Stack Overflow 搜索结果（{len(items)} 条）:"]
     for i, it in enumerate(items, 1):
-        title = str(it.get("title") or "").strip()[:120]
+        title = str(it.get("title") or "").strip()
         link = str(it.get("link") or "")
         votes = it.get("score") or 0
         ans = it.get("answer_count") or 0
@@ -715,7 +705,7 @@ def _search_stackoverflow(query, num):
                     "type": "object",
                     "properties": {
                         "query": {"type": "string", "description": "可选：搜索关键词；留空返回实时热点榜"},
-                        "num": {"type": "integer", "description": "可选：返回条数（1-20，默认 5）"},
+                        "num": {"type": "integer", "description": "可选：返回条数（默认 20；0/留空 = 不限）"},
                         "source": {"type": "string", "description": "可选：数据源 hn/github/bilibili/stackoverflow（默认 hn）"},
                     },
                     "required": [],
@@ -731,7 +721,7 @@ def search_realtime(query="", num=5, source="hn"):
     """实时信息通道（多源）：hn / github / bilibili / stackoverflow。
     各源无 query 时返回热点榜，有 query 时按源能力做搜索（bilibili 无搜索 API）。"""
     try:
-        num = clamp_int(num, 1, lo=1, hi=20)
+        num = max(1, int(num))
     except (TypeError, ValueError):
         num = 5
     src = str(source or "hn").strip().lower()
@@ -1147,7 +1137,7 @@ def fetch_url_smart(url):
                     "properties": {
                         "action": {"type": "string", "description": "list / preset / add / remove / fetch"},
                         "url": {"type": "string", "description": "add / fetch 时必填：RSS 源地址（http(s)）"},
-                        "limit": {"type": "integer", "description": "可选：返回条数上限（默认 10，最大 20）"},
+                        "limit": {"type": "integer", "description": "可选：返回条数上限（默认 10）"},
                         "since_hours": {"type": "integer", "description": "可选：只返回最近 N 小时的新条目（默认 24，0=全部）"},
                     },
                     "required": ["action"],
@@ -1175,7 +1165,7 @@ def rss_fetch(action="list", url="", limit=10, since_hours=24):
     except (TypeError, ValueError):
         lim = 10
     try:
-        hours = max(0, min(24 * 30, int(since_hours) if since_hours not in (None, "") else 24))
+        hours = max(0, int(since_hours) if since_hours not in (None, "") else 24)
     except (TypeError, ValueError):
         hours = 24
     if act == "list":
@@ -1196,7 +1186,7 @@ def rss_fetch(action="list", url="", limit=10, since_hours=24):
         return f"已添加 {len(added)} 个精选源：" + "、".join(s["name"] for s in added)
     if act == "add":
         u = str(url).strip()
-        if len(u) > 2048 or not u.startswith(("http://", "https://")):
+        if not u.startswith(("http://", "https://")):
             return "错误：url 必须是 http(s) 开头的 RSS 源地址"
         err = _safe_url(u)
         if err:
@@ -1527,7 +1517,7 @@ def call_api(url, method="GET", params=None, json_body=None, data=None,
 
     支持 GET/POST/PUT/DELETE/PATCH/HEAD，自定义查询参数/JSON 体/表单体/请求头。
     安全约束：仅 http(s) 公网地址（SSRF 防护，与 fetch_url 同规则）；请求头
-    禁止 CRLF 注入；响应体 ≤200KB 截断；超时上限 60s。
+    禁止 CRLF 注入。响应体与数量上限默认不限（WHALETALK_CALL_API_MAX_BYTES/MAX_HEADERS 可配）。
 
     Args:
         url: 完整 API 地址（http/https）
@@ -1544,7 +1534,7 @@ def call_api(url, method="GET", params=None, json_body=None, data=None,
     if method not in CALL_API_METHODS:
         return f"错误：method 仅支持 {'/'.join(CALL_API_METHODS)}"
     try:
-        timeout = clamp_int(timeout or 15, 15, lo=1, hi=180)
+        timeout = max(1, int(timeout or 15))
     except (TypeError, ValueError):
         timeout = 15
     hdrs = {}

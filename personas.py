@@ -25,9 +25,15 @@ from typing import Any, Dict, List, Optional
 from persistence import atomic_json_write
 
 PERSONAS_FILE: Optional[str] = None
-MAX_PERSONAS = 100
-MAX_PROMPT_CHARS = 12000
-MAX_TASK_PROMPT_CHARS = 20000
+def _env_int(name, default):
+    try:
+        return int(os.environ.get("WHALETALK_" + name, str(default)) or 0)
+    except Exception:
+        return default
+
+MAX_PERSONAS = _env_int("MAX_PERSONAS", 0)             # 0 = 不限
+MAX_PROMPT_CHARS = _env_int("PERSONA_MAX_PROMPT_CHARS", 0)  # 0 = 不限
+MAX_TASK_PROMPT_CHARS = _env_int("PERSONA_MAX_TASK_PROMPT_CHARS", 0)  # 0 = 不限
 
 _lock = threading.RLock()
 
@@ -38,9 +44,9 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def _text(value: Any, limit: int) -> str:
+def _text(value: Any, limit: int = 0) -> str:
     s = str(value or "").replace("\x00", "").strip()
-    return s[:limit]
+    return s[:limit] if (limit and limit > 0) else s
 
 
 def _flag(value: Any) -> bool:
@@ -176,20 +182,20 @@ def _normalize(raw: Any, *, existing: Optional[Dict[str, Any]] = None) -> Dict[s
     pid = str(src.get("id") or "").strip()
     if not _PERSONA_ID_RE.match(pid):
         pid = str((existing or {}).get("id") or "") or _new_id()
-    name = _text(src.get("name") if "name" in src else (existing or {}).get("name"), 40)
+    name = _text(src.get("name") if "name" in src else (existing or {}).get("name"), 0)
     item = {
         "id": pid,
         "name": name,
         "avatar": _text(src.get("avatar", (existing or {}).get("avatar")), 8) or "🎭",
-        "tagline": _text(src.get("tagline", (existing or {}).get("tagline")), 120),
-        "personality": _text(src.get("personality", (existing or {}).get("personality")), 4000),
-        "speaking_style": _text(src.get("speaking_style", (existing or {}).get("speaking_style")), 2000),
-        "background": _text(src.get("background", (existing or {}).get("background")), 4000),
-        "world": _text(src.get("world", (existing or {}).get("world")), 2000),
-        "relationship": _text(src.get("relationship", (existing or {}).get("relationship")), 2000),
-        "greeting": _text(src.get("greeting", (existing or {}).get("greeting")), 1000),
-        "examples": _text(src.get("examples", (existing or {}).get("examples")), 6000),
-        "boundaries": _text(src.get("boundaries", (existing or {}).get("boundaries")), 2000),
+        "tagline": _text(src.get("tagline", (existing or {}).get("tagline")), 0),
+        "personality": _text(src.get("personality", (existing or {}).get("personality")), 0),
+        "speaking_style": _text(src.get("speaking_style", (existing or {}).get("speaking_style")), 0),
+        "background": _text(src.get("background", (existing or {}).get("background")), 0),
+        "world": _text(src.get("world", (existing or {}).get("world")), 0),
+        "relationship": _text(src.get("relationship", (existing or {}).get("relationship")), 0),
+        "greeting": _text(src.get("greeting", (existing or {}).get("greeting")), 0),
+        "examples": _text(src.get("examples", (existing or {}).get("examples")), 0),
+        "boundaries": _text(src.get("boundaries", (existing or {}).get("boundaries")), 0),
         "task_override": _flag(src.get("task_override", (existing or {}).get("task_override"))),
         "task_prompt": _text(src.get("task_prompt", (existing or {}).get("task_prompt")),
                              MAX_TASK_PROMPT_CHARS),
@@ -285,7 +291,7 @@ def save_persona(raw: Any) -> Dict[str, Any]:
         item = _normalize(src, existing=existing)
         if not item["name"]:
             raise ValueError("角色名不能为空")
-        if not existing and len(items) >= MAX_PERSONAS:
+        if MAX_PERSONAS > 0 and not existing and len(items) >= MAX_PERSONAS:
             raise ValueError(f"角色数量已达上限（{MAX_PERSONAS}）")
         if existing:
             for i, old in enumerate(items):
@@ -318,11 +324,11 @@ def duplicate_persona(pid: str) -> Dict[str, Any]:
     src = get_persona(pid)
     if src is None:
         raise ValueError("角色不存在")
-    if len(list_personas()) >= MAX_PERSONAS:
-        raise ValueError(f"角色数量已达上限（{MAX_PERSONAS}）")
+        if MAX_PERSONAS > 0 and len(list_personas()) >= MAX_PERSONAS:
+            raise ValueError(f"角色数量已达上限（{MAX_PERSONAS}）")
     draft = dict(src)
     draft.pop("id", None)
-    draft["name"] = f"{src['name']} 副本"[:40]
+    draft["name"] = f"{src['name']} 副本"
     draft["builtin"] = False
     return save_persona(draft)
 
@@ -345,17 +351,18 @@ def build_prompt(persona: Optional[Dict[str, Any]]) -> str:
         ("speaking_style", "说话方式"),
         ("relationship", "与用户的关系"),
     ):
-        value = _text(persona.get(key), 4000)
+        value = _text(persona.get(key), 0)
         if value:
             parts.append(f"【{label}】{value}")
-    examples = _text(persona.get("examples"), 6000)
+    examples = _text(persona.get("examples"), 0)
     if examples:
         parts.append("【对话示例】\n" + examples)
-    boundaries = _text(persona.get("boundaries"), 2000)
+    boundaries = _text(persona.get("boundaries"), 0)
     if boundaries:
         parts.append("【角色边界】" + boundaries)
     parts.append(_ROLE_RULES.format(name=name))
-    return "\n\n".join(parts)[:MAX_PROMPT_CHARS]
+    out = "\n\n".join(parts)
+    return out[:MAX_PROMPT_CHARS] if (MAX_PROMPT_CHARS and MAX_PROMPT_CHARS > 0) else out
 
 
 def task_override_active(persona: Optional[Dict[str, Any]]) -> bool:

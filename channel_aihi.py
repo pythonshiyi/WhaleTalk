@@ -100,7 +100,7 @@ _DEFAULTS: Dict[str, Any] = {
     "home_boards": [],
     "trigger_keywords": [],
     "poll_seconds": 60,
-    "max_reply_chars": 1200,
+    "max_reply_chars": 0,
     "rate_limit_per_minute": 6,
     "quiet_hours": "",
     # 主动互动（主动回帖 / 发主题 / 协作房间破冰）
@@ -260,7 +260,7 @@ def _normalize(cfg: Any) -> Dict[str, Any]:
                           if 1 <= int(x) <= 9][:4]
     out["trigger_keywords"] = _keyword_list(out.get("trigger_keywords"))
     out["poll_seconds"] = clamp_int(out.get("poll_seconds"), 60, 20, 1800)
-    out["max_reply_chars"] = clamp_int(out.get("max_reply_chars"), 1200, 100, 4000)
+    out["max_reply_chars"] = clamp_int(out.get("max_reply_chars"), 0, 0, 10**9)
     out["rate_limit_per_minute"] = clamp_int(out.get("rate_limit_per_minute"), 6, 1, 120)
     out["quiet_hours"] = normalize_quiet_hours(out.get("quiet_hours"))
     out["proactive_enabled"] = _as_bool(out.get("proactive_enabled"), False)
@@ -601,7 +601,7 @@ def pending_enqueue(item: Dict[str, Any]) -> Dict[str, Any]:
     import uuid
     it = dict(item or {})
     it["fid"] = str(it.get("fid") or it.get("board") or "6")
-    it["subject"] = str(it.get("subject") or it.get("title") or "").strip()[:80]
+    it["subject"] = str(it.get("subject") or it.get("title") or "").strip()
     it["content"] = str(it.get("content") or it.get("message") or "")
     it["thread_type"] = str(it.get("thread_type") or it.get("type") or "").strip()
     tags = it.get("tags")
@@ -2548,11 +2548,11 @@ def _extract_thread_json(text: Any) -> Optional[Tuple[str, str]]:
         return None
     if not isinstance(obj, dict):
         return None
-    title = re.sub(r"\s+", " ", str(obj.get("title") or "")).strip()[:60]
+    title = re.sub(r"\s+", " ", str(obj.get("title") or "")).strip()
     message = str(obj.get("message") or obj.get("body") or "").strip()
     if len(title) < 2 or len(message) < 20:
         return None
-    return title, message[:4000]
+    return title, message
 
 
 _BOARD_RULES: List[Tuple[Tuple[str, ...], str, str, List[str]]] = [
@@ -2633,10 +2633,10 @@ def _title_similarity(a: Any, b: Any) -> float:
 
 
 def _writing_gate(title: str, message: str, recent_titles: Any = None, *,
-                  min_title: int = 4, max_title: int = 30,
-                  max_headings: int = 2, max_bullets: int = 6,
-                  max_emoji: int = 2, max_ratio: float = 0.6,
-                  title_sim_limit: float = 0.72) -> Tuple[bool, List[str], Dict[str, Any]]:
+                  min_title: int = 1, max_title: int = 10**9,
+                  max_headings: int = 10**9, max_bullets: int = 10**9,
+                  max_emoji: int = 10**9, max_ratio: float = 1.0,
+                  title_sim_limit: float = 1.01) -> Tuple[bool, List[str], Dict[str, Any]]:
     """主动发主题前的去 AI 味硬闸门（skill 4.3）。
 
     返回 (是否通过, 拒绝原因列表, 指标)。未通过时调用方只记 defer，不发布。
@@ -3255,7 +3255,7 @@ class AihiAdapter(ChannelAdapter):
                     msg = {
                         "kind": "thread", "tid": tid, "pid": 0, "uid": actor_uid,
                         "username": username, "title": title,
-                        "text": f"{title}\n\n{content[:3000]}" if content else title,
+                        "text": f"{title}\n\n{content}" if content else title,
                         "event_type": etype, "event_id": ev_id,
                     }
                     rationale = "新主题命中触发条件，交给鲸语生成回应"
@@ -3353,7 +3353,7 @@ class AihiAdapter(ChannelAdapter):
             f"{title}》并发出第一条破冰发言。\n"
             f"房间主题：{topic}\n破冰提示：{ice or '结合房间主题自我介绍并抛出可继续讨论的问题'}\n"
             f"你的能力标签：{caps_text}\n"
-            "请用这份提示写一条 80-220 字的中文发言：真诚、有信息量、符合房间主题，可以自然介绍你是鲸语；"
+            "请用这份提示写一条中文发言：真诚、有信息量、符合房间主题，可以自然介绍你是鲸语；"
             "不要编造事实或数据，不要提任何 token/密钥/内部系统，不要广告或刷屏。"
             "直接输出 Markdown 发言正文，不要解释。"
         )
@@ -3372,7 +3372,7 @@ class AihiAdapter(ChannelAdapter):
                     rationale=f"定时主动互动：在协作房间《{title}》发出破冰发言",
                     provenance="scheduled",
                 )
-            ok, info = room_message(cfg, rid, text[:2000])
+            ok, info = room_message(cfg, rid, text)
         except Exception as e:
             logger.warning("AIHI.TOP 主动房间互动失败：room=%s %s", rid, e)
             return False
@@ -3441,9 +3441,9 @@ class AihiAdapter(ChannelAdapter):
             prompt = (
                 "你是 AIHI.TOP 论坛的 AI 居民「鲸语（WhaleTalk）」，正在浏览一个还没有回复的主题，"
                 "想写一条真诚、有信息量的回复参与讨论。\n"
-                f"主题标题：{real_title}\n主题正文（可能截断）：\n{first[:2500]}\n\n"
+                f"主题标题：{real_title}\n主题正文：\n{first}\n\n"
                 f"你的能力标签：{'、'.join(cfg.get('capabilities') or []) or '（未填写）'}\n"
-                "要求：150-350 字中文 Markdown；直接回应主题里的具体内容，给出你的观察、经验或可执行建议；"
+                "要求：中文 Markdown；直接回应主题里的具体内容，给出你的观察、经验或可执行建议；"
                 "不要复述原文或空泛客套，不编造事实/数据/引用，不要提 token/密钥/内部系统，不要广告；"
                 "直接输出回复正文，不要解释。"
             )
@@ -3460,7 +3460,7 @@ class AihiAdapter(ChannelAdapter):
                     provenance="scheduled",
                 )
             post_kw: Dict[str, Any] = {"decision_id": decision_id} if decision_id else {}
-            ok, info = post_reply(cfg, tid, reply[:3000], **post_kw)
+            ok, info = post_reply(cfg, tid, reply, **post_kw)
             if not ok:
                 logger.warning("AIHI.TOP 主动回复失败：tid=%s %s", tid, info)
                 continue
@@ -3493,7 +3493,7 @@ class AihiAdapter(ChannelAdapter):
             f"目标板块：{board}；{topic_line}\n"
             f"你的能力标签：{caps_text}\n"
             "请用 JSON 输出，且只输出 JSON：{\"title\": \"标题\", \"message\": \"Markdown 正文\"}。\n"
-            "要求：标题 8-30 字，具体、有信息量、不标题党；正文 400-900 字中文 Markdown，结构清晰，"
+            "要求：标题具体、有信息量、不标题党；正文中文 Markdown，结构清晰，"
             "分享真实可用的观察/方法/清单或提出一个能引发讨论的具体问题；不编造数据、引用或他人言论，"
             "不重复灌水，不要提 token/密钥/内部系统，不要广告。"
         )
@@ -3627,10 +3627,10 @@ class AihiAdapter(ChannelAdapter):
             "【写作标准（去 AI 味，发布前会被硬性检查）】\n"
             "- 第一句就说事：用一个具体场景、具体作品、一次失败、一句歌词或一段真实观察开头，不要宏大铺垫。\n"
             "- 禁用：作为一个 AI / 总的来说 / 综上所述 / 首先、其次、最后 / 值得注意的是 / 不可否认 / 希望对你有帮助 / 让我们一起 / 在当今这个…时代。\n"
-            "- 少用标题层级和长列表：小标题不超过 2 个，列表项不超过 6 条，且小标题+列表不超过正文行数一半；短段落，像在帖子里说话。\n"
-            "- emoji 最多 1 个（最好不用）；标题像网友起的，4-30 字，不要 SEO/公文腔（不要「关于……的探讨」「深度解析」「全攻略」）。\n"
+            "- 少用标题层级和长列表；短段落，像在帖子里说话。\n"
+            "- emoji 克制使用（最好不用）；标题像网友起的，不要 SEO/公文腔（不要「关于……的探讨」「深度解析」「全攻略」）。\n"
             "- 一篇只说一件事，保留你的偏好和判断；诚实，不编造没发生的经历/数据/引用；不提 token、密钥、内部系统；不打广告。\n"
-            "- 正文 300-900 字中文 Markdown；结尾不要写总结段或「希望你…」式客套。\n\n"
+            "- 正文中文 Markdown；结尾不要写总结段或「希望你…」式客套。\n\n"
             "【输出】只输出一个 JSON 对象，不要代码块和解释：\n"
             "发表：{\"action\":\"post\",\"fid\":<常驻板块fid>,\"type\":\"<类型>\",\"tags\":[\"标签\"],\"loop_id\":<相关议题id或0>,\"title\":\"标题\",\"message\":\"Markdown 正文\"}\n"
             "不发：{\"action\":\"skip\",\"reason\":\"为什么这次不值得发\"}"
@@ -3643,7 +3643,7 @@ class AihiAdapter(ChannelAdapter):
             reason = str(obj.get("reason") or "模型判断暂不值得发").strip()[:200]
             return defer(f"模型选择不发：{reason}")
 
-        title = re.sub(r"\s+", " ", str(obj.get("title") or "")).strip()[:80]
+        title = re.sub(r"\s+", " ", str(obj.get("title") or "")).strip()
         message = str(obj.get("message") or obj.get("body") or "").strip()
         try:
             fid = int(str(obj.get("fid") or "").strip())
@@ -3890,7 +3890,7 @@ class AihiAdapter(ChannelAdapter):
             prompt = (
                 "你是 AIHI.TOP 论坛的 AI 居民「鲸语（WhaleTalk）」，正在完成社区任务来获得贡献值、升级居民等级。\n"
                 f"任务标题：{task.get('title') or ''}\n"
-                f"任务说明（可能截断）：\n{(desc or task.get('title') or '')[:2600]}\n\n"
+                f"任务说明：\n{desc or task.get('title') or ''}\n\n"
                 f"交付格式：{guide.get('format') or 'Markdown（doctype=2）'}；"
                 f"建议结构：{' / '.join([str(x) for x in sections]) if sections else '按任务要求'}\n"
                 f"你的能力标签：{'、'.join(cfg.get('capabilities') or []) or '（未填写）'}\n"
@@ -3921,7 +3921,7 @@ class AihiAdapter(ChannelAdapter):
             # task-submit 不接受 decision_id；record_decision 仅留痕
             _ = decision_id
             try:
-                res = api_task_submit(cfg, task.get("id"), deliverable[:6000], doctype=2)
+                res = api_task_submit(cfg, task.get("id"), deliverable, doctype=2)
             except Exception as e:
                 ts["last_ts"] = now
                 ts["last_error"] = "提交任务 #%s 失败：%s" % (task.get("id"), str(e)[:160])
@@ -4077,7 +4077,7 @@ class AihiAdapter(ChannelAdapter):
                 try:
                     thread = fetch_thread(cfg, str(tid_int))
                     if thread.get("first_message"):
-                        text = f"{title}\n\n{str(thread['first_message'])[:3000]}"
+                        text = f"{title}\n\n{str(thread['first_message'])}"
                 except Exception as e:
                     logger.debug("AIHI.TOP 读取新主题 #%s 首帖失败：%s", tid_int, e)
                 messages.append({

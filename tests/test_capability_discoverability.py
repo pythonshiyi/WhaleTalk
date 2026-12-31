@@ -50,7 +50,10 @@ def test_compact_tool_map_shows_create_capability_within_budget():
     assert "create_capability" in text
     assert "create_plugin" in text
     assert "能力包" in text
-    assert len(text) <= dc._tool_map_budget()
+    # 显式配置预算时仍在预算内并保留扩展入口
+    limited = dc.build_tool_index(dc.TOOLS, compact=True, max_chars=1000)
+    assert "create_capability" in limited and "create_plugin" in limited
+    assert len(limited) <= 1000
 
 
 def test_smart_hint_keeps_capability_pack_guidance_after_map_drops():

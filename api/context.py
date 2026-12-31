@@ -78,11 +78,13 @@ def _compress_messages(messages, cfg, client, session_id=None, pure_chat=False):
     返回 (new_messages, info_dict)。
     """
     summary_prompt = _s._DIALOG_SUMMARY_PROMPT if pure_chat else _s._SUMMARY_PROMPT
-    max_tokens = int(cfg.get("max_context_tokens") or 400000)
-    max_chars = int(cfg.get("max_context_chars") or 500000)
+    max_tokens = int(cfg.get("max_context_tokens") or 0)  # 0 = 不限
+    max_chars = int(cfg.get("max_context_chars") or 0)    # 0 = 不限
+    if max_tokens <= 0 and max_chars <= 0:
+        return messages, None
     kept_turns = max(3, int(cfg.get("min_kept_turns") or 8))
     tokens_total, chars_total = _s._context_size(messages)
-    if tokens_total <= max_tokens and chars_total <= max_chars:
+    if (max_tokens <= 0 or tokens_total <= max_tokens) and (max_chars <= 0 or chars_total <= max_chars):
         return messages, None
 
     # 基础系统提示词固定保留：先摘出全部 system 消息（不参与轮次裁剪），
@@ -113,7 +115,7 @@ def _compress_messages(messages, cfg, client, session_id=None, pure_chat=False):
     if first_user is not None:
         pinned = [{
             "role": "system",
-            "content": "[原始任务·不可裁剪]\n" + str(first_user.get("content") or "")[:4000],
+            "content": "[原始任务·不可裁剪]\n" + str(first_user.get("content") or ""),
         }]
     kept = sys_msgs + pinned + [m for t in kept_turns_list for m in t]
     removed_msgs = [m for t in removed_turns for m in t]
@@ -159,9 +161,9 @@ def _compress_messages(messages, cfg, client, session_id=None, pure_chat=False):
             newly_turns = removed_turns
         try:
             payload = "\n".join(
-                f"{m.get('role')}: {str(m.get('content') or '')[:4000]}"
+                f"{m.get('role')}: {str(m.get('content') or '')}"
                 for m in [x for t in newly_turns for x in t] if m.get("content")
-            )[:60000]
+            )
             parts = [summary_prompt]
             if prev and prev.get("text"):
                 parts.append("### 已有摘要（在此基础上增量更新，保留仍有效的信息）\n" + prev["text"])
@@ -212,32 +214,23 @@ def _compress_messages(messages, cfg, client, session_id=None, pure_chat=False):
     }
 
     # ── 压缩后二次校验：若仍超限（单轮过大/摘要过大），做更激进的兜底 ──
-    # ① 先试保留更少轮次；② 仍超则截断超长消息内容；③ 仍超则丢弃最老的保留轮。
-    # 避免"压缩后仍超限 → 请求直接被服务端拒绝"导致整轮卡死。
+    # 默认不截断消息正文；若配置了上限（>0）仍超限，则丢弃较老的保留消息直到满足。
     try:
+        def _over(t, c):
+            return (max_tokens > 0 and t > max_tokens) or (max_chars > 0 and c > max_chars)
+
         t_after, c_after = _s._context_size(kept)
-        rounds = 0
-        while (t_after > max_tokens or c_after > max_chars) and rounds < 4:
-            # 丢一条最老的保留消息，但**保留全部前置 system**（基础提示词 / 原始任务 /
-            # 结构化摘要都在前面，丢它们等于丢人格与任务指令）。
+        guard = 0
+        while _over(t_after, c_after) and guard < 10000:
             drop_idx = next((i for i, m in enumerate(kept) if m.get("role") != "system"), -1)
-            if drop_idx >= 0:
-                kept = kept[:drop_idx] + kept[drop_idx + 1:]
-            # 再截断超长单条（>6000 字符压到 6000）
-            for idx, m in enumerate(kept):
-                c = m.get("content")
-                if isinstance(c, str) and len(c) > 6000:
-                    kept[idx] = dict(m)
-                    kept[idx]["content"] = c[:6000] + "\n…[超长已截断]"
+            if drop_idx < 0:
+                break
+            kept = kept[:drop_idx] + kept[drop_idx + 1:]
             t_after, c_after = _s._context_size(kept)
-            rounds += 1
-        if t_after > max_tokens or c_after > max_chars:
-            # 终极兜底：保留系统提示词 + 原始任务 + 最后 kept_turns 轮且每轮截断（极少发生）
+            guard += 1
+        if _over(t_after, c_after):
             _tail = [dict(m) for m in body_msgs[-max(8, kept_turns):]]
             kept = [dict(m) for m in sys_msgs] + [dict(m) for m in pinned] + _tail
-            for m in kept:
-                if isinstance(m.get("content"), str) and len(m["content"]) > 6000:
-                    m["content"] = m["content"][:6000] + "\n…[超长已截断]"
             info["mode"] = "trim"
             info["hard_trim"] = True
     except Exception as e:

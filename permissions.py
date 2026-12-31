@@ -42,7 +42,7 @@ DEFAULT_PERMISSIONS = {
         "allow_write": True,       # whitelist 模式开关；blacklist 模式忽略
         "allowed_dirs": [],        # whitelist 模式白名单；blacklist 模式忽略
         "blocked_dirs": [],        # 黑名单生效时命中的路径拒绝（默认空 = 不限制）
-        "max_write_size": 50 * 1024 * 1024,
+        "max_write_size": 0,
     },
     "shell": {
         "allow_run_command": True, # whitelist 模式开关；blacklist 模式忽略
@@ -357,7 +357,7 @@ def max_write_size():
     except (TypeError, ValueError):
         pass
     try:
-        return int(_data["filesystem"].get("max_write_size", 50 * 1024 * 1024))
+        return int(_data["filesystem"].get("max_write_size", 0))
     except (TypeError, ValueError):
         return 50 * 1024 * 1024
 

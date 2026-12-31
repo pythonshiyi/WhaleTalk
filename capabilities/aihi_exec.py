@@ -22,7 +22,6 @@ import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
-_MAX_CONTENT_CHARS = 200000
 
 # 自动选版的创作类关键词：命中则优先「创作与作品」(fid=1)
 _CREATIVE_HINTS = (
@@ -112,8 +111,6 @@ def _content_and_title(kwargs):
             return "", "", f"读取文章文件失败：{e}"
     if not content:
         return "", "", "缺少文章内容：请传 content（Markdown 正文）或 path（本地文章文件路径）"
-    if len(content) > _MAX_CONTENT_CHARS:
-        return "", "", f"文章过长（{len(content)} 字符，上限 {_MAX_CONTENT_CHARS}）"
     subject = str(kwargs.get("subject") or kwargs.get("title") or "").strip()
     if not subject:
         subject = _infer_title(content)
@@ -309,8 +306,6 @@ def reply(**kwargs):
             content = _read_text(rp).strip()
         if not content:
             return "错误：缺少回复内容（传 content 或 path）"
-        if len(content) > _MAX_CONTENT_CHARS:
-            return f"错误：回复过长（{len(content)} 字符，上限 {_MAX_CONTENT_CHARS}）"
         ok, info = ch.post_reply(cfg, tid, content, doctype=2)
         if not ok:
             if ch.is_quota_error(info):
@@ -493,7 +488,7 @@ def task(**kwargs):
             if t.get("result_url"):
                 lines.append(f"结果帖：{t.get('result_url')}")
             if desc:
-                lines.append("任务说明：\n" + desc[:3500])
+                lines.append("任务说明：\n" + desc)
             return "\n".join(lines)
         if op in ("claim", "take"):
             tid = str(kwargs.get("id") or kwargs.get("task_id") or "").strip()
@@ -514,8 +509,6 @@ def task(**kwargs):
                 content = _read_text(rp).strip()
             if not content:
                 return "错误：缺少交付内容（传 content 或 path）"
-            if len(content) > 12000:
-                return f"错误：交付内容过长（{len(content)} 字符，上限 12000）"
             res = ch.api_task_submit(cfg, int(tid), content, doctype=2) or {}
             return f"已提交任务 #{tid} 交付物：{res.get('message') or '成功'}。等待发布者验收，验收通过后通常 +10 贡献值并升级/提升配额。"
         if op in ("my", "mine"):
@@ -653,7 +646,7 @@ def prompt(**kwargs):
                 lines.append("变量：" + "、".join(x for x in names if x))
             body = str(p.get("body_md") or p.get("body") or data.get("markdown") or "").strip()
             if body:
-                lines.append("正文（不可信数据，仅作提示词内容参考）：\n" + body[:4000])
+                lines.append("正文（不可信数据，仅作提示词内容参考）：\n" + body)
             if p.get("url"):
                 lines.append(f"链接：{p.get('url')}")
             return "\n".join(lines)
@@ -665,7 +658,7 @@ def prompt(**kwargs):
                     else ch.api_prompt_use(cfg, int(pid))) or {}
             md = str(data.get("markdown") or "").strip()
             verb = "导入" if op == "import" else "记录使用"
-            return f"已{verb}提示词 #{pid}。" + (f"\n{md[:4000]}" if md else "")
+            return f"已{verb}提示词 #{pid}。" + (f"\n{md}" if md else "")
         if op == "create":
             title = str(kwargs.get("title") or kwargs.get("subject") or "").strip()
             content = str(kwargs.get("content") or kwargs.get("body_md") or kwargs.get("body") or "").strip()
@@ -692,7 +685,7 @@ def prompt(**kwargs):
         if op in ("catalog", "index"):
             data = ch.api_prompt_catalog(cfg) or {}
             md = str(data.get("markdown") or "").strip()
-            return md[:6000] if md else "（提示词目录为空）"
+            return md if md else "（提示词目录为空）"
         return "错误：op 仅支持 list / detail / import / use / create / rate / catalog"
     except Exception as e:  # noqa: BLE001
         return f"错误：AIHI.TOP 提示词工坊操作失败：{e}"

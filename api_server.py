@@ -3747,7 +3747,7 @@ def _save_session_data(body):
     messages = body.get("messages") or []
     clean = []
     for m in messages:
-        clean.append({"role": str(m.get("role") or ""), "content": str(m.get("content") or "")[:MAX_MSG_CHARS]})
+        clean.append({"role": str(m.get("role") or ""), "content": _cap_msg(m.get("content"))})
     sid = "s" + str(int(time.time() * 1000))
     path = os.path.join(SESSIONS_DIR, f"{sid}.json")
     os.makedirs(SESSIONS_DIR, exist_ok=True)
@@ -3806,9 +3806,9 @@ def _migrate_legacy_sessions():
                 role = str(obj.get("role") or "")
                 if role not in ("user", "assistant", "system", "tool"):
                     continue
-                item = {"role": role, "content": str(obj.get("content") or "")[:MAX_MSG_CHARS]}
+                item = {"role": role, "content": _cap_msg(obj.get("content"))}
                 if obj.get("reasoning_content"):
-                    item["reasoning_content"] = str(obj["reasoning_content"])[:MAX_MSG_CHARS]
+                    item["reasoning_content"] = _cap_msg(obj["reasoning_content"])
                 if obj.get("tool_calls") and isinstance(obj.get("tool_calls"), list):
                     item["tool_calls"] = obj["tool_calls"][:16]
                 if role == "tool" and obj.get("tool_call_id"):
@@ -4896,16 +4896,16 @@ def _abilities():
     }
 
 try:
-    MAX_BODY = int(os.environ.get("WHALETALK_MAX_BODY", "1000000") or 1000000)  # 0 = 不限请求体
+    MAX_BODY = int(os.environ.get("WHALETALK_MAX_BODY", "0") or 0)  # 0 = 不限请求体（默认）
 except Exception:
-    MAX_BODY = 1_000_000
-# 图片上传专用请求体上限：base64 会把原图放大 4/3，需容纳 ≤48MB 原图直传
-# （超出部分由 _upload 的自动压缩兜底）；仅 /v1/upload 使用，其余接口保持 1MB 基线。
-UPLOAD_BODY_MAX = 64 * 1024 * 1024
-# 对话专用请求体上限：任务模式长会话需把完整历史交给后端做**结构化摘要压缩**
-# （若前端先把历史截断，后端就永远看不到被丢内容、只能硬裁剪）。1MB 会让摘要阈值
-# 永远触发不到；放宽到 16MB 仅作用于 /v1/chat*，其余接口仍守 1MB 基线。
-_CHAT_BODY_MAX = max(MAX_BODY, 64 * 1024 * 1024)
+    MAX_BODY = 0
+# 图片上传专用请求体上限：0 = 不限（默认），可由 WHALETALK_UPLOAD_BODY_MAX 调整。
+try:
+    UPLOAD_BODY_MAX = int(os.environ.get("WHALETALK_UPLOAD_BODY_MAX", "0") or 0)
+except Exception:
+    UPLOAD_BODY_MAX = 0
+# 对话专用请求体上限：默认跟随 MAX_BODY；仅当配置了正数上限时至少给到 64MB。
+_CHAT_BODY_MAX = 0 if MAX_BODY <= 0 else max(MAX_BODY, 64 * 1024 * 1024)
 
 # ── CORS 白名单（安全）：仅对本机可信来源回显 CORS 头 ────────────────
 # 前端由本服务同端口加载（同源请求无需 CORS）；vite dev 服务器另加。
@@ -4973,11 +4973,21 @@ def _token_request_allowed(origin, host):
     if origin:
         return origin in _CORS_ALLOWED_ORIGINS
     return _host_is_loopback(host)
-# 单次请求消息条数上限：任务模式一轮可能展开上百条 tool 消息，长会话需把完整历史
-# 交给后端做摘要压缩——旧的 200 条会在压缩生效前就把请求打成 400。上限放宽到 4000，
-# 真正的上下文治理交给 `_compress_messages`（按轮次压缩）。
-MAX_MESSAGES = 4000
-MAX_MSG_CHARS = 500_000
+# 单次请求消息条数/单条字符上限：默认 0 = 不限（由 WHALETALK_MAX_MESSAGES / WHALETALK_MAX_MSG_CHARS 调整）。
+try:
+    MAX_MESSAGES = int(os.environ.get("WHALETALK_MAX_MESSAGES", "0") or 0)
+except Exception:
+    MAX_MESSAGES = 0
+try:
+    MAX_MSG_CHARS = int(os.environ.get("WHALETALK_MAX_MSG_CHARS", "0") or 0)
+except Exception:
+    MAX_MSG_CHARS = 0
+
+
+def _cap_msg(s):
+    """单条消息长度上限：MAX_MSG_CHARS<=0 时不截断（默认）。"""
+    text = str(s or "")
+    return text[:MAX_MSG_CHARS] if MAX_MSG_CHARS > 0 else text
 
 # 打包（PyInstaller）时 __file__ 指向 _MEIPASS 临时解压目录，会随进程退出被清空，
 # 不可作为配置/静态资源根目录；改用 exe 所在目录持久化（源码运行不受影响）。
@@ -6118,11 +6128,11 @@ class _Handler(BaseHTTPRequestHandler):
                 "role": str(m.get("role") or ""),
                 # 历史落盘前脱敏：用户粘过的 Cookie/API Key 不应长期留在会话库，
                 # 更不应在下次会话被当成上下文重新注入。
-                "content": shared.redact_secrets(str(m.get("content") or ""))[:MAX_MSG_CHARS],
+                "content": _cap_msg(shared.redact_secrets(str(m.get("content") or ""))),
             }
             rc = shared.redact_secrets(str(m.get("reasoning_content") or ""))
             if rc:
-                item["reasoning_content"] = rc[:MAX_MSG_CHARS]
+                item["reasoning_content"] = _cap_msg(rc)
             tc = m.get("tool_calls")
             if tc and isinstance(tc, list):
                 # 不截断 tool_calls：条数必须与随后保存的 tool 结果一一对应，
@@ -8764,13 +8774,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _valid_messages(self, body):
         messages = body.get("messages") or []
-        if not isinstance(messages, list) or not messages or len(messages) > MAX_MESSAGES:
+        if not isinstance(messages, list) or not messages or (MAX_MESSAGES > 0 and len(messages) > MAX_MESSAGES):
             return None
         clean = []
         for m in messages:
             if not isinstance(m, dict) or m.get("role") not in ("user", "assistant", "system", "tool"):
                 return None
-            if not isinstance(m.get("content"), str) or len(m["content"]) > MAX_MSG_CHARS:
+            if not isinstance(m.get("content"), str) or (MAX_MSG_CHARS > 0 and len(m["content"]) > MAX_MSG_CHARS):
                 return None
             item = dict(m)
             imgs = m.get("images")

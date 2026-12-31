@@ -239,7 +239,7 @@ def im_send(text, title="", channel=""):
             if name == "telegram":
                 token, chat_id = val
                 url = f"https://api.telegram.org/bot{token}/sendMessage"
-                resp = _http_client().post(url, json={"chat_id": chat_id, "text": body[:4000]}, timeout=15)
+                resp = _http_client().post(url, json={"chat_id": chat_id, "text": body}, timeout=15)
                 ok = resp.status_code < 400
                 if not ok:
                     any_fail = True
@@ -247,7 +247,7 @@ def im_send(text, title="", channel=""):
                 else:
                     sent.append(f"{name}:✅")
             else:
-                resp = _http_client().post(val[0], json={"msgtype": "text", "text": {"content": body[:4000]}}, timeout=15)
+                resp = _http_client().post(val[0], json={"msgtype": "text", "text": {"content": body}}, timeout=15)
                 ok = resp.status_code < 400
                 detail = resp.status_code
                 # 钉钉/企业微信/ServerChan 的错误以 HTTP 200 + errcode/code 返回，
@@ -303,8 +303,8 @@ def telegram_poll_updates(timeout=15, limit=5):
     if not token:
         return "未配置 telegram_bot_token（系统菜单 → IM 通道配置 可开启）"
     try:
-        timeout = clamp_int(timeout or 15, 15, lo=1, hi=60)
-        limit = clamp_int(limit or 5, 5, lo=1, hi=20)
+        timeout = clamp_int(timeout or 15, 15, lo=1)
+        limit = clamp_int(limit or 5, 5, lo=1)
     except (TypeError, ValueError):
         timeout, limit = 15, 5
     offset = int(getattr(_dc, "_TELEGRAM_OFFSET", 0) or 0)
@@ -336,7 +336,7 @@ def telegram_poll_updates(timeout=15, limit=5):
         if chat_id and str(msg.get("chat", {}).get("id")) != chat_id:
             continue
         sender = (msg.get("from") or {}).get("username") or (msg.get("from") or {}).get("first_name") or "?"
-        text = str(msg.get("text") or "[非文本消息]")[:500]
+        text = str(msg.get("text") or "[非文本消息]")
         lines.append(f"@{sender}: {text}")
     # 写回 dc 的模块级游标（`from deepseek_client import _TELEGRAM_OFFSET` 只会改本模块副本）
     _dc._TELEGRAM_OFFSET = max_id
@@ -380,11 +380,11 @@ def read_email(limit=10, since_days=3):
         if not (host and user and pwd):
             return "错误：imap 配置不完整（host/user/password 必填）"
         try:
-            lim = clamp_int(limit or 10, 10, lo=1, hi=50)
+            lim = clamp_int(limit or 10, 10, lo=1)
         except (TypeError, ValueError):
             lim = 10
         try:
-            days = clamp_int(since_days or 3, 3, lo=0, hi=30)
+            days = clamp_int(since_days or 3, 3, lo=0)
         except (TypeError, ValueError):
             days = 3
         import imaplib
@@ -522,7 +522,7 @@ def agent_mail(action="list", q="", id="", to="", subject="", body="", dir="",
 
     cmd = []
     try:
-        limit = clamp_int(limit or 10, 10, lo=1, hi=50)
+        limit = clamp_int(limit or 10, 10, lo=1)
     except (TypeError, ValueError):
         limit = 10
 

@@ -66,8 +66,10 @@ def test_compact_signature_and_activation_reply_budget():
     reply = dc.build_activation_reply(set(members), set(members), dc.TOOLS)
     assert "已激活工具:" in reply
     assert "工具签名" in reply and "(" in reply
-    assert "未展开" in reply
-    assert len(reply) <= dc.ACTIVATION_REPLY_MAX_CHARS
+    # 默认不限长度：所有签名展开
+    assert "未展开" not in reply
+    small = dc.build_activation_reply(set(members), set(members), dc.TOOLS, max_chars=300)
+    assert len(small) <= 300 and "未展开" in small
 
 
 def _chunk(tool_calls=None, content=None, finish=None):

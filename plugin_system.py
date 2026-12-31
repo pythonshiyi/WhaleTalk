@@ -63,15 +63,21 @@ _COMMAND_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _RUNTIME_MODES = ("worker", "oneshot", "none")
 _TRIGGER_TYPES = ("command", "schedule", "webhook")
 
-_MAX_PACKAGE_FILES = 500
-_MAX_PACKAGE_BYTES = 20 * 1024 * 1024
-_MAX_RESULT_CHARS = 100_000
+def _env_int(name, default):
+    try:
+        return int(os.environ.get("WHALETALK_" + name, str(default)) or 0)
+    except Exception:
+        return default
+
+_MAX_PACKAGE_FILES = _env_int("PLUGIN_MAX_PACKAGE_FILES", 0)      # 0 = 不限
+_MAX_PACKAGE_BYTES = _env_int("PLUGIN_MAX_PACKAGE_BYTES", 0)      # 0 = 不限
+_MAX_RESULT_CHARS = _env_int("PLUGIN_MAX_RESULT_CHARS", 0)        # 0 = 不限
 _MAX_LOG_LINES = 300
 _MAX_RECENT = 20
 _DEFAULT_TIMEOUT = 30.0
-_MAX_AI_MESSAGES = 40
-_MAX_AI_PROMPT_CHARS = 80_000
-_MAX_AI_TIMEOUT = 600.0
+_MAX_AI_MESSAGES = _env_int("PLUGIN_MAX_AI_MESSAGES", 0)          # 0 = 不限
+_MAX_AI_PROMPT_CHARS = _env_int("PLUGIN_MAX_AI_PROMPT_CHARS", 0)  # 0 = 不限
+_MAX_AI_TIMEOUT = float(_env_int("PLUGIN_MAX_AI_TIMEOUT", 0))     # 0 = 不限
 
 _DATA_DIR = None
 _BUNDLED_DIR = ""
@@ -527,7 +533,7 @@ def pack_directory(src_dir):
     files = list(_iter_plugin_files(src))
     if "plugin.json" not in {rel for rel, _ in files}:
         raise ValueError("打包文件缺少 plugin.json")
-    if len(files) > _MAX_PACKAGE_FILES:
+    if _MAX_PACKAGE_FILES > 0 and len(files) > _MAX_PACKAGE_FILES:
         raise ValueError(f"插件文件数超过上限 {_MAX_PACKAGE_FILES}")
     buf = io.BytesIO()
     total = 0
@@ -539,7 +545,7 @@ def pack_directory(src_dir):
             except OSError as e:
                 raise ValueError(f"读取文件失败 {rel}：{e}") from e
             total += len(data)
-            if total > _MAX_PACKAGE_BYTES:
+            if _MAX_PACKAGE_BYTES > 0 and total > _MAX_PACKAGE_BYTES:
                 raise ValueError(f"插件包超过大小上限 {_MAX_PACKAGE_BYTES // (1024 * 1024)}MB")
             info = zipfile.ZipInfo(rel, date_time=(2020, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
@@ -556,7 +562,7 @@ def _extract_archive(archive_bytes, dest):
         return False, f"不是有效的 .wtp 包（zip 解析失败）：{e}"
     with zf:
         infos = zf.infolist()
-        if len(infos) > _MAX_PACKAGE_FILES:
+        if _MAX_PACKAGE_FILES > 0 and len(infos) > _MAX_PACKAGE_FILES:
             return False, f"插件包文件数超过上限 {_MAX_PACKAGE_FILES}"
         total = 0
         names = set()
@@ -576,7 +582,7 @@ def _extract_archive(archive_bytes, dest):
                 return False, f"插件包含重复条目：{rel}"
             names.add(rel)
             total += int(info.file_size or 0)
-            if total > _MAX_PACKAGE_BYTES:
+            if _MAX_PACKAGE_BYTES > 0 and total > _MAX_PACKAGE_BYTES:
                 return False, f"插件包解压后超过大小上限 {_MAX_PACKAGE_BYTES // (1024 * 1024)}MB"
         os.makedirs(dest, exist_ok=True)
         for info in infos:
@@ -741,13 +747,13 @@ def _pack_manifest_and_files(manifest, files):
             if safe == "plugin.json":
                 continue
             entries[safe] = content.encode("utf-8") if isinstance(content, str) else bytes(content)
-        if len(entries) > _MAX_PACKAGE_FILES:
+        if _MAX_PACKAGE_FILES > 0 and len(entries) > _MAX_PACKAGE_FILES:
             raise ValueError(f"插件文件数超过上限 {_MAX_PACKAGE_FILES}")
         total = 0
         for rel in sorted(entries):
             data = entries[rel]
             total += len(data)
-            if total > _MAX_PACKAGE_BYTES:
+            if _MAX_PACKAGE_BYTES > 0 and total > _MAX_PACKAGE_BYTES:
                 raise ValueError(f"插件包超过大小上限 {_MAX_PACKAGE_BYTES // (1024 * 1024)}MB")
             info = zipfile.ZipInfo(rel, date_time=(2020, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
@@ -772,7 +778,7 @@ def install_from_payload(body):
             if os.path.isdir(path):
                 return install_directory(path, overwrite=overwrite, enable=enable, source="directory")
             if os.path.isfile(path):
-                if os.path.getsize(path) > _MAX_PACKAGE_BYTES:
+                if _MAX_PACKAGE_BYTES > 0 and os.path.getsize(path) > _MAX_PACKAGE_BYTES:
                     return {"ok": False, "error": f"插件包超过大小上限 {_MAX_PACKAGE_BYTES // (1024 * 1024)}MB"}
                 with open(path, "rb") as f:
                     raw = f.read()
@@ -814,7 +820,7 @@ def _normalize_ai_messages(messages):
     """校验插件提交给 host.ai.complete 的消息列表，防止无限上下文/非文本注入。"""
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages 必须是非空数组")
-    if len(messages) > _MAX_AI_MESSAGES:
+    if _MAX_AI_MESSAGES > 0 and len(messages) > _MAX_AI_MESSAGES:
         raise ValueError(f"messages 最多 {_MAX_AI_MESSAGES} 条")
     clean = []
     total = 0
@@ -828,7 +834,7 @@ def _normalize_ai_messages(messages):
         if not isinstance(content, str):
             raise ValueError("messages.content 必须是字符串")
         total += len(content)
-        if total > _MAX_AI_PROMPT_CHARS:
+        if _MAX_AI_PROMPT_CHARS > 0 and total > _MAX_AI_PROMPT_CHARS:
             raise ValueError(f"messages 合计超过 {_MAX_AI_PROMPT_CHARS} 字符上限")
         clean.append({"role": role, "content": content})
     if not any(m["content"].strip() for m in clean):
@@ -1063,7 +1069,7 @@ def _plugin_ai_budget(params):
     # 中文约 0.6-1 token/字；JSON 转义与字段包装另计；再留 20% 余量
     est = int(target_chars * 1.25) + (800 if json_output else 200)
     if target_chars <= 0:
-        est = 4096
+        est = _MAX_AI_OUTPUT_TOKENS
     return max(1024, min(_MAX_AI_OUTPUT_TOKENS, est))
 
 
@@ -1086,7 +1092,9 @@ def _plugin_ai_complete(manifest, params, log_fn=None, stream_fn=None):
         timeout = float(opts.get("timeout") or 90.0)
     except (TypeError, ValueError):
         timeout = 90.0
-    timeout = max(5.0, min(timeout, _MAX_AI_TIMEOUT))
+    timeout = max(5.0, timeout)
+    if _MAX_AI_TIMEOUT > 0:
+        timeout = min(timeout, _MAX_AI_TIMEOUT)
 
     import deepseek_client as dc
     client = _resolve_ai_client()
@@ -1536,7 +1544,7 @@ class PluginProcess:
                 result = json.dumps(result, ensure_ascii=False, default=str)
             except (TypeError, ValueError):
                 result = str(result)
-        if isinstance(result, str) and len(result) > _MAX_RESULT_CHARS:
+        if _MAX_RESULT_CHARS > 0 and isinstance(result, str) and len(result) > _MAX_RESULT_CHARS:
             result = result[:_MAX_RESULT_CHARS] + f"\n…（已截断，原长 {len(result)} 字符）"
         return {"ok": True, "result": result if result is not None else ""}
 

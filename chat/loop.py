@@ -312,7 +312,7 @@ def _tool_name_map(messages):
     return out
 
 
-def compact_tool_history(messages, *, soft_chars=120000, keep_recent_tools=8, max_old_chars=2400):
+def compact_tool_history(messages, *, soft_chars=0, keep_recent_tools=8, max_old_chars=2400):
     """工具循环中的上下文滚动压缩（确定性、不调用模型、不修改原列表）。
 
     背景：一个任务可以有很多轮工具调用，旧工具结果（大段源码/命令输出）每轮都随
@@ -324,10 +324,10 @@ def compact_tool_history(messages, *, soft_chars=120000, keep_recent_tools=8, ma
     try:
         soft = int(soft_chars or 0)
         keep = max(1, int(keep_recent_tools or 8))
-        cap = max(400, int(max_old_chars or 2400))
+        cap = int(max_old_chars or 0)
     except (TypeError, ValueError):
-        soft, keep, cap = 120000, 8, 2400
-    if soft <= 0 or not messages:
+        soft, keep, cap = 0, 8, 2400
+    if soft <= 0 or cap <= 0 or not messages:
         return messages
     if _message_chars(messages) <= soft:
         return messages

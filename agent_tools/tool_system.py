@@ -105,7 +105,7 @@ def watch_files(path, pattern="", max_items=50):
     if not (added or removed or modified):
         return f"无变化（{len(snap)} 个文件，自上次检查后无新增/修改/删除）"
     try:
-        limit = clamp_int(max_items or 50, 50, lo=1, hi=100)
+        limit = clamp_int(max_items or 50, 50, lo=1)
     except (TypeError, ValueError):
         limit = 50
     lines = [f"文件变化（{p}）："]
@@ -132,7 +132,7 @@ def watch_files(path, pattern="", max_items=50):
                     "properties": {
                         "query": {"type": "string", "description": "可选：关键词（匹配会话名或开头内容）"},
                         "date": {"type": "string", "description": "可选：日期 YYYY-MM-DD 过滤"},
-                        "limit": {"type": "integer", "description": "可选：最多返回几个会话（默认 5，最多 20）"},
+                        "limit": {"type": "integer", "description": "可选：最多返回几个会话（默认 5，0/留空 = 不限）"},
                     },
                     "required": [],
                 },
@@ -149,7 +149,7 @@ def recall_session(query="", date="", limit=5):
         return "（会话库不可用，无法回顾）"
     import glob as _glob
     try:
-        limit = clamp_int(limit or 5, 5, lo=1, hi=20)
+        limit = clamp_int(limit or 5, 5, lo=1)
     except (TypeError, ValueError):
         limit = 5
     q = str(query or "").strip().lower()
@@ -270,7 +270,7 @@ def read_project_file(path, offset=0, limit=0):
     """读取鲸语自身源码（仅项目目录内白名单扩展名，只读）。
 
     offset/limit：按字符分页（大型文件如 main.py 320KB 需分页读取），
-    limit=0 表示读取到 offset+200000 或文件尾。
+    limit=0 表示读取到文件尾（不截断）。
     """
     raw = os.path.expanduser(str(path or ""))
     # 相对路径按项目根解析（schema 说明是「项目内文件路径，如 web_app.py」；
@@ -300,7 +300,7 @@ def read_project_file(path, offset=0, limit=0):
         total = len(content)
         if off >= total:
             return f"[已到达文件末尾] {p}（共 {total} 字符）"
-        chunk = content[off:off + lim] if lim > 0 else content[off:off + 200000]
+        chunk = content[off:off + lim] if lim > 0 else content[off:]
         head = f"[{p} 第 {off}-{off + len(chunk)} 字符 / 共 {total} 字符]\n"
         return head + chunk + ("\n[已截断，可继续用 offset 读取后续]" if off + len(chunk) < total else "")
     except Exception as e:
@@ -489,13 +489,8 @@ def create_evolution(name, files):
     name = re.sub(r'[\\/:*?"<>|]', "_", str(name or "evolution").strip())[:40] or "evolution"
     if not isinstance(files, list) or not files:
         return '错误：files 必须是非空数组 [{"path": "main.py", "content": "..."}]'
-    if len(files) > 20:
-        return "错误：文件数超过 20 上限"
-    total_bytes = sum(len(str(f.get("content") or "")) for f in files if isinstance(f, dict))
-    if total_bytes > 50 * 1024 * 1024:
-        return "错误：提案内容超过 50MB 总上限"
     # 校验前置：非法路径/类型在创建任何目录前拒绝（避免空分支残留）
-    for f in files[:20]:
+    for f in files:
         if not isinstance(f, dict):
             return "错误：files 元素必须是对象"
         rel = str(f.get("path") or "").strip().replace("\\", "/")
@@ -516,7 +511,7 @@ def create_evolution(name, files):
     written = []
     contents = {}
     has_md = False
-    for f in files[:20]:
+    for f in files:
         rel = str(f.get("path") or "").strip().replace("\\", "/")
         content = f.get("content") or ""
         full = os.path.normpath(os.path.join(branch, rel))
@@ -609,10 +604,16 @@ def _evolve_auto_guard(files):
     if hits:
         return False, (f"触碰了 {', '.join(sorted(set(hits)))}——{_EVOLVE_PROTECTED_HINT}，"
                        "这类改动必须由人合入")
-    if count > 5:
-        return False, f"涉及 {count} 个文件，超过 5 个上限"
-    if lines > 400:
-        return False, f"改动约 {lines} 行，超过 400 行上限"
+    try:
+        import os as _os
+        max_files = int(_os.environ.get("WHALETALK_EVOLVE_AUTO_MAX_FILES", "0") or 0)
+        max_lines = int(_os.environ.get("WHALETALK_EVOLVE_AUTO_MAX_LINES", "0") or 0)
+    except Exception:  # silent-except: 环境变量非法时退回不限
+        max_files = max_lines = 0
+    if max_files > 0 and count > max_files:
+        return False, f"涉及 {count} 个文件，超过 {max_files} 个上限"
+    if max_lines > 0 and lines > max_lines:
+        return False, f"改动约 {lines} 行，超过 {max_lines} 行上限"
     return True, ""
 
 
@@ -628,9 +629,6 @@ def self_evolve(feature_name, files, project_dir=None, tier="branch"):
     name = (feature_name or "improvement").strip()[:40]
     if not files or not isinstance(files, list):
         return "错误：files 必须是非空数组 [{path, content}]"
-    if len(files) > 20:
-        return "错误：文件数超过 20 上限"
-
     tier = str(tier or "branch").strip().lower()
     if tier not in ("branch", "auto"):
         return "错误：tier 只能是 branch（提交分支待人合入）或 auto（验证全过自动合入）"
@@ -682,7 +680,7 @@ def self_evolve(feature_name, files, project_dir=None, tier="branch"):
     # 应用补丁前：内存备份每个目标文件原内容。回滚时写回备份，
     # 100% 恢复生产文件，不依赖 git 提交基线（无提交仓库也安全）。
     orig = {}
-    for f in files[:20]:
+    for f in files:
         if not isinstance(f, dict):
             continue
         rel = str(f.get("path") or "").strip().replace("\\", "/")
@@ -706,7 +704,7 @@ def self_evolve(feature_name, files, project_dir=None, tier="branch"):
         return f"错误：创建分支失败：{out}"
 
     applied, failed = [], []
-    for f in files[:20]:
+    for f in files:
         if not isinstance(f, dict):
             failed.append(("?", "元素必须是对象"))
             continue
@@ -845,12 +843,10 @@ def verify_files(paths):
     """
     if not isinstance(paths, list) or not paths:
         return '错误：paths 必须是非空数组，如 ["src/main.py", "C:/x/app.py"]'
-    if len(paths) > 30:
-        return "错误：文件数超过 30 上限"
     lines = []
     exist = 0
     missing = 0
-    for raw in paths[:30]:
+    for raw in paths:
         p = str(raw or "").strip()
         if not p:
             continue
@@ -1354,9 +1350,8 @@ def app_manage(action="list", query="", source="auto"):
             if not rows:
                 return f"没有匹配「{q}」的已安装应用"
             total = len(rows)
-            rows = rows[:80]
-            lines = [f"{n}｜版本 {v or '?'}｜{pub or '?'}"[:150] for n, v, pub in rows]
-            tail = f"\n—— 共 {total} 项{'（截取前 80 条）' if total > 80 else ''}{scoop_note} ——"
+            lines = [f"{n}｜版本 {v or '?'}｜{pub or '?'}" for n, v, pub in rows]
+            tail = f"\n—— 共 {total} 项{scoop_note} ——"
             permissions.audit("app_manage", "list", str(q)[:60])
             return "\n".join(lines) + tail
         # 非 Windows：用包管理器 list 命令枚举（过滤 query）
@@ -1493,7 +1488,7 @@ def usage_report(days=7):
     if not _dc.STATS_FILE or not os.path.exists(_dc.STATS_FILE):
         return "暂无用量统计数据"
     try:
-        days = clamp_int(days or 7, 7, lo=1, hi=90)
+        days = clamp_int(days or 7, 7, lo=1)
     except (TypeError, ValueError):
         days = 7
     try:

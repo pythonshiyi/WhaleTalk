@@ -149,8 +149,10 @@ def test_s14_pptx_read_global_cap(tmp_path):
     prs.save(lp)
     out = dc.pptx_read(lp)
     assert isinstance(out, str)
-    assert len(out) <= PPTX_MAX_DEFAULT + 60, f"应截断: len={len(out)}"
-    assert "[内容较长已截断" in out
+    # 默认 0 = 不限：完整读取全部幻灯片
+    assert PPTX_MAX_DEFAULT == 0
+    assert "页0" in out and "页39" in out
+    assert "[内容较长已截断" not in out
 
 
 def test_ppt_layout_check_detects_oob_and_overlap(tmp_path):

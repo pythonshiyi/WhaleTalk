@@ -81,7 +81,23 @@ class Provider:
 _REGISTRY: List[Provider] = []
 
 
+def _budget_override(name: str, default: int) -> int:
+    """上限可由 WHALETALK_PROVIDER_<NAME>_BUDGET 覆盖；默认 0 = 不限。"""
+    env_key = "WHALETALK_PROVIDER_" + str(name or "").upper().replace(".", "_").replace("-", "_") + "_BUDGET"
+    raw = os.environ.get(env_key)
+    if raw is None:
+        return 0
+    try:
+        return int(str(raw).strip() or 0)
+    except (TypeError, ValueError):
+        return default
+
+
 def register(p: Provider) -> Provider:
+    try:
+        p.budget = _budget_override(p.name, p.budget)
+    except Exception:  # silent-except: 预算覆盖失败时保留声明值
+        pass
     _REGISTRY.append(p)
     return p
 

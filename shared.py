@@ -375,18 +375,18 @@ WEATHER_TIMEOUT = _env_int("WEATHER_TIMEOUT", 5)
 # 编程主体都会超时被 kill。调大到 60s 覆盖多数交互需求（< 并行批总超时 300s 留余量）；
 # 更长的任务不应靠调大同步超时（会占线程/撞总超时），而应走后台通道：
 # 用 start_process 无超时启动 + list_processes 轮询 / stop_process 停止。
-RUN_PY_TIMEOUT = _env_int("RUN_PY_TIMEOUT", 60)
+RUN_PY_TIMEOUT = _env_int("RUN_PY_TIMEOUT", 0)
 
 # 不再对 run_python 源码长度设人为上限（旧值 8000 会逼迫 AI 分块写入）。
 # 真实上限由模型上下文与请求体大小（api_server.MAX_BODY=1MB）决定；
 # 执行改走临时文件（python <file>），规避 Windows 命令行 ~32K 的隐性截断。
 
-RUN_PY_MAX_OUTPUT = _env_int("RUN_PY_MAX_OUTPUT", 100000)
+RUN_PY_MAX_OUTPUT = _env_int("RUN_PY_MAX_OUTPUT", 0)
 
 # run_python 内存上限（MB）：超限杀进程树并如实报错。这不是沙箱（策略仍是默认自由、
 # 不做静态拦截），而是防误伤的兜底——一次失控分配（死循环里 append / 读超大文件进内存）
 # 会连带影响用户整机体验。2GB 足够常见数据分析；更重的任务请走 start_process 后台通道。
-RUN_PY_MEMORY_MB = _env_int("RUN_PY_MEMORY_MB", 2048)
+RUN_PY_MEMORY_MB = _env_int("RUN_PY_MEMORY_MB", 0)
 
 # 内存看门狗轮询间隔（秒）：越小越及时、开销越大
 RUN_MEM_POLL_SEC = _env_int("RUN_MEM_POLL_SEC", 0.5)
@@ -525,13 +525,13 @@ AUTO_CHECKPOINT_EVERY = 5    # 之后每 N 步补一次（覆盖更长的任务�
 # 单次 read_file 输出硬上限：默认 100KB（约 500-1200 行源码），超过即分页截断并给续读行号。
 # 与 chat 工具历史压缩阈值（300000 字符）和单结果上限（120000 字符）配套，
 # 避免一次正常读文件就触发旧结果压缩；需要整文件时按 start_line 分页续读。
-READ_FILE_MAX_BYTES = _env_int("READ_FILE_MAX_BYTES", 100 * 1024)
+READ_FILE_MAX_BYTES = _env_int("READ_FILE_MAX_BYTES", 0)
 
-READ_LINE_MAX = _env_int("READ_LINE_MAX", 256 * 1024)  # 按行读取的每行上限（防单行数百 MB 撑爆内存）
+READ_LINE_MAX = _env_int("READ_LINE_MAX", 0)  # 按行读取的每行上限（防单行数百 MB 撑爆内存）
 
-EDIT_FILE_MAX_SIZE = _env_int("EDIT_FILE_MAX_SIZE", 50 * 1024 * 1024)  # edit_file 全量读入上限（20MB）
+EDIT_FILE_MAX_SIZE = _env_int("EDIT_FILE_MAX_SIZE", 0)  # edit_file 全量读入上限（20MB）
 
-EDIT_FILE_REGEX_MAX = _env_int("EDIT_FILE_REGEX_MAX", 1000)  # 正则长度上限（防灾难性回溯挂死工具线程的粗略防线）
+EDIT_FILE_REGEX_MAX = _env_int("EDIT_FILE_REGEX_MAX", 0)  # 正则长度上限（防灾难性回溯挂死工具线程的粗略防线）
 
 # ── 编码护栏：代码文件里的「省略占位」检测（write_file / write_code_project 共用）──
 # 只看强信号，宁可少报也不误伤散文/日志里的 "..."；仅对代码类扩展名生效。
@@ -577,7 +577,7 @@ EXTRACT_MAX_TOTAL_BYTES = _env_int("EXTRACT_MAX_TOTAL_BYTES", 2 * 1024 * 1024 * 
 
 EXTRACT_MAX_SINGLE_BYTES = _env_int("EXTRACT_MAX_SINGLE_BYTES", 2 * 1024 * 1024 * 1024)  # 单文件解压大小上限
 
-MAX_PROCESSES = _env_int("MAX_PROCESSES", 8)
+MAX_PROCESSES = _env_int("MAX_PROCESSES", 0)
 
 _COMMON_PACKAGES = (
     "flask", "django", "fastapi", "uvicorn", "requests", "bs4", "pandas",
@@ -621,9 +621,9 @@ _WORKFLOW_LOCK = threading.Lock()  # 检查-置位原子化：并行工具调用
 
 # ===== 二进制下载（P2）：图片/附件/安装包等任意文件 =====（单文件上限，防全量进内存）
 
-DOWNLOAD_MAX_BYTES = _env_int("DOWNLOAD_MAX_BYTES", 200 * 1024 * 1024)  # 单文件 200MB 上限（与 WebDAV 对齐）
+DOWNLOAD_MAX_BYTES = _env_int("DOWNLOAD_MAX_BYTES", 0)  # 单文件 200MB 上限（与 WebDAV 对齐）
 
-SEARCH_MAX_RESULTS = _env_int("SEARCH_MAX_RESULTS", 5)
+SEARCH_MAX_RESULTS = _env_int("SEARCH_MAX_RESULTS", 0)
 
 # 搜索聚合整体软超时（秒）：并行等引擎时，慢引擎（如 DDG 挂起）不得拖垮整次
 # 搜索——到点即返回已返回的引擎结果，未返回的按超时记入健康电路。
@@ -657,17 +657,17 @@ _SEARCH_ENGINES = (
     ("duckduckgo", 10),
 )
 
-CALL_API_MAX_BYTES = _env_int("CALL_API_MAX_BYTES", 500 * 1024)  # 响应体上限 500KB（与 fetch_url 输出对齐）
+CALL_API_MAX_BYTES = _env_int("CALL_API_MAX_BYTES", 0)  # 响应体上限 500KB（与 fetch_url 输出对齐）
 
 CALL_API_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD")
 
-CALL_API_MAX_HEADERS = _env_int("CALL_API_MAX_HEADERS", 16)
+CALL_API_MAX_HEADERS = _env_int("CALL_API_MAX_HEADERS", 0)
 
 RSS_FETCH_TIMEOUT = _env_int("RSS_FETCH_TIMEOUT", 10)
 
-RSS_MAX_ITEMS = _env_int("RSS_MAX_ITEMS", 20)
+RSS_MAX_ITEMS = _env_int("RSS_MAX_ITEMS", 0)
 
-RSS_SUMMARY_MAX = _env_int("RSS_SUMMARY_MAX", 300)
+RSS_SUMMARY_MAX = _env_int("RSS_SUMMARY_MAX", 0)
 
 # 精选 RSS 预置源（action=preset 一键添加）：中文 AI/科技/开发者为主
 
@@ -680,7 +680,7 @@ RSS_PRESET_SOURCES = [
     {"name": "Hacker News", "url": "https://news.ycombinator.com/rss"},
 ]
 
-WEBDAV_MAX_SIZE = _env_int("WEBDAV_MAX_SIZE", 200 * 1024 * 1024)  # 单文件 200MB 上限（防全量进内存）
+WEBDAV_MAX_SIZE = _env_int("WEBDAV_MAX_SIZE", 0)  # 单文件 200MB 上限（防全量进内存）
 
 
 # ============================ 工具域阈值与锁（桌面与视觉语音域） ============================
@@ -689,7 +689,7 @@ WEBDAV_MAX_SIZE = _env_int("WEBDAV_MAX_SIZE", 200 * 1024 * 1024)  # 单文件 20
 
 RPA_FAILSAFE = True  # 鼠标移到屏幕左上角时立即中断 RPA（pyautogui failsafe）
 
-MEDIA_MAX_INPUT = _env_int("MEDIA_MAX_INPUT", 2 * 1024 * 1024 * 1024)  # 输入 2GB 上限
+MEDIA_MAX_INPUT = _env_int("MEDIA_MAX_INPUT", 0)  # 输入 2GB 上限
 
 MEDIA_FORMATS = {"mp4", "mp3", "webm", "mkv", "avi", "mov", "ogg", "flac", "wav", "gif", "png", "jpg"}
 
@@ -753,19 +753,19 @@ $toast = New-Object Windows.UI.Notifications.ToastNotification $template
 # S14：Office 读出工具统一长度上限族。目标：长文档/大表一次性灌入上下文前先截断，
 # 由各工具在返回末尾追加 "[已截断前 N 字符/行]" 提示，保证 AI 不会被单文件撑爆。
 
-PDF_EXTRACT_MAX_OUTPUT = _env_int("PDF_EXTRACT_MAX_OUTPUT", 60000)  # pdf_extract 单次输出上限（防撑爆上下文）
+PDF_EXTRACT_MAX_OUTPUT = _env_int("PDF_EXTRACT_MAX_OUTPUT", 0)  # pdf_extract 单次输出上限（防撑爆上下文）
 
-DOCX_MAX_DEFAULT = _env_int("DOCX_MAX_DEFAULT", 50000)  # docx_read 默认输出上限（clamp 200..500000）
+DOCX_MAX_DEFAULT = _env_int("DOCX_MAX_DEFAULT", 0)  # docx_read 默认输出上限（clamp 200..500000）
 
-PPTX_MAX_DEFAULT = _env_int("PPTX_MAX_DEFAULT", 50000)  # pptx_read 默认输出上限（S14 补齐：此前无全局上限）
-PPTX_MAX_PAGE_BODY = _env_int("PPTX_MAX_PAGE_BODY", 40)  # pptx_read 每页正文行数上限
-PPTX_MAX_NOTES = _env_int("PPTX_MAX_NOTES", 500)  # pptx_read 每页备注字符上限
+PPTX_MAX_DEFAULT = _env_int("PPTX_MAX_DEFAULT", 0)  # pptx_read 默认输出上限（S14 补齐：此前无全局上限）
+PPTX_MAX_PAGE_BODY = _env_int("PPTX_MAX_PAGE_BODY", 0)  # pptx_read 每页正文行数上限
+PPTX_MAX_NOTES = _env_int("PPTX_MAX_NOTES", 0)  # pptx_read 每页备注字符上限
 
-TABLE_READ_MAX_ROWS = _env_int("TABLE_READ_MAX_ROWS", 500)  # read_excel/read_csv 行数上限（clamp_int hi）
+TABLE_READ_MAX_ROWS = _env_int("TABLE_READ_MAX_ROWS", 0)  # read_excel/read_csv 行数上限（clamp_int hi）
 
 # 表格单元格显示/输出截断上限（工具输出与前端渲染共用同一来源）；0 = 不限
-TABLE_CELL_MAX = _env_int("TABLE_CELL_MAX", 100)
+TABLE_CELL_MAX = _env_int("TABLE_CELL_MAX", 0)
 
 # ===== 嵌入式 KV 存储（diskcache 可选依赖；支持 TTL 与模糊检索）=====
 
-KV_VALUE_MAX_BYTES = _env_int("KV_VALUE_MAX_BYTES", 1024 * 1024)  # value 上限 1MB
+KV_VALUE_MAX_BYTES = _env_int("KV_VALUE_MAX_BYTES", 0)  # value 上限 1MB

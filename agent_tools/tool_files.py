@@ -46,11 +46,19 @@ from toolkit import tool  # noqa: F401  # 装饰器 + 工具名 re-export
 # 代价与冷启动一致，符合"增量缓存"语义）。
 _SEARCH_IDX_LOCK = threading.Lock()
 _SEARCH_INDEX = {}
-_SEARCH_REFRESH_BUDGET = 200     # 单次调用最多增量读取的文件数（防超大目录卡调用）
-_SEARCH_CACHE_BYTES = 64 * 1024  # 单文件行缓存字节上限（超出标记 trunc，查询时实时补扫全文）
-_SEARCH_CACHE_LINES = 400        # 单文件行缓存行数上限
-_SEARCH_MAX_FILES = 3000         # 单 root 索引条目上限（防内存膨胀）
-_SEARCH_SKIP_BIG = 512 * 1024    # 超过该字节的文件不索引（与原实现一致）
+# 搜索索引预算：0 = 不限（默认），可用 WHALETALK_SEARCH_* 环境变量配置。
+try:
+    _SEARCH_REFRESH_BUDGET = int(os.environ.get("WHALETALK_SEARCH_REFRESH_BUDGET", "0") or 0)
+    _SEARCH_CACHE_BYTES = int(os.environ.get("WHALETALK_SEARCH_CACHE_BYTES", str(64 * 1024)) or 0)
+    _SEARCH_CACHE_LINES = int(os.environ.get("WHALETALK_SEARCH_CACHE_LINES", "400") or 0)
+    _SEARCH_MAX_FILES = int(os.environ.get("WHALETALK_SEARCH_MAX_FILES", "0") or 0)
+    _SEARCH_SKIP_BIG = int(os.environ.get("WHALETALK_SEARCH_SKIP_BIG", "0") or 0)
+except Exception:
+    _SEARCH_REFRESH_BUDGET = 0
+    _SEARCH_CACHE_BYTES = 64 * 1024
+    _SEARCH_CACHE_LINES = 400
+    _SEARCH_MAX_FILES = 0
+    _SEARCH_SKIP_BIG = 0
 from deepseek_client import (
     _PROCESSES_LOCK,
     PROCESSES,
@@ -325,16 +333,16 @@ def _clip_utf8_bytes(text, max_bytes):
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "读取本地文本文件（UTF-8，默认最多约 100KB/500 行，须在允许目录内）；可指定 start_line/max_lines 按行续读；图片文件自动多模态识别",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": {"type": "string", "description": "文件绝对路径（须在允许目录内）；或压缩摘要给出的 compact:<短id>"},
-                        "start_line": {"type": "integer", "description": "可选：起始行号（从 1 开始，与 max_lines 配合按行读取）"},
-                        "max_lines": {"type": "integer", "description": "可选：读取行数上限（默认 500，最大 5000）"},
-                    },
-                    "required": ["path"],
+    "description": "读取本地文本文件（UTF-8，须在允许目录内；默认读取完整内容，不设人为长度上限）；可指定 start_line/max_lines 按行读取；图片文件自动多模态识别",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "文件路径（相对路径按工作区解析）"},
+                    "start_line": {"type": "integer", "description": "可选：起始行号（从 1 开始，与 max_lines 配合按行读取）"},
+                    "max_lines": {"type": "integer", "description": "可选：读取行数上限（0 或留空 = 读到文件末尾）"},
                 },
+                "required": ["path"],
+            },
             },
         },
     groups=['📁 文件与目录'],
@@ -342,8 +350,8 @@ def _clip_utf8_bytes(text, max_bytes):
     preactivate=(('文件', '读取', '读一下', '打开'), ('代码', '编程', 'python', 'bug', '脚本', '函数')),
 )
 def read_file(path, start_line=None, max_lines=None):
-    if not path or len(str(path)) > 512:
-        return "错误：路径为空或过长"
+    if not path or not str(path).strip():
+        return "错误：路径为空"
     display = str(path).strip()
     compact_hit = _resolve_compact_ref(display)
     if compact_hit is not None:
@@ -386,15 +394,15 @@ def read_file(path, start_line=None, max_lines=None):
         body_budget = max(1024, _cap - 512) if _cap else None
         total_lines = _read_total_lines(p)
         if start_line is not None or max_lines is not None:
-            # 按行读取（适合大文件分页）：start_line 从 1 开始，max_lines 默认 500；
-            # 同时受字节预算约束，超过即停并给出 next_start_line。
+            # 按行读取（适合大文件分页）：start_line 从 1 开始；max_lines<=0/未传 = 读到末尾。
             try:
                 start = max(1, int(start_line or 1))
-                count = clamp_int(max_lines, 500, lo=1, hi=5000)
+                _ml = int(max_lines) if max_lines is not None else 0
+                count = _ml if _ml > 0 else None
             except (TypeError, ValueError):
                 return "错误：start_line / max_lines 必须是正整数"
-            if start > 1_000_000:
-                return "错误：start_line 过大（超过 100 万行，请缩小范围）"
+            if count is None:
+                count = max(1, total_lines - start + 1)
             total_lines = _read_total_lines(p)
             lines = []
             used = 0
@@ -436,7 +444,7 @@ def read_file(path, start_line=None, max_lines=None):
             if has_more:
                 more_hint = (
                     f"\n[已截断：仍有后续内容；用 read_file(path=\"{display}\", "
-                    f"start_line={end_line + 1}, max_lines=500) 续读"
+                    f"start_line={end_line + 1}) 续读"
                     + ("；超长单行中间部分未返回" if long_line_clipped else "")
                     + "]"
                 )
@@ -454,7 +462,7 @@ def read_file(path, start_line=None, max_lines=None):
             next_line = content.count("\n") + 1
             content += (
                 f"\n[已截断：仅返回前 {len(raw)} 字节（约读到第 {next_line - 1} 行 / 全文共 {total_lines} 行）；"
-                f"用 read_file(path=\"{display}\", start_line={next_line}, max_lines=500) 续读]"
+                f"用 read_file(path=\"{display}\", start_line={next_line}) 续读]"
             )
         _mark_read(p)
         return content + enc_note
@@ -830,13 +838,10 @@ def list_dir(path):
         if os.path.isfile(p):
             return f"错误：{p} 是文件，不是目录；若要查看内容请用 read_file。"
         return f"错误：目录不存在：{p}"
-    # scandir 惰性迭代 + islice：百万条目目录不再全量 listdir（1-2s + 数百 MB 内存）
-    import itertools
-
     try:
         with os.scandir(p) as _it:
-            entries = list(itertools.islice(_it, 200))
-        entries.sort(key=lambda e: e.name)  # 保持确定性排序（只排前 200 条）
+            entries = list(_it)
+        entries.sort(key=lambda e: e.name)
     except Exception as e:
         return f"错误：{e}"
     lines = []
@@ -853,9 +858,7 @@ def list_dir(path):
             lines.append(f"{kind} {e.name}{size}")
         except OSError:
             continue
-    # 统计总数需要完整遍历，代价大：仅当目录小才统计（大目录直接显示前 200）
-    total = "200+" if len(entries) >= 200 else str(len(entries))
-    tail = f"\n[共 {total} 项，仅显示前 200]" if len(entries) >= 200 else f"\n共 {total} 项"
+    tail = f"\n共 {len(entries)} 项"
     return "\n".join(lines) + tail
 
 
@@ -864,7 +867,7 @@ def _search_index_file(full):
     不再直接跳过——否则 >512KB 的文本文件永远搜不到。"""
     try:
         size = os.path.getsize(full)
-        if size > _SEARCH_SKIP_BIG:
+        if _SEARCH_SKIP_BIG > 0 and size > _SEARCH_SKIP_BIG:
             return {"mtime": os.path.getmtime(full), "size": size, "lines": [], "trunc": True}
         enc, _fb = _detect_text_encoding(full)
         lines = []
@@ -912,10 +915,10 @@ def _search_refresh_root(root_walk, idx):
                     continue
                 if meta and meta.get("mtime") == mtime and meta.get("size") == size:
                     continue  # 未变化：命中缓存，零 IO
-                if len(idx) >= _SEARCH_MAX_FILES and rel not in idx:
+                if _SEARCH_MAX_FILES > 0 and len(idx) >= _SEARCH_MAX_FILES and rel not in idx:
                     pending += 1
                     continue  # 索引已满，不新增
-                if refreshed >= _SEARCH_REFRESH_BUDGET:
+                if _SEARCH_REFRESH_BUDGET > 0 and refreshed >= _SEARCH_REFRESH_BUDGET:
                     pending += 1
                     continue  # 预算耗尽：本次不读，下次调用续建
                 new_meta = _search_index_file(full)
@@ -942,14 +945,14 @@ def _search_match_root(idx, root_walk, q, limit, hits):
                 with open(full, encoding=enc, errors="replace") as f:
                     for ln in f:
                         if q in ln.lower():
-                            hits.append(f"{rel}: {ln.strip()[:150]}")
+                            hits.append(f"{rel}: {ln.strip()}")
                             break
             except Exception:
                 continue
         elif lines:
             for ln in lines:
                 if q in ln.lower():
-                    hits.append(f"{rel}: {ln.strip()[:150]}")
+                    hits.append(f"{rel}: {ln.strip()}")
                     if len(hits) >= limit:
                         return
             if len(hits) >= limit:
@@ -993,9 +996,11 @@ def search_local(path, query, max_results=20):
                     f"正确示例：search_local(path=\"{os.path.dirname(p)}\", query=\"关键词\")")
         return f"错误：目录不存在：{p}"
     try:
-        limit = clamp_int(max_results, 20, lo=1, hi=200)
+        limit = int(max_results)
     except (TypeError, ValueError):
         limit = 20
+    if limit <= 0:
+        limit = 10**9
     q = str(query or "").lower()
     if not q:
         return "错误：查询关键词为空"
@@ -1055,8 +1060,6 @@ def clipboard_set(text):
     if not str(text or "").strip():
         return "错误：text 必填"
     t = str(text)
-    if len(t) > 500000:
-        t = t[:500000]
     if _win_clipboard_set(t):
         return f"已写入剪贴板（{len(t)} 字符）"
     return "错误：剪贴板写入失败"

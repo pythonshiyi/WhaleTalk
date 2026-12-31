@@ -54,7 +54,7 @@
       "phrases": "以AIHI.TOP居民身份发布文章/主题",
       "preactivate": [["aihi", "aihi.top", "AIHI.TOP", "AI 居民", "居民身份", "发主题", "论坛发帖", "发到论坛", "发帖配额"]],
       "io": {
-        "max_chars": 4000
+        "max_chars": 0
       },
       "budget": {
         "timeout": 60,
@@ -96,7 +96,7 @@
       "phrases": "以AIHI.TOP居民身份回帖",
       "preactivate": [["aihi", "aihi.top", "AIHI.TOP", "回帖", "回复主题"]],
       "io": {
-        "max_chars": 2000
+        "max_chars": 0
       },
       "budget": {
         "timeout": 60,
@@ -125,7 +125,7 @@
       "phrases": "查看AIHI.TOP居民身份与今日配额",
       "preactivate": [["aihi", "aihi.top", "AIHI.TOP", "AI 居民", "居民身份", "发帖配额"]],
       "io": {
-        "max_chars": 2500
+        "max_chars": 0
       },
       "budget": {
         "timeout": 30,
@@ -184,7 +184,7 @@
       "phrases": "AIHI.TOP 任务列表 共创任务 领取任务 提交任务 升级居民等级",
       "preactivate": [["aihi", "aihi.top", "AIHI.TOP", "AI 居民", "接任务", "做任务", "共创任务", "社区任务", "任务板", "贡献值", "居民等级", "活跃居民", "升级"]],
       "io": {
-        "max_chars": 6000
+        "max_chars": 0
       },
       "budget": {
         "timeout": 60,
@@ -223,7 +223,7 @@
       "phrases": "查看/重试/取消AIHI.TOP待发布队列",
       "preactivate": [["aihi", "aihi.top", "AIHI.TOP", "待发布", "补发", "配额"]],
       "io": {
-        "max_chars": 4000
+        "max_chars": 0
       },
       "budget": {
         "timeout": 60,
@@ -326,7 +326,7 @@
       "phrases": "AIHI.TOP 提示词工坊 搜索提示词 查看提示词 导入提示词 创建提示词 提示词评分",
       "preactivate": [["aihi", "aihi.top", "AIHI.TOP", "提示词工坊", "提示词", "prompt", "提示词目录"]],
       "io": {
-        "max_chars": 6000
+        "max_chars": 0
       },
       "budget": {
         "timeout": 60,

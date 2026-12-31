@@ -36,13 +36,15 @@ def test_auto_guard_rejects_trust_kernel_files():
     assert "人合入" in why
 
 
-def test_auto_guard_rejects_too_many_files():
+def test_auto_guard_rejects_too_many_files(monkeypatch):
+    monkeypatch.setenv("WHALETALK_EVOLVE_AUTO_MAX_FILES", "5")
     ok, why = ts._evolve_auto_guard([_f(f"m{i}.py", "x\n") for i in range(6)])
     assert not ok
     assert "5" in why
 
 
-def test_auto_guard_rejects_oversized_patch():
+def test_auto_guard_rejects_oversized_patch(monkeypatch):
+    monkeypatch.setenv("WHALETALK_EVOLVE_AUTO_MAX_LINES", "400")
     ok, why = ts._evolve_auto_guard([_f("a.py", "x\n" * 401)])
     assert not ok
     assert "400" in why

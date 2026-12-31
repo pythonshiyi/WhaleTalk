@@ -32,7 +32,6 @@ from shared import (  # D4: 参数校验辅助
     RUN_PY_MEMORY_MB,
     RUN_PY_TIMEOUT,
     TOOL_RESULT_FAIL_PREFIXES,
-    clamp_int,
     find_code_placeholder,
     format_process_result,
 )
@@ -178,7 +177,7 @@ def _run_capture(argv, timeout, max_output, cwd=None, shell=False, memory_mb=0):
             "type": "function",
             "function": {
                 "name": "run_python",
-                "description": "在 Python 子进程中执行代码（无隔离：可加载全部已安装第三方库、可访问网络、可调用系统能力）；需要新库时先调用 pip_install。同步执行默认超时 60s、输出默认上限 100000 字符、进程树内存默认上限 2048MB——**均可配置**（环境变量 WHALETALK_RUN_PY_TIMEOUT / WHALETALK_RUN_PY_MAX_OUTPUT / WHALETALK_RUN_PY_MEMORY_MB，设 0 = 不限）；超限即终止并如实报错。含 input() 会阻塞挂起（同步无交互）；长任务/大内存也可改用 process(action='start') 后台。效率约定：用于真正需要执行代码/计算的场景；查看/修改文件优先 read_file（带行范围）/ edit_file，避免用一次性补丁脚本绕路；文档/表格/PDF/图片/下载优先用专用工具（docx_read/pdf_extract/write_excel/chart_render/image_process/download_file），不要用 run_python 重写现成工具。",
+                "description": "在 Python 子进程中执行代码（无隔离：可加载全部已安装第三方库、可访问网络、可调用系统能力）；需要新库时先调用 pip_install。默认不设超时/输出/内存上限（WHALETALK_RUN_PY_TIMEOUT / WHALETALK_RUN_PY_MAX_OUTPUT / WHALETALK_RUN_PY_MEMORY_MB >0 时启用限制）；超限即终止并如实报错。含 input() 会阻塞挂起（同步无交互）；长任务/大内存也可改用 process(action='start') 后台。效率约定：用于真正需要执行代码/计算的场景；查看/修改文件优先 read_file（带行范围）/ edit_file，避免用一次性补丁脚本绕路；文档/表格/PDF/图片/下载优先用专用工具（docx_read/pdf_extract/write_excel/chart_render/image_process/download_file），不要用 run_python 重写现成工具。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -389,8 +388,8 @@ def run_tests(path=None, framework="auto"):
         base = permissions.WORKSPACE_DIR
         if not base:
             return "错误：未配置工作目录"
-        found = _glob.glob(os.path.join(base, "**", "test_*.py"), recursive=True)[:20] + \
-                _glob.glob(os.path.join(base, "**", "*_test.py"), recursive=True)[:20]
+        found = _glob.glob(os.path.join(base, "**", "test_*.py"), recursive=True) + \
+            _glob.glob(os.path.join(base, "**", "*_test.py"), recursive=True)
         if not found:
             return "错误：允许目录内未找到测试文件（test_*.py / *_test.py）"
         # 交给测试框架递归发现整个目录（旧实现只取 found[0] → 只跑第一个文件，假通过）
@@ -897,7 +896,7 @@ def get_status(section=None):
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "可选：项目目录（不填用工作目录）"},
-                        "max_files": {"type": "integer", "description": "可选：文件树/符号表扫描上限（默认 150）"},
+                        "max_files": {"type": "integer", "description": "可选：文件树/符号表扫描上限（0 或留空 = 不限）"},
                     },
                     "required": [],
                 },
@@ -907,7 +906,7 @@ def get_status(section=None):
     phrases='项目结构地图',
     preactivate=(('依赖图', '符号表', '项目结构', '代码地图', '函数定义', '调用关系', '引用'),),
 )
-def project_map(path=None, max_files=150):
+def project_map(path=None, max_files=0):
     """生成项目结构地图：文件树 + Python/JS/TS 符号表 + import 依赖图（缓存）。"""
     base = path or _dc.WORKING_DIR or permissions.WORKSPACE_DIR or os.getcwd()
     ok, reason = permissions.check_filesystem(base, write=False)
@@ -930,7 +929,7 @@ def project_map(path=None, max_files=150):
                     "properties": {
                         "name": {"type": "string", "description": "符号名（函数名或类名）"},
                         "path": {"type": "string", "description": "可选：项目目录（不填用工作目录）"},
-                        "max_files": {"type": "integer", "description": "可选：扫描文件数上限（默认 150）"},
+                        "max_files": {"type": "integer", "description": "可选：扫描文件数上限（0 或留空 = 不限）"},
                     },
                     "required": ["name"],
                 },
@@ -940,7 +939,7 @@ def project_map(path=None, max_files=150):
     phrases='符号定位',
     preactivate=(('依赖图', '符号表', '项目结构', '代码地图', '函数定义', '调用关系', '引用'),),
 )
-def find_symbol(name, path=None, max_files=150):
+def find_symbol(name, path=None, max_files=0):
     """定位符号（Python/JS/TS 函数/类/常量）的定义与引用位置（缓存索引）。"""
     name = (name or "").strip()
     if not name:
@@ -953,22 +952,26 @@ def find_symbol(name, path=None, max_files=150):
     if not os.path.isdir(base):
         return f"错误：目录不存在：{base}"
 
-    defs, refs = code_intel.find_symbols(base, name, max_files=max(150, int(max_files or 150)))
+    try:
+        _mf = int(max_files or 0)
+    except (TypeError, ValueError):
+        _mf = 0
+    defs, refs = code_intel.find_symbols(base, name, max_files=_mf)
     # 未显式给 path 且默认目录未命中定义时，补扫 WhaleTalk 源码目录（定位自身工具函数）
     if not defs and not path:
         try:
             _src_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             if os.path.isdir(_src_dir) and os.path.abspath(_src_dir) != os.path.abspath(base):
-                d2, r2 = code_intel.find_symbols(_src_dir, name, max_files=max(150, int(max_files or 150)))
+                d2, r2 = code_intel.find_symbols(_src_dir, name, max_files=_mf)
                 defs = d2
                 refs = r2 + refs
         except Exception:  # noqa: BLE001 - 兜底扫描失败不影响主结果
             pass
 
     lines = [f"符号「{name}」定位结果：", f"  定义（{len(defs)}）："]
-    lines += [f"    - {d['file']}:{d['line']}  {d['kind']} {name}" for d in defs[:20]] or ["    - （未找到定义）"]
+    lines += [f"    - {d['file']}:{d['line']}  {d['kind']} {name}" for d in defs] or ["    - （未找到定义）"]
     lines.append(f"  引用（{len(refs)}）：")
-    lines += [f"    - {r['file']}:{r['line']}" for r in refs[:30]] or ["    - （未找到引用）"]
+    lines += [f"    - {r['file']}:{r['line']}" for r in refs] or ["    - （未找到引用）"]
     return "\n".join(lines)
 
 
@@ -1017,9 +1020,11 @@ def code_lookup(path, symbol, kind="def", max_results=20):
     if k not in ("def", "class", "call", "import"):
         return "错误：kind 仅支持 def/class/call/import"
     try:
-        limit = clamp_int(max_results, 20, lo=1, hi=200)
+        limit = int(max_results)
     except (TypeError, ValueError):
         limit = 20
+    if limit <= 0:
+        limit = 10**9
     import ast as _ast
 
     files = []
@@ -1081,7 +1086,7 @@ def code_lookup(path, symbol, kind="def", max_results=20):
             "type": "function",
             "function": {
                 "name": "write_code_project",
-                "description": "创建多文件代码工程（批量写文件，自动建目录，需 write 权限；单文件 ≤50MB、单次 ≤100 文件，无需担心内容字符上限）",
+                "description": "创建多文件代码工程（批量写文件，自动建目录，需 write 权限；默认不限制文件数与内容长度）",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1114,12 +1119,11 @@ def write_code_project(project_dir, files):
         return reason
     if not isinstance(files, list) or not files:
         return '错误：files 必须是非空数组 [{"path": "...", "content": "..."}]'
-    if len(files) > 100:
-        return "错误：文件数超过 100 上限"
+
     base = permissions.resolve(project_dir)
     # 省略占位预检：先在写盘前统一拦截，避免留下半成品工程
     _phs = []
-    for f in files[:100]:
+    for f in files:
         if not isinstance(f, dict):
             continue
         rel = str(f.get("path") or "").strip().replace("\\", "/")
@@ -1135,7 +1139,7 @@ def write_code_project(project_dir, files):
     created = []
     failed = []
     total = 0
-    for f in files[:100]:
+    for f in files:
         if not isinstance(f, dict):
             failed.append(("?", "元素必须是对象"))
             continue

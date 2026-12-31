@@ -58,6 +58,7 @@ def test_zero_optional_verification_does_not_fail_non_json(tmp_path, monkeypatch
 
 def test_repeated_failure_blocks_step(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(task_plan, "MAX_STEP_ATTEMPTS", 3)
     for _ in range(task_plan.MAX_STEP_ATTEMPTS):
         plan, _msg = task_plan.complete_step("p2abc123", 1, "failed", "网络错误")
     assert plan.steps[0]["status"] == "blocked"

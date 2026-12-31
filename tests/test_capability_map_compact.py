@@ -20,11 +20,10 @@ import deepseek_client as dc  # noqa: E402
 
 
 def test_compact_is_default_and_shorter():
-    """默认必须走紧凑版，且显著短于完整枚举。"""
-    compact = dc.build_tool_index(dc.TOOLS)
+    """默认不限预算 → 完整枚举；显式预算时紧凑版显著更短。"""
+    compact = dc.build_tool_index(dc.TOOLS, compact=True, max_chars=1000)
     full = dc.build_tool_index(dc.TOOLS, compact=False)
-    assert len(compact) < len(full), "默认未走紧凑地图"
-    # 至少省掉一半（实测省 66%，留足余量避免脆弱）
+    assert len(compact) < len(full)
     assert len(compact) < len(full) * 0.6, \
         f"紧凑收益不足：compact={len(compact)} full={len(full)}"
 
@@ -51,7 +50,7 @@ def test_compact_keeps_ability_self_awareness_guard():
 
     这条是防「能力错觉」的关键（模型看不到定义就谎报做不到）。
     """
-    compact = dc.build_tool_index(dc.TOOLS)
+    compact = dc.build_tool_index(dc.TOOLS, compact=True, max_chars=1000)
     assert "未列出的能力同样归你所有" in compact
 
 

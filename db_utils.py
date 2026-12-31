@@ -9,8 +9,8 @@ from shared import TABLE_CELL_MAX, _env_int  # 常量单一来源（shared 归�
 # 单元格显示截断上限（防超长单元格撑爆上下文）；WHALETALK_TABLE_CELL_MAX=0 → 不限
 # 注：TABLE_CELL_MAX 由 shared 统一定义，工具输出与前端渲染共用同一来源。
 
-# 单次数据库写操作影响行数上限（超限拒绝，防误伤全表）；WHALETALK_DB_EXECUTE_MAX_ROWS=0 → 不限
-DB_EXECUTE_MAX_ROWS = _env_int("DB_EXECUTE_MAX_ROWS", 10000)
+# 单次数据库写操作影响行数上限：0 = 不限（默认）；WHALETALK_DB_EXECUTE_MAX_ROWS>0 时启用限制
+DB_EXECUTE_MAX_ROWS = _env_int("DB_EXECUTE_MAX_ROWS", 0)
 
 # 只读查询禁止的服务器端功能关键字（前缀白名单可被其绕过，读写服务器文件 / DoS）：
 # MySQL: SELECT ... INTO OUTFILE/DUMPFILE、LOAD_FILE、LOAD DATA、SLEEP、BENCHMARK
@@ -86,7 +86,12 @@ def force_limit(stmt, limit):
     （含注释内出现 limit 字样）时跳过，避免重复限制或破坏子查询语义。尾部
     行/块注释在拼接前剥除，避免 LIMIT 被注释吞掉。
     是否强制由用户配置：WHALETALK_DB_FORCE_LIMIT=0 → 完全不追加（返回原语句）。"""
-    if _env_int("DB_FORCE_LIMIT", 1) <= 0:
+    if _env_int("DB_FORCE_LIMIT", 0) <= 0:
+        return str(stmt or "").strip()
+    try:
+        if int(limit) <= 0:
+            return str(stmt or "").strip()
+    except (TypeError, ValueError):
         return str(stmt or "").strip()
     s = str(stmt or "").strip().rstrip().rstrip(";").rstrip()
     if not s.upper().startswith("SELECT"):

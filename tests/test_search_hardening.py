@@ -108,7 +108,8 @@ def test_num_note_when_short(monkeypatch):
 def test_num_note_mentions_cap_when_over_20(monkeypatch):
     _mock_engines(monkeypatch, bing=[_r(f"https://a{i}.com") for i in range(10)])
     out = tool_web.search_web("测试", num=100)
-    assert "期望 100 条" in out and "num 上限 20" in out, out
+    # 默认不限条数：不再提示人为上限
+    assert "期望 100 条" in out and "num 上限 20" not in out, out
 
 
 def test_site_empty_distinguishes_engine_limitation(monkeypatch):

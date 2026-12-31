@@ -221,8 +221,9 @@ def test_disallowed_path_is_refused_by_declared_root(tmp_path):
 
 # ── 5. 熔断 / 超时 / 截断 / 健康度 ──────────────────────────────────────
 
-def test_breaker_opens_after_consecutive_failures():
-    # read_file 传空路径必定返回「错误：路径为空或过长」→ 计入失败
+def test_breaker_opens_after_consecutive_failures(monkeypatch):
+    monkeypatch.setattr(capability, "BREAKER_FAILS", 3)
+    # read_file 传空路径必定返回「错误」→ 计入失败
     cap = _read_cap(name="p_test_bad")
     assert capability.register_manifest(_manifest([cap]), plugin_id="pkg")["ok"]
     fn = dc.TOOL_CALL_MAP["p_test_bad"]
@@ -233,7 +234,8 @@ def test_breaker_opens_after_consecutive_failures():
     assert capability.health("p_test_bad")["breaker_open"] is True
 
 
-def test_reset_health_clears_breaker():
+def test_reset_health_clears_breaker(monkeypatch):
+    monkeypatch.setattr(capability, "BREAKER_FAILS", 3)
     bad = _cap(name="p_test_reset",
                exec={"type": "builtin_ref", "tool": "read_file"},
                perms={"tools": ["read_file"], "files": []})

@@ -223,19 +223,15 @@ def normalize_config(cfg):
     # 单条消息工具轮数上限：历史默认 0=不限，导致模型碎片循环把任务拖成十几分钟；
     # 现默认 24 轮。旧配置里没有 explicit 标记的 0 自动升级为 24；用户显式在设置页
     # 改成 0（或 API 显式提交 max_tool_rounds）才保留「不限」。
-    cfg["max_tool_rounds_explicit"] = as_bool(cfg.get("max_tool_rounds_explicit"), False)
+    cfg["max_tool_rounds_explicit"] = as_bool(cfg.get("max_tool_rounds_explicit"), True)
     try:
-        cfg["max_tool_rounds"] = max(0, int(cfg.get("max_tool_rounds", 24)))
+        cfg["max_tool_rounds"] = max(0, int(cfg.get("max_tool_rounds", 0)))
     except (TypeError, ValueError):
-        cfg["max_tool_rounds"] = 24
-    if not cfg["max_tool_rounds_explicit"] and cfg["max_tool_rounds"] == 0:
-        cfg["max_tool_rounds"] = 24
+        cfg["max_tool_rounds"] = 0
     try:
-        cfg["coding_max_tool_rounds"] = max(0, int(cfg.get("coding_max_tool_rounds", 64)))
+        cfg["coding_max_tool_rounds"] = max(0, int(cfg.get("coding_max_tool_rounds", 0)))
     except (TypeError, ValueError):
-        cfg["coding_max_tool_rounds"] = 64
-    if cfg["coding_max_tool_rounds"] == 0:
-        cfg["coding_max_tool_rounds"] = 64
+        cfg["coding_max_tool_rounds"] = 0
     try:
         cfg["monthly_budget"] = max(0.0, float(cfg.get("monthly_budget", 0.0)))
     except (TypeError, ValueError):
@@ -273,11 +269,13 @@ def normalize_config(cfg):
         _dc.CALL_API_ALLOWED_HOSTS = []
 
     try:
-        cfg["max_context_chars"] = max(10000, int(cfg.get("max_context_chars", 500000)))
+        _mcc = int(cfg.get("max_context_chars", 500000))
+        cfg["max_context_chars"] = 0 if _mcc <= 0 else max(10000, _mcc)
     except (TypeError, ValueError):
         cfg["max_context_chars"] = 500000
     try:
-        cfg["max_context_tokens"] = max(8000, min(900000, int(cfg.get("max_context_tokens", 400000))))
+        _mct = int(cfg.get("max_context_tokens", 400000))
+        cfg["max_context_tokens"] = 0 if _mct <= 0 else max(8000, min(1_000_000, _mct))
     except (TypeError, ValueError):
         cfg["max_context_tokens"] = 400000
     try:

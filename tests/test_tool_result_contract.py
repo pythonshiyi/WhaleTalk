@@ -88,10 +88,18 @@ def test_format_query_rows_layout_unchanged():
 
 
 def test_truncate_cells_matches_previous_inline_behaviour():
-    """_truncate_cells 必须与抽取前内联实现的逐单元格结果完全一致（三种查询共用）。"""
-    lim = td._TABLE_CELL_MAX
+    """_truncate_cells：0 = 不限（默认完整返回）；显式设置上限时截断。"""
     rows = [(1, "alice", None), ("y" * 300, "", 3.5)]
-    for r in rows:
-        expected = ["" if v is None else str(v) for v in r]
-        expected = [c[:lim] + ("…" if len(c) > lim else "") for c in expected]
-        assert td._truncate_cells(r) == expected, (r, td._truncate_cells(r), expected)
+    old = td._TABLE_CELL_MAX
+    try:
+        td._TABLE_CELL_MAX = 0
+        for r in rows:
+            expected = ["" if v is None else str(v) for v in r]
+            assert td._truncate_cells(r) == expected
+        td._TABLE_CELL_MAX = 100
+        for r in rows:
+            expected = ["" if v is None else str(v) for v in r]
+            expected = [c[:100] + ("…" if len(c) > 100 else "") for c in expected]
+            assert td._truncate_cells(r) == expected
+    finally:
+        td._TABLE_CELL_MAX = old

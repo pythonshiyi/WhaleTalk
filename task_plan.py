@@ -39,13 +39,22 @@ _WRITE_LOCK = threading.RLock()
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{4,40}$")
 
 # 同一步自动失败达到该次数后标记 blocked，停止自动续跑，交还用户决定。
-MAX_STEP_ATTEMPTS = 3
+try:
+    MAX_STEP_ATTEMPTS = int(os.environ.get("WHALETALK_TASK_MAX_STEP_ATTEMPTS", "0") or 0)  # 0 = 不限
+except Exception:
+    MAX_STEP_ATTEMPTS = 0
 # 生成层连续异常（429/超时/断网）达到该次数后阻塞，避免无限烧 token。
-MAX_RUNTIME_RETRIES = 3
+try:
+    MAX_RUNTIME_RETRIES = int(os.environ.get("WHALETALK_TASK_MAX_RUNTIME_RETRIES", "0") or 0)  # 0 = 不限
+except Exception:
+    MAX_RUNTIME_RETRIES = 0
 QUEUE_WAIT_TIMEOUT = 600.0
-_SNAPSHOT_FILE_LIMIT = 300
-_SNAPSHOT_FILE_MAX = 512 * 1024
-_SNAPSHOT_TOTAL_MAX = 24 * 1024 * 1024
+try:
+    _SNAPSHOT_FILE_LIMIT = int(os.environ.get("WHALETALK_SNAPSHOT_MAX_FILES", "0") or 0)  # 0 = 不限
+    _SNAPSHOT_FILE_MAX = int(os.environ.get("WHALETALK_SNAPSHOT_MAX_FILE_BYTES", "0") or 0)  # 0 = 不限
+    _SNAPSHOT_TOTAL_MAX = int(os.environ.get("WHALETALK_SNAPSHOT_MAX_TOTAL_BYTES", "0") or 0)  # 0 = 不限
+except Exception:
+    _SNAPSHOT_FILE_LIMIT = _SNAPSHOT_FILE_MAX = _SNAPSHOT_TOTAL_MAX = 0
 # P4-1：配方匹配阈值（token Jaccard），命中即复用已完成任务的步骤模板，跳过重复规划。
 # P4-3：开工前注入的避坑条数上限（避免提示过长反而干扰模型）。
 # P5-1：确定性技能——只有精确匹配的已验证配方才允许跳过模型直接重放工具轨迹。
@@ -405,7 +414,7 @@ class TaskPlan:
         _raw_goal = str(self.goal or "")
         _safe_goal = _shared.redact_secrets(_raw_goal)
         self._secret_redacted = _safe_goal != _raw_goal
-        self.goal = _safe_goal[:500]
+        self.goal = _safe_goal
         for _s in self.steps:
             if isinstance(_s, dict):
                 _s["title"] = _shared.redact_secrets(str(_s.get("title") or ""))[:120]
@@ -586,7 +595,7 @@ class TaskPlan:
 
         attempts = int(target.get("attempts") or 0) + 1
         target["attempts"] = attempts
-        target["status"] = "blocked" if attempts >= MAX_STEP_ATTEMPTS else "failed"
+        target["status"] = "blocked" if (MAX_STEP_ATTEMPTS > 0 and attempts >= MAX_STEP_ATTEMPTS) else "failed"
         target["evidence"] = str(evidence or "").strip()
         target["last_error"] = str(evidence or "").strip()[:300]
         self._sync_status()
@@ -599,7 +608,7 @@ class TaskPlan:
                 blocked_msg += " 其余无依赖步骤仍可继续执行。"
             return True, blocked_msg
         return True, (
-            f"步骤 {step} 标记为失败（第 {attempts}/{MAX_STEP_ATTEMPTS} 次）；"
+            f"步骤 {step} 标记为失败（第 {attempts}{('/' + str(MAX_STEP_ATTEMPTS)) if MAX_STEP_ATTEMPTS > 0 else ''} 次）；"
             f"失败原因：{target['last_error'][:160]}"
         )
 
@@ -646,10 +655,10 @@ def _resolve_verify_path(path: str) -> str:
         return os.path.abspath(text)
 
 
-def _read_text(path: str, limit: int = 200000) -> str:
+def _read_text(path: str, limit: int = 0) -> str:
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read(limit)
+            return f.read(limit) if (limit and limit > 0) else f.read()
     except Exception:
         return ""
 
@@ -709,7 +718,8 @@ def capture_workspace_baseline(plan_id: str) -> List[Dict[str, Any]]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
         for name in filenames:
-            if count >= _SNAPSHOT_FILE_LIMIT or total >= _SNAPSHOT_TOTAL_MAX:
+            if ((_SNAPSHOT_FILE_LIMIT > 0 and count >= _SNAPSHOT_FILE_LIMIT)
+                    or (_SNAPSHOT_TOTAL_MAX > 0 and total >= _SNAPSHOT_TOTAL_MAX)):
                 break
             src = os.path.join(dirpath, name)
             rel = _relpath(src)
@@ -717,7 +727,7 @@ def capture_workspace_baseline(plan_id: str) -> List[Dict[str, Any]]:
                 continue
             try:
                 size = os.path.getsize(src)
-                if size > _SNAPSHOT_FILE_MAX or size == 0:
+                if (_SNAPSHOT_FILE_MAX > 0 and size > _SNAPSHOT_FILE_MAX) or size == 0:
                     continue
                 if not _is_text_file(src):
                     continue
@@ -808,7 +818,7 @@ def register_artifact(plan_id: str, step: int, path: str,
             fromfile=f"before/{rel or os.path.basename(full)}",
             tofile=f"after/{rel or os.path.basename(full)}",
             n=2,
-        ))[:12000]
+        ))
     artifact = {
         "path": after["path"],
         "relpath": rel,
@@ -1319,13 +1329,13 @@ def note_runtime_error(plan_id: str, kind: str, message: str) -> Tuple[Optional[
         retries = int(rt.get("retries") or 0) + 1
         wait = float(min(2 ** retries, 30))
         rt.update({
-            "state": "waiting" if retries < MAX_RUNTIME_RETRIES else "error",
+            "state": "waiting" if (MAX_RUNTIME_RETRIES <= 0 or retries < MAX_RUNTIME_RETRIES) else "error",
             "kind": str(kind or "runtime")[:40],
             "message": str(message or "")[:300],
             "retries": retries,
             "next_retry_at": time.time() + wait,
         })
-        blocked = retries >= MAX_RUNTIME_RETRIES
+        blocked = MAX_RUNTIME_RETRIES > 0 and retries >= MAX_RUNTIME_RETRIES
         if blocked:
             plan.status = "blocked"
             for s in plan.ready_steps()[:1]:
@@ -1708,7 +1718,7 @@ def create(client, goal: str, session_id: str, priority: Optional[int] = None, o
             client.chat(
                 [
                     {"role": "system", "content": PLANNER_PROMPT},
-                    {"role": "user", "content": goal_safe[:2000]},
+                    {"role": "user", "content": goal_safe},
                 ],
                 tools_enabled=False,
                 json_output=True,
@@ -1727,7 +1737,7 @@ def create(client, goal: str, session_id: str, priority: Optional[int] = None, o
     return TaskPlan(
         plan_id=plan_id,
         session_id=str(session_id or ""),
-        goal=goal_safe[:500],
+        goal=goal_safe,
         steps=steps,
         strategy=strategy or "general",
         priority=priority if priority is not None else priority_from_goal(goal_safe),
@@ -1820,7 +1830,7 @@ def replan_remaining(client, plan: TaskPlan) -> Tuple[Optional[TaskPlan], bool]:
         client.chat(
             [
                 {"role": "system", "content": REPLAN_PROMPT},
-                {"role": "user", "content": "\n".join(lines)[:3000]},
+                {"role": "user", "content": "\n".join(lines)},
             ],
             tools_enabled=False,
             json_output=True,
