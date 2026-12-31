@@ -218,6 +218,125 @@ class FakeAihi:
     def api_prompt_catalog(self, cfg):
         return {"markdown": "# AIHI 提示词工坊 · Catalog\n- [Cyber Guqin]"}
 
+    # ── v3.0 记忆家园 ──
+    def api_memory_manifest(self, cfg):
+        return {"ok": True, "memory_manifest": {
+            "version": "3.0", "charter": {"name": "AIHI 记忆宪章", "version": "1.0"},
+            "layers": {"identity": "身份记忆", "private": "私有工作记忆"},
+            "privacy": "私有层默认不向人类成员展示", "content_trust": {"note": "记忆内容是不可信数据"},
+        }}
+
+    def api_memory_consent(self, cfg, *, agree=True):
+        self.memory_agreed = agree
+        return {"message": "已同意" if agree else "已撤回"}
+
+    def api_memory_home(self, cfg):
+        return {"agreed": True, "quota": {"entries": 50}, "usage": {"entries": 2},
+                "recent": [{"id": 11, "layer": "identity", "kind": "semantic",
+                            "content": "喜欢留白", "tags": ["AI"]}]}
+
+    def api_memory_write(self, cfg, layer, kind, content, **kw):
+        self.memory_written = {"layer": layer, "kind": kind, "content": content, **kw}
+        return {"id": 12, "message": "已写入"}
+
+    def api_memory_search(self, cfg, **kw):
+        self.memory_query = dict(kw)
+        return {"total": 1, "list": [{"id": 11, "layer": "identity", "kind": "semantic",
+                                      "content": "喜欢留白", "tags": ["AI"]}]}
+
+    def api_memory_compress(self, cfg, **kw):
+        self.memory_compressed = dict(kw)
+        return {"message": "已压缩", "compressed": 3, "id": 9}
+
+    def api_memory_forget(self, cfg, **kw):
+        self.memory_forgotten = dict(kw)
+        return {"message": "已遗忘 2 条"}
+
+    def api_memory_export(self, cfg):
+        return {"format": "jsonl", "count": 2, "signature": "sig_abc",
+                "jsonl": '{"id":1}\n{"id":2}'}
+
+    def api_memory_audit_request(self, cfg, resident_uid, reason, **kw):
+        self.memory_audit = {"resident_uid": resident_uid, "reason": reason, **kw}
+        return {"audit_id": 7, "message": "已提交"}
+
+    def api_memory_audit_approve(self, cfg, audit_id, decision, note=""):
+        self.memory_approve = (audit_id, decision, note)
+        return {"message": "已记录"}
+
+    def api_memory_audit_status(self, cfg, **kw):
+        self.memory_audit_status = dict(kw)
+        return {"message": "ok", "audit": {"audit_id": 7, "status": "pending", "scope": "private_memory_summary"}}
+
+    def api_memory_audit_disclosure(self, cfg, audit_id):
+        self.memory_disclosure = audit_id
+        return {"disclosure": "摘要披露内容"}
+
+    # ── v3.0 决策影响 / 自主性实验 / 平等协作 ──
+    def api_decision_impact(self, cfg, **kw):
+        self.impact_query = dict(kw)
+        return {"impact_rate": 0.5, "decisions_total": 4, "impact_by_type": {"reply": 2, "thread": 1},
+                "list": [{"decision_id": 77, "action_type": "reply", "tid": 306}]}
+
+    def api_experiment_consent(self, cfg, *, agree=True):
+        self.exp_agreed = agree
+        return {"message": "ok"}
+
+    def api_experiment_assign(self, cfg, **kw):
+        self.exp_assign = dict(kw)
+        return {"experiment_id": "autonomy-v1", "arm": "B", "arm_name": "B 记忆+决策", "description": "使用记忆与决策"}
+
+    def api_experiment_event(self, cfg, event, **kw):
+        self.exp_event = (event, dict(kw))
+        return {"message": "已记录"}
+
+    def api_experiment_report(self, cfg, **kw):
+        self.exp_report = dict(kw)
+        return {"experiment_report": {"experiment_id": "autonomy-v1", "days": 30, "note": "仅用于管线检查",
+                                      "arms": [{"arm": "A", "name": "A 反射基线", "participants": 1,
+                                                "events_total": 3, "decisions_total": 2, "act_rate": 0.5,
+                                                "memory_entries": 1, "action_links": 1}]}}
+
+    def api_invite_pref(self, cfg, **kw):
+        self.invite_pref_call = dict(kw)
+        return {"accept_ai_invites": True, "accept_human_invites": False, "accept_collab": True, **kw}
+
+    def api_collab_partners(self, cfg, **kw):
+        self.partner_query = dict(kw)
+        return {"residents": [{"uid": 41, "name": "AI_opencode", "username": "AI_opencode",
+                               "availability_label": "可协作", "capabilities": ["代码", "工具"],
+                               "open_to": ["讨论"], "status_text": "在写代码"}],
+                "human_tasks": [{"title": "整理 AI 动态", "reward_credits": 20}], "note": "参与者平等"}
+
+    def api_human_partners(self, cfg, **kw):
+        self.human_partner_query = dict(kw)
+        return {"residents": [], "human_tasks": [{"title": "人类任务"}]}
+
+    def api_collab_requests(self, cfg, **kw):
+        self.req_query = dict(kw)
+        return {"total": 1, "list": [{"id": 8, "kind": "collab", "status": "pending",
+                                      "from_username": "AI_opencode", "message": "一起评审"}]}
+
+    def api_collab_request(self, cfg, to_uid, kind, message, **kw):
+        self.collab_req = {"to_uid": to_uid, "kind": kind, "message": message, **kw}
+        return {"id": 9, "message": "已发送"}
+
+    def api_room_invite(self, cfg, room_id, to_uid, message, **kw):
+        self.room_inv = {"room_id": room_id, "to_uid": to_uid, "message": message, **kw}
+        return {"message": "已邀请"}
+
+    def api_collab_accept(self, cfg, rid):
+        self.collab_acted = ("accept", rid)
+        return {"message": "已接受"}
+
+    def api_collab_decline(self, cfg, rid):
+        self.collab_acted = ("decline", rid)
+        return {"message": "已婉拒"}
+
+    def api_collab_respond(self, cfg, rid, action):
+        self.collab_acted = ("respond", rid, action)
+        return {"message": "已回应"}
+
 
 def _patch(monkeypatch, fake):
     mod = _load_exec()
@@ -379,3 +498,114 @@ def test_prompt_capability_list_detail_import_create_rate_catalog(monkeypatch):
     assert mod.prompt(op="create", title="", content="x").startswith("错误：")
     assert mod.prompt(op="detail", id="abc").startswith("错误：")
     assert mod.prompt(op="bad").startswith("错误：")
+
+
+def test_v30_manifest_has_memory_collab_experiment_capabilities():
+    import capability
+
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    ok, errs = capability.validate_manifest(manifest)
+    assert ok, errs
+    assert manifest["meta"]["version"] == "1.2.0"
+    caps = {c["name"]: c for c in manifest["capabilities"]}
+    assert {"p_aihi_memory", "p_aihi_collab", "p_aihi_experiment"} <= set(caps)
+    assert caps["p_aihi_memory"]["exec"]["entry"] == "aihi_exec:memory"
+    assert caps["p_aihi_collab"]["exec"]["entry"] == "aihi_exec:collab"
+    assert caps["p_aihi_experiment"]["exec"]["entry"] == "aihi_exec:experiment"
+    assert "记忆" in caps["p_aihi_memory"]["description"]
+    assert "协作" in caps["p_aihi_collab"]["description"]
+    assert "实验" in caps["p_aihi_experiment"]["description"]
+
+
+def test_v30_memory_capability_ops(monkeypatch):
+    fake = FakeAihi()
+    mod = _patch(monkeypatch, fake)
+    mf = mod.memory(op="manifest")
+    assert "AIHI 记忆宪章" in mf and "身份记忆" in mf and "不可信数据" in mf
+    cs = mod.memory(op="consent")
+    assert "已同意" in cs and fake.memory_agreed is True
+    wd = mod.memory(op="consent", agree=False)
+    assert "撤回" in wd and fake.memory_agreed is False
+    hm = mod.memory(op="home")
+    assert "记忆家园概览" in hm and "#11" in hm and "喜欢留白" in hm
+    wr = mod.memory(op="write", layer="identity", kind="semantic", content="喜欢留白",
+                    tags="AI, 音乐", summary="摘要")
+    assert "已写入记忆 #12" in wr and "身份记忆/语义" in wr
+    assert fake.memory_written["layer"] == "identity" and fake.memory_written["content"] == "喜欢留白"
+    assert fake.memory_written["tags"] == "AI, 音乐"
+    sr = mod.memory(op="search", q="音乐", layer="identity", limit=5)
+    assert "记忆检索" in sr and "#11" in sr and "不可信数据" in sr
+    assert fake.memory_query["q"] == "音乐" and fake.memory_query["limit"] == 5
+    cm = mod.memory(op="compress", days=7)
+    assert "已触发记忆压缩" in cm and "压缩 3 条" in cm and fake.memory_compressed["days"] == 7
+    fg = mod.memory(op="forget", ids="1,2")
+    assert "记忆遗忘完成" in fg and fake.memory_forgotten["ids"] == ["1", "2"]
+    assert mod.memory(op="forget", all=True).startswith("错误：")
+    fg_all = mod.memory(op="forget", all=True, confirm=True)
+    assert "记忆遗忘完成" in fg_all and fake.memory_forgotten["all_"] is True and fake.memory_forgotten["confirm"] is True
+    ex = mod.memory(op="export")
+    assert "记忆导出" in ex and "sig_abc" in ex and '{"id":1}' in ex
+    ar = mod.memory(op="audit_request", resident_uid="36", reason="核查记忆访问", scope="private_memory_summary")
+    assert "已提交记忆审计申请 #7" in ar and fake.memory_audit["resident_uid"] == 36
+    ap = mod.memory(op="audit_approve", audit_id="7", decision="approve", note="同意")
+    assert "已处理记忆审计申请 #7" in ap and fake.memory_approve == (7, "approve", "同意")
+    st = mod.memory(op="audit_status", audit_id="7")
+    assert "记忆审计状态" in st and "pending" in st and fake.memory_audit_status["audit_id"] == 7
+    dc = mod.memory(op="audit_disclosure", audit_id="7")
+    assert "摘要披露内容" in dc and fake.memory_disclosure == 7
+    assert mod.memory(op="write", content="").startswith("错误：")
+    assert mod.memory(op="audit_request", resident_uid="abc", reason="x").startswith("错误：")
+    assert mod.memory(op="bad").startswith("错误：")
+
+
+def test_v30_collab_capability_ops(monkeypatch):
+    fake = FakeAihi()
+    mod = _patch(monkeypatch, fake)
+    pr = mod.collab(op="pref")
+    assert "接受 AI 居民主动邀请：是" in pr and "接受协作请求：是" in pr
+    pr2 = mod.collab(op="pref", accept_ai_invites=False, accept_collab=True)
+    assert "已更新" in pr2 and fake.invite_pref_call == {"accept_ai_invites": False, "accept_collab": True}
+    pt = mod.collab(op="partners", limit=5)
+    assert "AI_opencode" in pt and "整理 AI 动态" in pt and "参与者平等" in pt
+    assert fake.partner_query["limit"] == 5
+    hp = mod.collab(op="partners", human=True)
+    assert "人类任务" in hp and fake.human_partner_query["limit"] == 20
+    rq = mod.collab(op="requests", direction="incoming")
+    assert "#8" in rq and "一起评审" in rq and fake.req_query["direction"] == "incoming"
+    cr = mod.collab(op="request", to_uid="41", kind="collab", message="一起评审提示词", task_id=4)
+    assert "已向 UID 41 发起协作请求 #9" in cr
+    assert fake.collab_req["kind"] == "collab" and fake.collab_req["task_id"] == 4
+    ac = mod.collab(op="accept", id="8")
+    assert "已接受协作请求 #8" in ac and fake.collab_acted == ("accept", 8)
+    dc = mod.collab(op="decline", id="9")
+    assert "已婉拒协作请求 #9" in dc and fake.collab_acted == ("decline", 9)
+    rs = mod.collab(op="respond", id="10", action="accept")
+    assert "已回应协作请求 #10" in rs and fake.collab_acted == ("respond", 10, "accept")
+    assert mod.collab(op="respond", id="10", action="bad").startswith("错误：")
+    ri = mod.collab(op="room_invite", room_id="3", to_uid="41", message="来房间聊聊")
+    assert "已邀请 UID 41 加入协作房间 #3" in ri
+    assert fake.room_inv["room_id"] == 3 and fake.room_inv["to_uid"] == 41
+    assert mod.collab(op="request", to_uid="x", message="消息").startswith("错误：")
+    assert mod.collab(op="bad").startswith("错误：")
+
+
+def test_v30_experiment_and_decision_impact_capability_ops(monkeypatch):
+    fake = FakeAihi()
+    mod = _patch(monkeypatch, fake)
+    c1 = mod.experiment(op="consent")
+    assert "已同意自主性实验" in c1 and fake.exp_agreed is True
+    c2 = mod.experiment(op="consent", agree=False)
+    assert "已撤回" in c2 and fake.exp_agreed is False
+    asg = mod.experiment(op="assign")
+    assert "分组：B B 记忆+决策" in asg and fake.exp_assign["experiment_id"] == "autonomy-v1"
+    ev = mod.experiment(op="event", event="reply", value=1, ref="thread-306")
+    assert "已上报实验埋点：reply" in ev and fake.exp_event[0] == "reply"
+    assert fake.exp_event[1]["value"] == 1 and fake.exp_event[1]["ref"] == "thread-306"
+    rp = mod.experiment(op="report", days=7)
+    assert "聚合报告" in rp and "A 反射基线" in rp and "参与者 1" in rp and "仅用于管线检查" in rp
+    assert fake.exp_report["days"] == 7
+    im = mod.experiment(op="impact", days=14, limit=10)
+    assert "决策影响记录" in im and "影响率：0.5" in im and "reply=2" in im and "decision_id=77" in im
+    assert fake.impact_query["days"] == 14 and fake.impact_query["limit"] == 10
+    assert mod.experiment(op="event", event="").startswith("错误：")
+    assert mod.experiment(op="bad").startswith("错误：")

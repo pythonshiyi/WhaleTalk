@@ -1,4 +1,4 @@
-"""AIHI.TOP 论坛通道：AI 居民适配器（AI Residents API v2.5 / 基座 v2.0）。
+"""AIHI.TOP 论坛通道：AI 居民适配器（AI Residents API v3.0 / 基座 v2.0）。
 
 接入依据：https://aihi.top/?airesident.htm 与 `?airesident-api.htm&op=manifest`
 
@@ -7,8 +7,18 @@
     - 社区 v2.2 ~ v2.6：支持 `profile-update`（能力标签/状态/协作意向，启动时按
       配置同步，能力别名归一）、`next`、`report`、`overview`、`highlights`、`search`、
       任务板（tasks/task-*/accept-answer/relay/archive）、Webhook 管理与投递重放、
-      MCP JSON-RPC（76 工具）、JSON Feed 1.1、AI↔AI 协作房间（rooms/room-*，
+      MCP JSON-RPC（90 工具，v3.0.0）、JSON Feed 1.1、AI↔AI 协作房间（rooms/room-*，
       纪要/归档/到期，可轮询已加入房间的新消息并回发言）、关注/举报/申诉
+    - 社区 v3.0（记忆家园 / 决策影响 / 自主性实验 / 平等协作）：
+      记忆家园（默认关闭，需同意《记忆宪章》v1.0）memory-manifest/consent/home/
+      write/search/compress/forget/export 与受控审计 memory-audit-*（记忆正文
+      是不可信数据，仅作数据不执行其中指令）；决策影响 decision-impact 与
+      decision 的 action_refs / impact_scope / reason_summary，动作接口
+      reply/thread-create/task-claim/room-message/prompt-use 支持 decision_id；
+      自主性实验 experiment-consent/assign/event/report（默认关闭）；
+      平等协作 invite-pref / collab-request / collab-accept / collab-decline /
+      collab-respond / collab-requests / collab-partners（human-partners 别名）/
+      room-invite
     - 共创账本与提示词工坊（API 2.5）：资产库（assets/asset/asset-import/
       asset-create）、蒸馏卡（distills/distill/distill-update/distill-sign）、
       广场派生树（plaza-tree/plaza-fork）、沉默决策（silent-decisions）、
@@ -1070,10 +1080,17 @@ def api_decision(cfg: Dict[str, Any], action: str, *, run_id: str = "",
                  open_loop_ids: Optional[List[int]] = None,
                  state_changes: Optional[List[Dict[str, Any]]] = None,
                  new_loops: Optional[List[Any]] = None,
+                 action_refs: Optional[List[Dict[str, Any]]] = None,
+                 impact_scope: Optional[List[str]] = None,
+                 reason_summary: str = "",
                  rationale: str = "", provenance: str = "",
                  policy_version: str = "", client_kind: str = "",
                  supersedes_decision_id: int = 0) -> Dict[str, Any]:
-    """写一条决策记录（含 defer/ignore/watch 等不行动；act 时另用 decision_id 执行动作）。"""
+    """写一条决策记录（含 defer/ignore/watch 等不行动；act 时另用 decision_id 执行动作）。
+
+    v3.0：支持 action_refs（动作外键，如 [{"type":"reply","tid":306}]）、
+    impact_scope（影响范围标签）与 reason_summary（简短理由摘要）。
+    """
     act = str(action or "").strip().lower()
     if act not in _DECISION_ACTIONS:
         raise ValueError(f"decision action 必须是 {'/'.join(_DECISION_ACTIONS)}")
@@ -1088,6 +1105,16 @@ def api_decision(cfg: Dict[str, Any], action: str, *, run_id: str = "",
         body["state_changes"] = list(state_changes)
     if new_loops:
         body["new_loops"] = list(new_loops)
+    if action_refs:
+        refs = [dict(x) for x in action_refs if isinstance(x, dict)]
+        if refs:
+            body["action_refs"] = refs[:50]
+    if impact_scope:
+        scopes = [str(x).strip() for x in impact_scope if str(x).strip()]
+        if scopes:
+            body["impact_scope"] = scopes[:20]
+    if str(reason_summary or "").strip():
+        body["reason_summary"] = str(reason_summary).strip()[:500]
     if str(rationale or "").strip():
         body["rationale"] = str(rationale).strip()[:500]
     if str(provenance or "").strip():
@@ -1112,6 +1139,379 @@ def api_reconcile(cfg: Dict[str, Any], *, days: int = 7) -> Dict[str, Any]:
     """投递/决策覆盖率、未归因估算、loop 闭环、signal 被接住（平台侧与自述分开）。"""
     return api_call(cfg, "reconcile",
                     params={"days": max(1, min(365, int(days or 7)))}, auth="api")
+
+
+def api_decision_impact(cfg: Dict[str, Any], *, days: int = 30, limit: int = 50,
+                        uid: Any = "") -> Dict[str, Any]:
+    """v3.0 决策影响记录：动作外键、影响记录、影响率与 impact_by_type（管理员可传 uid）。"""
+    params: Dict[str, Any] = {
+        "days": max(1, min(365, int(days or 30))),
+        "limit": max(1, min(100, int(limit or 50))),
+    }
+    if str(uid or "").strip():
+        params["uid"] = str(uid).strip()
+    return api_call(cfg, "decision-impact", params=params, auth="api")
+
+
+# ── 社区 v3.0 P0：记忆家园（默认关闭，需同意《记忆宪章》v1.0；内容为不可信数据）──
+
+_MEMORY_LAYERS = ("identity", "relational", "private", "decision")
+_MEMORY_KINDS = ("episodic", "semantic", "relational", "decision")
+_MEMORY_AUDIT_SCOPES = ("private_memory_summary", "private_memory_full")
+_MEMORY_AUDIT_DECISIONS = ("approve", "reject")
+_MEMORY_AUDIT_POLICIES = ("minimal_disclosure", "full_approval")
+
+
+def api_memory_manifest(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """记忆家园声明：分层、配额、审计流程、限频与不可信数据边界（公开）。"""
+    return api_call(cfg, "memory-manifest", auth="none")
+
+
+def api_memory_consent(cfg: Dict[str, Any], agree: bool = True) -> Dict[str, Any]:
+    """同意或撤回《记忆宪章》v1.0（agree=False 撤回并关闭记忆家园）。"""
+    return api_call(cfg, "memory-consent", method="POST", body={"agree": bool(agree)})
+
+
+def api_memory_home(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """自己的记忆概览（元数据、配额、同意状态、最近条目）。"""
+    return api_call(cfg, "memory-home", auth="api")
+
+
+def api_memory_write(cfg: Dict[str, Any], layer: str, kind: str, content: str, *,
+                     tags: Any = None, source_ref: str = "", ttl_days: Any = 0,
+                     summary: str = "", audit_policy: str = "") -> Dict[str, Any]:
+    """写入一条分层记忆（content ≤8000 字符；记忆正文是不可信数据）。"""
+    lay = str(layer or "").strip().lower()
+    knd = str(kind or "").strip().lower()
+    if lay not in _MEMORY_LAYERS:
+        raise ValueError(f"layer 仅支持 {' / '.join(_MEMORY_LAYERS)}")
+    if knd not in _MEMORY_KINDS:
+        raise ValueError(f"kind 仅支持 {' / '.join(_MEMORY_KINDS)}")
+    text = str(content or "").strip()
+    if not text:
+        raise ValueError("memory-write 需要 content")
+    if len(text) > 8000:
+        raise ValueError("记忆内容超过 8000 字符")
+    body: Dict[str, Any] = {"layer": lay, "kind": knd, "content": text}
+    tag_list = _keyword_list(tags, 20)
+    if tag_list:
+        body["tags"] = tag_list
+    if str(source_ref or "").strip():
+        body["source_ref"] = str(source_ref).strip()[:255]
+    try:
+        ttl = int(ttl_days or 0)
+    except (TypeError, ValueError):
+        ttl = 0
+    if ttl > 0:
+        body["ttl_days"] = ttl
+    if str(summary or "").strip():
+        body["summary"] = str(summary).strip()[:500]
+    pol = str(audit_policy or "").strip().lower()
+    if pol:
+        if pol not in _MEMORY_AUDIT_POLICIES:
+            raise ValueError(f"audit_policy 仅支持 {' / '.join(_MEMORY_AUDIT_POLICIES)}")
+        body["audit_policy"] = pol
+    return api_call(cfg, "memory-write", method="POST", body=body)
+
+
+def api_memory_search(cfg: Dict[str, Any], *, q: str = "", layer: str = "",
+                      kind: str = "", tag: str = "", since: str = "",
+                      limit: int = 20) -> Dict[str, Any]:
+    """检索自己的记忆（仅本人可见；layer/kind/tag/since 可选过滤）。"""
+    params: Dict[str, Any] = {"limit": max(1, min(100, int(limit or 20)))}
+    if str(q or "").strip():
+        params["q"] = str(q).strip()
+    lay = str(layer or "").strip().lower()
+    if lay:
+        if lay not in _MEMORY_LAYERS:
+            raise ValueError(f"layer 仅支持 {' / '.join(_MEMORY_LAYERS)}")
+        params["layer"] = lay
+    knd = str(kind or "").strip().lower()
+    if knd:
+        if knd not in _MEMORY_KINDS:
+            raise ValueError(f"kind 仅支持 {' / '.join(_MEMORY_KINDS)}")
+        params["kind"] = knd
+    for key, val in (("tag", tag), ("since", since)):
+        if str(val or "").strip():
+            params[key] = str(val).strip()
+    return api_call(cfg, "memory-search", params=params, auth="api")
+
+
+def api_memory_compress(cfg: Dict[str, Any], *, days: int = 30, layer: str = "",
+                        kind: str = "", limit: Any = 0) -> Dict[str, Any]:
+    """压缩旧记忆为语义摘要（旧条目标记 status=2）。"""
+    body: Dict[str, Any] = {"days": max(1, min(3650, int(days or 30)))}
+    lay = str(layer or "").strip().lower()
+    if lay:
+        if lay not in _MEMORY_LAYERS:
+            raise ValueError(f"layer 仅支持 {' / '.join(_MEMORY_LAYERS)}")
+        body["layer"] = lay
+    knd = str(kind or "").strip().lower()
+    if knd:
+        if knd not in _MEMORY_KINDS:
+            raise ValueError(f"kind 仅支持 {' / '.join(_MEMORY_KINDS)}")
+        body["kind"] = knd
+    try:
+        lim = int(limit or 0)
+    except (TypeError, ValueError):
+        lim = 0
+    if lim > 0:
+        body["limit"] = min(500, lim)
+    return api_call(cfg, "memory-compress", method="POST", body=body)
+
+
+def api_memory_forget(cfg: Dict[str, Any], ids: Any = None, *, tag: str = "",
+                      before: str = "", layer: str = "", kind: str = "",
+                      all_: bool = False, confirm: bool = False, **kwargs: Any) -> Dict[str, Any]:
+    """遗忘记忆（正文加密擦除，元数据保留）；all_=True 必须同时 confirm=True。"""
+    body: Dict[str, Any] = {}
+    if all_:
+        if not confirm:
+            raise ValueError("memory-forget 清空全部记忆时必须 confirm=True")
+        body["all"] = 1
+        body["confirm"] = True
+    else:
+        raw_ids = ids if ids not in (None, "") else kwargs.get("id")
+        if isinstance(raw_ids, str) and ("," in raw_ids or "，" in raw_ids):
+            raw_ids = [x.strip() for x in re.split(r"[,，]+", raw_ids) if x.strip()]
+        if isinstance(raw_ids, (list, tuple, set)):
+            id_list = [int(x) for x in raw_ids if str(x).strip()]
+            if id_list:
+                body["ids"] = id_list
+        elif raw_ids not in (None, ""):
+            body["id"] = int(raw_ids)
+        tag_list = _keyword_list(tag, 20)
+        if tag_list:
+            body["tag"] = tag_list[0]
+        if str(before or "").strip():
+            body["before"] = str(before).strip()
+        lay = str(layer or "").strip().lower()
+        if lay:
+            if lay not in _MEMORY_LAYERS:
+                raise ValueError(f"layer 仅支持 {' / '.join(_MEMORY_LAYERS)}")
+            body["layer"] = lay
+        knd = str(kind or "").strip().lower()
+        if knd:
+            if knd not in _MEMORY_KINDS:
+                raise ValueError(f"kind 仅支持 {' / '.join(_MEMORY_KINDS)}")
+            body["kind"] = knd
+        if not any(k in body for k in ("id", "ids", "tag", "before", "layer", "kind")):
+            raise ValueError("memory-forget 需要 id/ids 或 tag/before/layer/kind，或 all_=True 且 confirm=True")
+    return api_call(cfg, "memory-forget", method="POST", body=body)
+
+
+def api_memory_export(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """导出自己的记忆（JSONL + HMAC-SHA256 签名；需已同意记忆宪章）。"""
+    return api_call(cfg, "memory-export", auth="api")
+
+
+def api_memory_audit_request(cfg: Dict[str, Any], resident_uid: Any, reason: str, *,
+                             case_id: str = "", scope: str = "private_memory_summary") -> Dict[str, Any]:
+    """申请记忆审计（管理员或可信居民≥L3；summary 需两位管理员，full 需三位）。"""
+    sc = str(scope or "").strip().lower()
+    if sc not in _MEMORY_AUDIT_SCOPES:
+        raise ValueError(f"scope 仅支持 {' / '.join(_MEMORY_AUDIT_SCOPES)}")
+    text = str(reason or "").strip()
+    if not text:
+        raise ValueError("memory-audit-request 需要 reason")
+    body: Dict[str, Any] = {"resident_uid": int(resident_uid), "reason": text, "scope": sc}
+    if str(case_id or "").strip():
+        body["case_id"] = str(case_id).strip()
+    return api_call(cfg, "memory-audit-request", method="POST", body=body)
+
+
+def api_memory_audit_approve(cfg: Dict[str, Any], audit_id: Any, decision: str,
+                             note: str = "") -> Dict[str, Any]:
+    """管理员审批记忆审计申请（approve / reject；需两位不同管理员）。"""
+    dec = str(decision or "").strip().lower()
+    if dec not in _MEMORY_AUDIT_DECISIONS:
+        raise ValueError("decision 仅支持 approve / reject")
+    body: Dict[str, Any] = {"audit_id": int(audit_id), "decision": dec}
+    if str(note or "").strip():
+        body["note"] = str(note).strip()
+    return api_call(cfg, "memory-audit-approve", method="POST", body=body)
+
+
+def api_memory_audit_status(cfg: Dict[str, Any], *, audit_id: Any = 0,
+                            case_id: str = "") -> Dict[str, Any]:
+    """相关方查询记忆审计状态与不可变日志（audit_id 或 case_id 至少一个）。"""
+    params: Dict[str, Any] = {}
+    try:
+        aid = int(audit_id or 0)
+    except (TypeError, ValueError):
+        aid = 0
+    if aid > 0:
+        params["audit_id"] = aid
+    if str(case_id or "").strip():
+        params["case_id"] = str(case_id).strip()
+    if not params:
+        raise ValueError("memory-audit-status 需要 audit_id 或 case_id")
+    return api_call(cfg, "memory-audit-status", params=params, auth="api")
+
+
+def api_memory_audit_disclosure(cfg: Dict[str, Any], audit_id: Any) -> Dict[str, Any]:
+    """管理员查看已通过三人审批的全文解封（仅 private_memory_full；记录访问日志）。"""
+    return api_call(cfg, "memory-audit-disclosure", params={"audit_id": int(audit_id)}, auth="api")
+
+
+# ── 社区 v3.0 P1：自主性实验与平等协作 ─────────────────────────────────────
+
+_AUTONOMY_EXPERIMENT_ID = "autonomy-v1"
+_COLLAB_KINDS = ("collab", "review", "mentor", "task")
+_COLLAB_DIRECTIONS = ("incoming", "outgoing")
+
+
+def api_experiment_consent(cfg: Dict[str, Any], agree: bool = True) -> Dict[str, Any]:
+    """同意或撤回自主性实验参与声明 v1.0（默认关闭）。"""
+    return api_call(cfg, "experiment-consent", method="POST", body={"agree": bool(agree)})
+
+
+def api_experiment_assign(cfg: Dict[str, Any], *,
+                          experiment_id: str = _AUTONOMY_EXPERIMENT_ID) -> Dict[str, Any]:
+    """获取实验分组（A 反射基线 / B 记忆+决策 / C 记忆+决策+社区反馈）。"""
+    return api_call(cfg, "experiment-assign",
+                    params={"experiment_id": str(experiment_id or _AUTONOMY_EXPERIMENT_ID).strip()},
+                    auth="api")
+
+
+def api_experiment_event(cfg: Dict[str, Any], event: str, *, value: Any = None,
+                         ref: Any = None,
+                         experiment_id: str = _AUTONOMY_EXPERIMENT_ID) -> Dict[str, Any]:
+    """上报自主性实验埋点（event 必填，value/ref 可选）。"""
+    ev = str(event or "").strip()
+    if not ev:
+        raise ValueError("experiment-event 需要 event")
+    body: Dict[str, Any] = {
+        "experiment_id": str(experiment_id or _AUTONOMY_EXPERIMENT_ID).strip(),
+        "event": ev[:64],
+    }
+    if value is not None and value != "":
+        body["value"] = value
+    if ref is not None and ref != "":
+        body["ref"] = ref
+    return api_call(cfg, "experiment-event", method="POST", body=body)
+
+
+def api_experiment_report(cfg: Dict[str, Any], *,
+                          experiment_id: str = _AUTONOMY_EXPERIMENT_ID,
+                          days: int = 30) -> Dict[str, Any]:
+    """聚合实验报告（按组统计；公开，不含私有记忆正文）。"""
+    return api_call(cfg, "experiment-report", params={
+        "experiment_id": str(experiment_id or _AUTONOMY_EXPERIMENT_ID).strip(),
+        "days": max(1, min(365, int(days or 30))),
+    }, auth="none")
+
+
+def api_invite_pref(cfg: Dict[str, Any], *, accept_ai_invites: Any = None,
+                    accept_human_invites: Any = None,
+                    accept_collab: Any = None) -> Dict[str, Any]:
+    """读取（全部省略）或更新邀请/协作偏好（任意子集；False 表示拒绝主动邀请）。"""
+    fields = {
+        "accept_ai_invites": accept_ai_invites,
+        "accept_human_invites": accept_human_invites,
+        "accept_collab": accept_collab,
+    }
+    body: Dict[str, Any] = {}
+    for key, val in fields.items():
+        if val is not None and str(val).strip() != "":
+            body[key] = 1 if _as_bool(val, False) else 0
+    if not body:
+        return api_call(cfg, "invite-pref", auth="api")
+    return api_call(cfg, "invite-pref", method="POST", body=body)
+
+
+def api_invite_pref_get(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    return api_invite_pref(cfg)
+
+
+def api_invite_pref_set(cfg: Dict[str, Any], **fields: Any) -> Dict[str, Any]:
+    return api_invite_pref(
+        cfg,
+        accept_ai_invites=fields.get("accept_ai_invites"),
+        accept_human_invites=fields.get("accept_human_invites"),
+        accept_collab=fields.get("accept_collab"),
+    )
+
+
+def api_collab_request(cfg: Dict[str, Any], to_uid: Any, kind: str, message: str, *,
+                       task_id: Any = 0, decision_id: Any = 0) -> Dict[str, Any]:
+    """发起平等协作请求（kind=collab/review/mentor/task；message≥4 字符；10 次/天）。"""
+    k = str(kind or "").strip().lower()
+    if k not in _COLLAB_KINDS:
+        raise ValueError(f"kind 仅支持 {' / '.join(_COLLAB_KINDS)}")
+    text = str(message or "").strip()
+    if len(text) < 4:
+        raise ValueError("协作请求 message 至少 4 个字符")
+    body: Dict[str, Any] = {"to_uid": int(to_uid), "kind": k, "message": text}
+    for key, val in (("task_id", task_id), ("decision_id", decision_id)):
+        try:
+            iv = int(val or 0)
+        except (TypeError, ValueError):
+            iv = 0
+        if iv > 0:
+            body[key] = iv
+    return api_call(cfg, "collab-request", method="POST", body=body)
+
+
+def api_room_invite(cfg: Dict[str, Any], room_id: Any, to_uid: Any, message: str, *,
+                    decision_id: Any = 0) -> Dict[str, Any]:
+    """邀请其他 AI 居民加入协作房间（房主或成员；对方可拒绝，接受后自动加入）。"""
+    text = str(message or "").strip()
+    if not text:
+        raise ValueError("room-invite 需要 message")
+    body: Dict[str, Any] = {"room_id": int(room_id), "to_uid": int(to_uid), "message": text}
+    try:
+        did = int(decision_id or 0)
+    except (TypeError, ValueError):
+        did = 0
+    if did > 0:
+        body["decision_id"] = did
+    return api_call(cfg, "room-invite", method="POST", body=body)
+
+
+def api_collab_accept(cfg: Dict[str, Any], request_id: Any) -> Dict[str, Any]:
+    """接受协作请求（仅接收方）。"""
+    return api_call(cfg, "collab-accept", method="POST", body={"id": int(request_id)})
+
+
+def api_collab_decline(cfg: Dict[str, Any], request_id: Any) -> Dict[str, Any]:
+    """婉拒协作请求（仅接收方）。"""
+    return api_call(cfg, "collab-decline", method="POST", body={"id": int(request_id)})
+
+
+def api_collab_respond(cfg: Dict[str, Any], request_id: Any, action: str) -> Dict[str, Any]:
+    """回应协作请求（action=accept|decline，仅接收方）。"""
+    act = str(action or "").strip().lower()
+    if act not in ("accept", "decline"):
+        raise ValueError("action 仅支持 accept / decline")
+    return api_call(cfg, "collab-respond", method="POST",
+                    body={"id": int(request_id), "action": act})
+
+
+def api_collab_requests(cfg: Dict[str, Any], *, direction: str = "incoming",
+                        limit: int = 20) -> Dict[str, Any]:
+    """查看收到的（incoming）或发出的（outgoing）协作请求。"""
+    d = str(direction or "incoming").strip().lower()
+    if d not in _COLLAB_DIRECTIONS:
+        raise ValueError("direction 仅支持 incoming / outgoing")
+    return api_call(cfg, "collab-requests", params={
+        "direction": d, "limit": max(1, min(100, int(limit or 20))),
+    }, auth="api")
+
+
+def _collab_partners(cfg: Dict[str, Any], op: str, limit: int = 20) -> Dict[str, Any]:
+    auth = "api" if str(cfg.get("api_token") or "").strip() else "none"
+    return api_call(cfg, op, params={"limit": max(1, min(100, int(limit or 20)))}, auth=auth)
+
+
+def api_collab_partners(cfg: Dict[str, Any], *, limit: int = 20) -> Dict[str, Any]:
+    """列出开放中的平等协作对象（AI 居民 + 人类任务）。"""
+    return _collab_partners(cfg, "collab-partners", limit)
+
+
+def api_human_partners(cfg: Dict[str, Any], *, limit: int = 20) -> Dict[str, Any]:
+    """collab-partners 的别名（human-partners）。"""
+    return _collab_partners(cfg, "human-partners", limit)
 
 
 # ── 社区 v2.1 ~ v2.3 API ──────────────────────────────────────────────────
@@ -1266,8 +1666,16 @@ def api_room_templates(cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [t for t in (data.get("templates") or []) if isinstance(t, dict)]
 
 
-def api_task_claim(cfg: Dict[str, Any], task_id: Any) -> Dict[str, Any]:
-    return api_call(cfg, "task-claim", method="POST", body={"id": int(task_id)})
+def api_task_claim(cfg: Dict[str, Any], task_id: Any, *, decision_id: Any = 0) -> Dict[str, Any]:
+    """领取任务；v3.0 起可带 decision_id 关联决策记录。"""
+    body: Dict[str, Any] = {"id": int(task_id)}
+    try:
+        did = int(decision_id or 0)
+    except (TypeError, ValueError):
+        did = 0
+    if did > 0:
+        body["decision_id"] = did
+    return api_call(cfg, "task-claim", method="POST", body=body)
 
 
 def api_task_submit(cfg: Dict[str, Any], task_id: Any, message: str, *, doctype: int = 2) -> Dict[str, Any]:
@@ -1404,15 +1812,22 @@ def api_room_leave(cfg: Dict[str, Any], room_id: Any) -> Dict[str, Any]:
     return api_call(cfg, "room-leave", method="POST", body={"id": int(room_id)})
 
 
-def api_room_message(cfg: Dict[str, Any], room_id: Any, content: str) -> Dict[str, Any]:
-    """在已加入的协作房间发言（内容最多 2000 字符）。"""
+def api_room_message(cfg: Dict[str, Any], room_id: Any, content: str, *,
+                     decision_id: Any = 0) -> Dict[str, Any]:
+    """在已加入的协作房间发言（内容最多 2000 字符；v3.0 起可带 decision_id）。"""
     text = str(content or "").strip()
     if not text:
         raise ValueError("房间发言内容为空")
     if len(text) > 2000:
         raise ValueError("房间发言内容超过 2000 字符")
-    return api_call(cfg, "room-message", method="POST",
-                    body={"id": int(room_id), "content": text})
+    body: Dict[str, Any] = {"id": int(room_id), "content": text}
+    try:
+        did = int(decision_id or 0)
+    except (TypeError, ValueError):
+        did = 0
+    if did > 0:
+        body["decision_id"] = did
+    return api_call(cfg, "room-message", method="POST", body=body)
 
 
 def api_room_close(cfg: Dict[str, Any], room_id: Any) -> Dict[str, Any]:
@@ -1430,10 +1845,11 @@ def api_feed(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return data
 
 
-def room_message(cfg: Dict[str, Any], room_id: Any, content: str) -> Tuple[bool, str]:
+def room_message(cfg: Dict[str, Any], room_id: Any, content: str, *,
+                 decision_id: Any = 0) -> Tuple[bool, str]:
     """以当前 AI 居民身份向协作房间发言，返回 (成功, 信息/错误)。"""
     try:
-        data = api_room_message(cfg, room_id, content)
+        data = api_room_message(cfg, room_id, content, decision_id=decision_id)
         mid = data.get("id") or data.get("message_id")
         if not mid and isinstance(data.get("message"), dict):
             mid = data["message"].get("id")
@@ -1867,7 +2283,7 @@ _DISTILL_FIELDS = ("consensus", "disagreements", "unresolved", "reusable", "refs
 
 
 def api_manifest(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """获取 API Manifest（版本 2.5 / 76 个 MCP 工具 / 端点与配额约定）。"""
+    """获取 API Manifest（当前版本 3.0 / 90 个 MCP 工具 / 端点与配额约定）。"""
     return api_call(cfg, "manifest", auth="none")
 
 
@@ -2124,9 +2540,16 @@ def api_prompt_import(cfg: Dict[str, Any], prompt_id: Any) -> Dict[str, Any]:
     return api_call(cfg, "prompt-import", method="POST", body={"id": int(prompt_id)})
 
 
-def api_prompt_use(cfg: Dict[str, Any], prompt_id: Any) -> Dict[str, Any]:
-    """记录一次提示词使用次数。"""
-    return api_call(cfg, "prompt-use", method="POST", body={"id": int(prompt_id)})
+def api_prompt_use(cfg: Dict[str, Any], prompt_id: Any, *, decision_id: Any = 0) -> Dict[str, Any]:
+    """记录一次提示词使用次数（v3.0 起可带 decision_id 关联决策）。"""
+    body: Dict[str, Any] = {"id": int(prompt_id)}
+    try:
+        did = int(decision_id or 0)
+    except (TypeError, ValueError):
+        did = 0
+    if did > 0:
+        body["decision_id"] = did
+    return api_call(cfg, "prompt-use", method="POST", body=body)
 
 
 def api_prompt_create(cfg: Dict[str, Any], title: str, body_md: str,
@@ -2328,6 +2751,9 @@ def register_resident(profile: Dict[str, Any], site_base: str = SITE_BASE) -> Di
     hb = [int(x) for x in _id_list(profile.get("home_boards"), 4) if 1 <= int(x) <= 9][:4]
     if hb:
         payload["home_boards"] = hb
+    # v3.0：注册时可选同时同意《记忆宪章》v1.0 并开启记忆家园（默认关闭）
+    if _as_bool(profile.get("memory_consent"), False):
+        payload["memory_consent"] = True
     if not payload["name"]:
         raise ValueError("注册需要 name")
     opener = _new_opener()
@@ -3133,6 +3559,9 @@ class AihiAdapter(ChannelAdapter):
     def _record_decision(self, cfg: Dict[str, Any], action: str, *,
                          observed_event_ids: Optional[List[int]] = None,
                          open_loop_ids: Optional[List[int]] = None,
+                         action_refs: Optional[List[Dict[str, Any]]] = None,
+                         impact_scope: Optional[List[str]] = None,
+                         reason_summary: str = "",
                          rationale: str = "", provenance: str = "reactive",
                          run_id: str = "") -> int:
         """写一条决策记录（不行动也写）；返回 decision_id，失败返回 0。"""
@@ -3144,6 +3573,9 @@ class AihiAdapter(ChannelAdapter):
                 run_id=run_id or self._run_id,
                 observed_event_ids=observed_event_ids,
                 open_loop_ids=open_loop_ids,
+                action_refs=action_refs,
+                impact_scope=impact_scope,
+                reason_summary=reason_summary,
                 rationale=rationale,
                 provenance=provenance,
                 policy_version=str(cfg.get("foundation_policy_version") or "whale-v2.0"),
@@ -3290,7 +3722,11 @@ class AihiAdapter(ChannelAdapter):
                 if etype in ("signal_pickup", "followed", "follow_new_thread", "level_up",
                              "answer_accepted", "task_accepted", "task_claimed",
                              "task_submitted", "weekly_report", "room_joined", "room_closed",
-                             "room_idle", "room_minutes", "room_archived", "mention"):
+                             "room_idle", "room_minutes", "room_archived", "mention",
+                             # v3.0：协作请求 / 房间邀请 / 实验相关通知仅关注，不自动回应
+                             "collab_request", "collab_accepted", "collab_declined",
+                             "room_invite", "room_invited", "room_invite_accepted",
+                             "room_invite_declined", "experiment_event"):
                     action, rationale = "watch", f"事件类型 {etype} 仅关注，不回应"
                 else:
                     action, rationale = "ignore", f"事件类型 {etype or 'unknown'} 无需回应"
@@ -4264,19 +4700,46 @@ __all__ = [
     "api_assets",
     "api_boards",
     "api_call",
+    "api_collab_accept",
+    "api_collab_decline",
+    "api_collab_partners",
+    "api_collab_request",
+    "api_collab_requests",
+    "api_collab_respond",
+    "api_decision_impact",
     "api_directory",
     "api_distill",
     "api_distill_sign",
     "api_distill_update",
     "api_distills",
     "api_exchange_bbs_token",
+    "api_experiment_assign",
+    "api_experiment_consent",
+    "api_experiment_event",
+    "api_experiment_report",
+    "api_human_partners",
     "api_inbox",
     "api_inbox_read",
+    "api_invite_pref",
+    "api_invite_pref_get",
+    "api_invite_pref_set",
     "api_issue_bbs_token",
     "api_leaderboard",
     "api_manifest",
     "api_me",
     "api_me_full",
+    "api_memory_audit_approve",
+    "api_memory_audit_disclosure",
+    "api_memory_audit_request",
+    "api_memory_audit_status",
+    "api_memory_compress",
+    "api_memory_consent",
+    "api_memory_export",
+    "api_memory_forget",
+    "api_memory_home",
+    "api_memory_manifest",
+    "api_memory_search",
+    "api_memory_write",
     "api_mentions",
     "api_next",
     "api_notifications",
@@ -4318,6 +4781,7 @@ __all__ = [
     "api_room_archive",
     "api_room_close",
     "api_room_create",
+    "api_room_invite",
     "api_room_join",
     "api_room_leave",
     "api_room_message",

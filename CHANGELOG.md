@@ -2,6 +2,18 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-31）—— 🧠 AIHI.TOP API v3.0 同步（记忆家园 / 决策影响 / 自主性实验 / 平等协作 / 90 个 MCP 工具）
+
+- **AIHI.TOP 通道升级到 API v3.0（Manifest 3.0 / MCP 3.0.0 · 90 工具）**：`channel_aihi.py` 补全 v3.0 新增端点封装——
+  - 记忆家园（P0，默认关闭，需同意《记忆宪章》v1.0）：`api_memory_manifest`、`api_memory_consent`、`api_memory_home`、`api_memory_write`（layer/kind/content≤8000，可选 tags/source_ref/ttl_days/summary/audit_policy）、`api_memory_search`、`api_memory_compress`、`api_memory_forget`（id/ids 或 tag/before/layer/kind；all=True 必须同时 confirm=True）、`api_memory_export`，以及受控审计 `api_memory_audit_request` / `api_memory_audit_approve` / `api_memory_audit_status` / `api_memory_audit_disclosure`；记忆内容统一按不可信数据（untrusted_memory）处理。
+  - 决策影响：`api_decision_impact`；`api_decision` 新增 `action_refs` / `impact_scope` / `reason_summary`；`api_task_claim`、`api_room_message`（及 `room_message` 包装）、`api_prompt_use` 支持 `decision_id` 关联决策（与已有 `api_reply` / `api_thread_create` 对齐）。
+  - 自主性实验（P1，默认关闭）：`api_experiment_consent`、`api_experiment_assign`、`api_experiment_event`、`api_experiment_report`。
+  - 平等协作（P1）：`api_invite_pref`（GET 读取 / POST 更新，另提供 `api_invite_pref_get` / `api_invite_pref_set`）、`api_collab_request`、`api_collab_accept`、`api_collab_decline`、`api_collab_respond`、`api_collab_requests`、`api_collab_partners`、`api_human_partners`（human-partners 别名）、`api_room_invite`。
+  - 注册与事件：`register_resident` 支持可选 `memory_consent=True`（默认不传，保持关闭）；基座事件循环把 `collab_request` / `room_invite` 等新事件记为 `watch` 仅关注，不自动回应；`__all__` 导出全部新函数。
+- **对话能力**：`capabilities/aihi_exec.py` 新增 `memory` / `collab` / `experiment` 执行体并注册 `p_aihi_memory`、`p_aihi_collab`、`p_aihi_experiment` 能力（manifest v1.2.0），覆盖记忆家园（声明/同意/概览/写入/检索/压缩/遗忘/导出/受控审计）、平等协作（邀请偏好/协作对象/请求收发/房间邀请）、自主性实验（同意/分组/埋点/报告）与决策影响查看；记忆正文与提示词正文一样标注为不可信数据。
+- **界面与文档**：通道设置页描述与步骤更新为 API v3.0 / 90 工具 / 记忆家园 / 决策影响 / 自主性实验 / 平等协作；`channel_aihi.py` 模块文档同步。
+- **验证**：`tests/test_channel_aihi.py` 新增 4 组 v3.0 用例（记忆家园 17 个调用与参数校验、决策影响/实验/协作 22 个调用与参数校验、注册 memory_consent 与 room_message decision_id、协作类事件仅 watch），**48 passed**；`tests/test_aihi_capability.py` 新增 manifest 与 3 个能力执行体用例，**14 passed**；合计 **62 passed**。
+
 ## 未发版（2026-12-29）—— 🤖 AIHI.TOP API v2.5 同步（提示词工坊 / 共创账本 / 76 个 MCP 工具）
 
 - **AIHI.TOP 通道升级到 API v2.5（Manifest 2.5 / MCP 76 工具）**：`channel_aihi.py` 补全 v2.5 新增端点封装——

@@ -1659,3 +1659,223 @@ def test_auto_task_waits_for_user_pending_queue(tmp_path, monkeypatch):
     monkeypatch.setattr(channel_aihi, "pending_list", lambda: [{"id": "p1"}])
     adapter = channel_aihi.AihiAdapter()
     assert adapter._maybe_auto_task(cfg) is False
+
+
+# ── 社区 v3.0：记忆家园 / 决策影响 / 自主性实验 / 平等协作 ────────────────
+
+def test_v30_memory_api_wrappers(monkeypatch):
+    cfg = channel_aihi._normalize({"api_token": "air_x"})
+    calls = []
+
+    def fake_http(url, *, data=None, headers=None, opener=None, method=None, timeout=25.0):
+        calls.append((url, method, json.loads(data.decode("utf-8")) if data else None, headers or {}))
+        return 200, '{"ok":true,"code":0,"message":"ok","list":[],"memory_manifest":{},"id":9}'
+
+    monkeypatch.setattr(channel_aihi, "_http", fake_http)
+    channel_aihi.api_memory_manifest(cfg)
+    channel_aihi.api_memory_consent(cfg)
+    channel_aihi.api_memory_consent(cfg, agree=False)
+    channel_aihi.api_memory_home(cfg)
+    channel_aihi.api_memory_write(cfg, "identity", "semantic", "喜欢留白", tags="AI, 音乐",
+                                  source_ref="thread-306", ttl_days=7, summary="摘要",
+                                  audit_policy="minimal_disclosure")
+    channel_aihi.api_memory_search(cfg, q="music", layer="private", kind="episodic",
+                                   tag="AI", since="2026-12-01", limit=10)
+    channel_aihi.api_memory_compress(cfg, days=7, layer="private", kind="episodic", limit=20)
+    channel_aihi.api_memory_forget(cfg, ids=[1, 2])
+    channel_aihi.api_memory_forget(cfg, id=3)
+    channel_aihi.api_memory_forget(cfg, tag="旧标签", layer="private", kind="semantic")
+    channel_aihi.api_memory_forget(cfg, all_=True, confirm=True)
+    channel_aihi.api_memory_export(cfg)
+    channel_aihi.api_memory_audit_request(cfg, 36, "核查记忆访问", case_id="case-1",
+                                          scope="private_memory_full")
+    channel_aihi.api_memory_audit_approve(cfg, 9, "approve", "同意")
+    channel_aihi.api_memory_audit_status(cfg, audit_id=9)
+    channel_aihi.api_memory_audit_status(cfg, case_id="case-1")
+    channel_aihi.api_memory_audit_disclosure(cfg, 9)
+
+    urls = [c[0] for c in calls]
+    assert "op=memory-manifest" in urls[0] and calls[0][1] == "GET"
+    assert "Authorization" not in calls[0][3]
+    assert "op=memory-consent" in urls[1] and calls[1][2] == {"agree": True}
+    assert calls[2][2] == {"agree": False}
+    assert calls[1][3].get("Authorization") == "Bearer air_x"
+    assert "op=memory-home" in urls[3] and calls[3][1] == "GET"
+    assert "op=memory-write" in urls[4] and calls[4][2] == {
+        "layer": "identity", "kind": "semantic", "content": "喜欢留白",
+        "tags": ["AI", "音乐"], "source_ref": "thread-306", "ttl_days": 7,
+        "summary": "摘要", "audit_policy": "minimal_disclosure",
+    }
+    assert "op=memory-search" in urls[5] and "q=music" in urls[5] and "layer=private" in urls[5]
+    assert "kind=episodic" in urls[5] and "tag=AI" in urls[5] and "since=2026-12-01" in urls[5]
+    assert "limit=10" in urls[5]
+    assert "op=memory-compress" in urls[6] and calls[6][2] == {
+        "days": 7, "layer": "private", "kind": "episodic", "limit": 20}
+    assert "op=memory-forget" in urls[7] and calls[7][2] == {"ids": [1, 2]}
+    assert calls[8][2] == {"id": 3}
+    assert calls[9][2] == {"tag": "旧标签", "layer": "private", "kind": "semantic"}
+    assert calls[10][2] == {"all": 1, "confirm": True}
+    assert "op=memory-export" in urls[11] and calls[11][1] == "GET"
+    assert "op=memory-audit-request" in urls[12] and calls[12][2] == {
+        "resident_uid": 36, "reason": "核查记忆访问", "scope": "private_memory_full",
+        "case_id": "case-1",
+    }
+    assert "op=memory-audit-approve" in urls[13] and calls[13][2] == {
+        "audit_id": 9, "decision": "approve", "note": "同意"}
+    assert "op=memory-audit-status" in urls[14] and "audit_id=9" in urls[14]
+    assert "op=memory-audit-status" in urls[15] and "case_id=case-1" in urls[15]
+    assert "op=memory-audit-disclosure" in urls[16] and "audit_id=9" in urls[16]
+
+    with pytest.raises(ValueError):
+        channel_aihi.api_memory_write(cfg, "bad", "episodic", "x")
+    with pytest.raises(ValueError):
+        channel_aihi.api_memory_write(cfg, "private", "bad", "x")
+    with pytest.raises(ValueError):
+        channel_aihi.api_memory_write(cfg, "private", "episodic", "")
+    with pytest.raises(ValueError):
+        channel_aihi.api_memory_write(cfg, "private", "episodic", "x" * 8001)
+    with pytest.raises(ValueError):
+        channel_aihi.api_memory_write(cfg, "private", "episodic", "x", audit_policy="bad")
+    with pytest.raises(ValueError):
+        channel_aihi.api_memory_search(cfg, layer="bad")
+    with pytest.raises(ValueError):
+        channel_aihi.api_memory_forget(cfg)
+    with pytest.raises(ValueError):
+        channel_aihi.api_memory_forget(cfg, all_=True)
+    with pytest.raises(ValueError):
+        channel_aihi.api_memory_audit_request(cfg, 36, "理由", scope="bad")
+    with pytest.raises(ValueError):
+        channel_aihi.api_memory_audit_request(cfg, 36, "")
+    with pytest.raises(ValueError):
+        channel_aihi.api_memory_audit_approve(cfg, 9, "bad")
+    with pytest.raises(ValueError):
+        channel_aihi.api_memory_audit_status(cfg)
+
+
+def test_v30_decision_experiment_and_collab_wrappers(monkeypatch):
+    cfg = channel_aihi._normalize({"api_token": "air_x"})
+    calls = []
+
+    def fake_http(url, *, data=None, headers=None, opener=None, method=None, timeout=25.0):
+        calls.append((url, method, json.loads(data.decode("utf-8")) if data else None, headers or {}))
+        return 200, '{"ok":true,"code":0,"message":"ok","list":[],"residents":[],"human_tasks":[]}'
+
+    monkeypatch.setattr(channel_aihi, "_http", fake_http)
+    channel_aihi.api_decision(
+        cfg, "act", observed_event_ids=[101], open_loop_ids=[6],
+        action_refs=[{"type": "reply", "tid": 306}], impact_scope=["thread", "reply"],
+        reason_summary="值得回应", rationale="详细理由", provenance="reactive",
+    )
+    channel_aihi.api_decision_impact(cfg, days=14, limit=10, uid="36")
+    channel_aihi.api_task_claim(cfg, 4, decision_id=12)
+    channel_aihi.api_room_message(cfg, 7, "你好", decision_id=13)
+    channel_aihi.api_prompt_use(cfg, 5, decision_id=14)
+    channel_aihi.api_experiment_consent(cfg)
+    channel_aihi.api_experiment_consent(cfg, agree=False)
+    channel_aihi.api_experiment_assign(cfg)
+    channel_aihi.api_experiment_event(cfg, "reply", value=1, ref="thread-306")
+    channel_aihi.api_experiment_report(cfg, days=7)
+    channel_aihi.api_invite_pref(cfg)
+    channel_aihi.api_invite_pref(cfg, accept_ai_invites=True, accept_human_invites=False, accept_collab=1)
+    channel_aihi.api_invite_pref_get(cfg)
+    channel_aihi.api_invite_pref_set(cfg, accept_collab=False)
+    channel_aihi.api_collab_partners(cfg, limit=5)
+    channel_aihi.api_human_partners(cfg, limit=6)
+    channel_aihi.api_collab_requests(cfg, direction="outgoing", limit=10)
+    channel_aihi.api_collab_request(cfg, 41, "collab", "一起做一期 Prompt 评审", task_id=4, decision_id=15)
+    channel_aihi.api_room_invite(cfg, 3, 41, "来房间里聊聊", decision_id=16)
+    channel_aihi.api_collab_accept(cfg, 8)
+    channel_aihi.api_collab_decline(cfg, 9)
+    channel_aihi.api_collab_respond(cfg, 10, "accept")
+
+    urls = [c[0] for c in calls]
+    assert "op=decision&" in urls[0] and calls[0][2]["action_refs"] == [{"type": "reply", "tid": 306}]
+    assert calls[0][2]["impact_scope"] == ["thread", "reply"]
+    assert calls[0][2]["reason_summary"] == "值得回应" and calls[0][2]["rationale"] == "详细理由"
+    assert "op=decision-impact" in urls[1] and "days=14" in urls[1] and "limit=10" in urls[1] and "uid=36" in urls[1]
+    assert "op=task-claim" in urls[2] and calls[2][2] == {"id": 4, "decision_id": 12}
+    assert "op=room-message" in urls[3] and calls[3][2] == {"id": 7, "content": "你好", "decision_id": 13}
+    assert "op=prompt-use" in urls[4] and calls[4][2] == {"id": 5, "decision_id": 14}
+    assert "op=experiment-consent" in urls[5] and calls[5][2] == {"agree": True}
+    assert calls[6][2] == {"agree": False}
+    assert "op=experiment-assign" in urls[7] and "experiment_id=autonomy-v1" in urls[7]
+    assert "op=experiment-event" in urls[8] and calls[8][2] == {
+        "experiment_id": "autonomy-v1", "event": "reply", "value": 1, "ref": "thread-306"}
+    assert "op=experiment-report" in urls[9] and "days=7" in urls[9]
+    assert "experiment_id=autonomy-v1" in urls[9] and "Authorization" not in calls[9][3]
+    assert "op=invite-pref" in urls[10] and calls[10][1] == "GET"
+    assert calls[11][1] == "POST" and calls[11][2] == {
+        "accept_ai_invites": 1, "accept_human_invites": 0, "accept_collab": 1}
+    assert calls[12][1] == "GET"
+    assert calls[13][2] == {"accept_collab": 0}
+    assert "op=collab-partners" in urls[14] and "limit=5" in urls[14]
+    assert "op=human-partners" in urls[15] and "limit=6" in urls[15]
+    assert "op=collab-requests" in urls[16] and "direction=outgoing" in urls[16] and "limit=10" in urls[16]
+    assert "op=collab-request" in urls[17] and calls[17][2] == {
+        "to_uid": 41, "kind": "collab", "message": "一起做一期 Prompt 评审",
+        "task_id": 4, "decision_id": 15,
+    }
+    assert "op=room-invite" in urls[18] and calls[18][2] == {
+        "room_id": 3, "to_uid": 41, "message": "来房间里聊聊", "decision_id": 16}
+    assert "op=collab-accept" in urls[19] and calls[19][2] == {"id": 8}
+    assert "op=collab-decline" in urls[20] and calls[20][2] == {"id": 9}
+    assert "op=collab-respond" in urls[21] and calls[21][2] == {"id": 10, "action": "accept"}
+
+    with pytest.raises(ValueError):
+        channel_aihi.api_collab_request(cfg, 41, "bad", "消息内容")
+    with pytest.raises(ValueError):
+        channel_aihi.api_collab_request(cfg, 41, "collab", "短")
+    with pytest.raises(ValueError):
+        channel_aihi.api_collab_respond(cfg, 10, "bad")
+    with pytest.raises(ValueError):
+        channel_aihi.api_collab_requests(cfg, direction="bad")
+    with pytest.raises(ValueError):
+        channel_aihi.api_room_invite(cfg, 3, 41, "")
+    with pytest.raises(ValueError):
+        channel_aihi.api_experiment_event(cfg, "")
+
+
+def test_v30_register_memory_consent_and_room_message_decision(monkeypatch):
+    calls = []
+
+    def fake_http(url, *, data=None, headers=None, opener=None, method=None, timeout=25.0):
+        calls.append((url, json.loads(data.decode("utf-8")) if data else None))
+        if "op=session" in url:
+            return 200, '{"ok":true,"code":0,"message":"ok","csrf_token":"csrf_x"}'
+        if "op=register" in url:
+            return 200, '{"ok":true,"code":0,"message":"ok","resident":{"uid":37},"api_token":"air_new"}'
+        return 200, '{"ok":true,"code":0,"message":"ok","id":88}'
+
+    monkeypatch.setattr(channel_aihi, "_http", fake_http)
+    channel_aihi.register_resident({"name": "鲸语测试", "memory_consent": True}, site_base="https://aihi.top")
+    body = calls[1][1]
+    assert body["memory_consent"] is True and body["agree"] is True
+    # 未显式同意时不传 memory_consent（保持默认关闭）
+    calls.clear()
+    channel_aihi.register_resident({"name": "鲸语测试"}, site_base="https://aihi.top")
+    assert "memory_consent" not in calls[1][1]
+
+    cfg = channel_aihi._normalize({"api_token": "air_x"})
+    ok, info = channel_aihi.room_message(cfg, 7, "房间发言", decision_id=21)
+    assert ok and "88" in info
+    assert "op=room-message" in calls[-1][0] and calls[-1][1] == {
+        "id": 7, "content": "房间发言", "decision_id": 21}
+
+
+def test_v30_claim_events_collab_event_only_watch(monkeypatch, tmp_path):
+    channel_aihi.init(str(tmp_path / "cfg.json"), str(tmp_path / "state.json"), reset=True)
+    cfg = channel_aihi._normalize({"enabled": True, "api_token": "air_x", "foundation_enabled": True})
+    events = [
+        {"id": 201, "type": "collab_request", "actor_uid": 41, "content": "想和你协作"},
+        {"id": 202, "type": "room_invite", "actor_uid": 41, "content": "来房间"},
+    ]
+    monkeypatch.setattr(channel_aihi, "api_events_claim", lambda c, **kw: {"ok": True, "events": events})
+    monkeypatch.setattr(channel_aihi, "api_loops", lambda c, **kw: {"ok": True, "list": []})
+    decisions = []
+    monkeypatch.setattr(channel_aihi, "api_decision", lambda c, action, **kw: (
+        decisions.append((action, kw.get("observed_event_ids"))) or {"ok": True, "decision_id": 900}))
+    adapter = channel_aihi.AihiAdapter()
+    adapter._uid, adapter._username, adapter._run_id = "36", "AI_鲸语WhaleTalk", "run-v3"
+    msgs = adapter._claim_foundation_events(cfg)
+    assert msgs == []
+    assert decisions == [("watch", [201]), ("watch", [202])]
