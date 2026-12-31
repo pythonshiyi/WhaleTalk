@@ -134,7 +134,9 @@ def main():
             page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
             page.wait_for_selector("textarea.composer-input", timeout=15000)
             page.wait_for_timeout(2500)  # 等后台预热完成
+            page.locator(".ch-mode-btn").click()
             page.locator("button.mode-btn", has_text="对话").first.click()
+            page.keyboard.press("Escape")
             page.wait_for_timeout(250)
             page.fill("textarea.composer-input", "冒烟测试：请回复")
             page.click("button.send-btn")

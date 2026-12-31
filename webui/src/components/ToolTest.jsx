@@ -126,7 +126,7 @@ export default function ToolTest({ name, onClose }) {
       const r = await api.invokeTool(name, values);
       setResult(formatToolResult(r?.result) || "（空结果）");
     } catch (e) {
-      setResult(`⚠️ 调用失败：${e.message}`);
+      setResult(`⚠ 调用失败：${e.message}`);
     }
     setRunning(false);
   };
@@ -136,7 +136,7 @@ export default function ToolTest({ name, onClose }) {
       <div ref={panelRef} className="tf-panel" role="dialog" aria-modal="true" aria-label={name} onClick={(e) => e.stopPropagation()}>
         <div className="confirm-head">
           <b>
-            🔧 {name}
+            {name}
             {schema && <span className="tf-custom">{schema.custom ? "（自定义/交互工具，请对话中触发）" : "（测试台直调）"}</span>}
           </b>
           <button className="icon-btn" onClick={onClose} title="关闭" aria-label="关闭">
@@ -179,7 +179,7 @@ export default function ToolTest({ name, onClose }) {
                 className="msg-op"
                 onClick={() => navigator.clipboard.writeText(result).catch(() => {})}
               >
-                📋 复制
+                复制
               </button>
             </div>
             <pre>{result}</pre>

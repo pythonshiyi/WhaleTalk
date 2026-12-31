@@ -10,6 +10,7 @@ import { buildTurnFlow } from "../segmentNotes.js";
 import { resolveErrorKind, errorActions, retryTipText } from "../errorKinds.js";
 import { Icon } from "./icons.jsx";
 import ActivityStage from "./ActivityStage.jsx";
+import { fmtDur } from "../timeFmt.js";
 
 import { silentWarn } from "../quiet.js";
 
@@ -20,15 +21,16 @@ function fmtTokens(n) {
   if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
   return String(v);
 }
-function fmtMs(ms) {
-  const v = Number(ms) || 0;
-  return v >= 1000 ? `${(v / 1000).toFixed(1)}s` : `${Math.round(v)}ms`;
-}
 function fmtSize(n) {
   const v = Number(n) || 0;
   if (v >= 1048576) return `${(v / 1048576).toFixed(1)}MB`;
   if (v >= 1024) return `${Math.round(v / 1024)}KB`;
   return `${v}B`;
+}
+function durToMs(d) {
+  const raw = String(d == null ? "" : d);
+  const n = Number(raw.replace(/[^\d.]/g, "")) || 0;
+  return /ms/i.test(raw) ? n : n * 1000;
 }
 function baseName(p) {
   return String(p || "").split(/[\\/]/).pop() || String(p || "");
@@ -154,9 +156,7 @@ function ThinkBlock({ text, streaming }) {
         onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen(!open); } }}>
         <span className="think-dot" />
         <span>思考过程</span>
-        {streaming
-          ? <span className="think-streaming">思考中</span>
-          : <span className="think-meta">{meta}</span>}
+        {!streaming && <span className="think-meta">{meta}</span>}
         <svg className="think-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
           <path d="M6 9l6 6 6-6" />
         </svg>
@@ -352,7 +352,7 @@ function TeamRunSteps({ result }) {
   if (!steps) return null;
   return (
     <div style={{ marginTop: 6 }}>
-      <div className="sd-lbl">🧩 多智能体流水线</div>
+      <div className="sd-lbl"><Icon name="layers" size={13} /> 多智能体流水线</div>
       <ol style={{ margin: "4px 0 0", paddingLeft: 20, fontSize: "var(--fs-xs)" }}>
         {steps.map((s, i) => (
           <li key={i} style={{ marginBottom: 6 }}>
@@ -393,7 +393,7 @@ function Step({ t, index }) {
         {argsSummary && <span className="step-args">{argsSummary}</span>}
         <span className="step-right">
           {status === "run" ? <span className="step-run">执行中…</span>
-            : t.duration && t.duration !== "—" ? <span className="step-dur">{t.duration}s</span> : null}
+            : t.duration && t.duration !== "—" ? <span className="step-dur">{fmtDur(durToMs(t.duration))}</span> : null}
           <span className="step-chev">{open ? "收起" : "详情"}</span>
         </span>
       </div>
@@ -444,9 +444,10 @@ export function StepGroup({ steps, start = 0, streaming, view, onFocusActivity, 
   const done = list.filter((t) => t.status === "done").length;
   const failed = list.filter((t) => t.status === "failed").length;
   const running = list.filter((t) => t.status === "running").length;
-  const durSum = list.reduce((n, t) => n + (Number(String(t.duration || "").replace(/[^\d.]/g, "")) || 0), 0);
+  const inProgress = !!(streaming && running);
+  const durMsSum = list.reduce((n, t) => n + durToMs(t.duration), 0);
   const preview = open ? "" : railPreview(list);
-  const summaryText = `${streaming && running ? `${done}/${list.length}` : `${list.length} 步`}${failed ? ` · ${failed} 失败` : ""}${durSum > 0 ? ` · 共 ${durSum.toFixed(1)}s` : ""}`;
+  const summaryText = `${inProgress ? `${done}/${list.length}` : `${list.length} 步`}${failed ? ` · ${failed} 失败` : ""}${!inProgress && durMsSum > 0 ? ` · 共 ${fmtDur(durMsSum)}` : ""}`;
 
   if (mode === "summary") {
     const openPanel = onOpenTrace || onFocusActivity;
@@ -665,7 +666,7 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
           {isStarred && <span className="msg-flag-emoji" title="已收藏" aria-hidden="true"><Icon name="star" size={13} fill="currentColor" /></span>}
           {isPinned && <span className="msg-flag-emoji" title="已固定" aria-hidden="true"><Icon name="pin" size={13} fill="currentColor" /></span>}
           {time && <span className="msg-time">{time}</span>}
-          {!msg.streaming && totalMs > 0 && <span className="msg-time">· ⏱ {fmtMs(totalMs)}</span>}
+          {!msg.streaming && totalMs > 0 && <span className="msg-time">· {fmtDur(totalMs)}</span>}
         </div>
 
         {msg.streaming && msg.stage && !hideStage && <ActivityStage stage={msg.stage} compact />}
@@ -778,9 +779,9 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
               <div className="msg-metrics" title="本轮用量与速率：输入/输出 tokens · 输出速率 · 首字延迟 · 总耗时">
                 {(u.prompt || u.completion) ? <span className="mm-item">↑{fmtTokens(u.prompt)} ↓{fmtTokens(u.completion)}</span> : null}
                 {cachePct > 0 && <span className="mm-item mm-cache">缓存 {cachePct}%</span>}
-                {mt.tps > 0 && <span className="mm-item mm-tps">⚡ {mt.tps} tok/s</span>}
-                {mt.ttft_ms != null && <span className="mm-item">首字 {fmtMs(mt.ttft_ms)}</span>}
-                {mt.total_ms > 0 && <span className="mm-item">耗时 {fmtMs(mt.total_ms)}</span>}
+                {mt.tps > 0 && <span className="mm-item mm-tps"><Icon name="zap" size={12} /> {mt.tps} tok/s</span>}
+                {mt.ttft_ms != null && <span className="mm-item">首字 {fmtDur(mt.ttft_ms)}</span>}
+                {mt.total_ms > 0 && <span className="mm-item">耗时 {fmtDur(mt.total_ms)}</span>}
                 {mt.interrupted && <span className="mm-item mm-interrupted">已中断</span>}
               </div>
             </details>
@@ -791,7 +792,7 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
           <div className="msg-ops">
             {onInsertEditor && (
               <button className="msg-op msg-op-editor" title="把这条回复写回公众号编辑器（会先确认）" onClick={() => onInsertEditor()}>
-                📝 插入到编辑器
+                <Icon name="pencil" size={14} /> 插入到编辑器
               </button>
             )}
             <button className="msg-op" title="复制回复" aria-label="复制" onClick={copy}>

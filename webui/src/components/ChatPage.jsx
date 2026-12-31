@@ -135,7 +135,7 @@ export function BackendBanner() {
   if (!down) return null;
   return (
     <div className="backend-banner">
-      <span>⚠️ 后端服务未连接——请启动本机 WhaleTalk 服务，或点击右侧重试</span>
+      <span>⚠ 后端服务未连接——请启动本机 WhaleTalk 服务，或点击右侧重试</span>
       <button onClick={retry} disabled={retrying}>
         {retrying ? "重连中…" : "立即重连"}
       </button>
@@ -151,8 +151,8 @@ function SpeakingPill() {
   const paused = st.phase === "paused";
   const breathing = st.phase === "breath";
   const label = paused
-    ? "⏸ 已暂停（环境声）· 点击继续"
-    : breathing ? "🔊 朗读中…" : (st.speaking ? "🔊 正在朗读 · 点击停止" : "⏳ 正在合成语音…");
+    ? "已暂停（环境声）· 点击继续"
+    : breathing ? "朗读中…" : (st.speaking ? "正在朗读 · 点击停止" : "正在合成语音…");
   return (
     <div
       className={`speak-pill ${paused ? "paused" : ""}`}
@@ -788,6 +788,8 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
   const [taskCenterLoading, setTaskCenterLoading] = React.useState(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
   const moreRef = React.useRef(null);
+  const [modeOpen, setModeOpen] = React.useState(false);
+  const modePopRef = React.useRef(null);
   const msgMenu = useContextMenu();   // 消息右键菜单
   const [cmdQuery, setCmdQuery] = React.useState("");
   const [batchPanel, setBatchPanel] = React.useState(false);
@@ -807,6 +809,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
   useOverlayExclusive("timeline", timelinePanel, () => setTimelinePanel(false));
   useOverlayExclusive("ctx", ctxOpen, () => setCtxOpen(false));
   useOverlayExclusive("more", moreOpen, () => setMoreOpen(false));
+  useOverlayExclusive("mode", modeOpen, () => setModeOpen(false));
 
   // 输入区实测高度：供「回到最新」浮钮定位（避免硬编码 bottom 遮挡多行输入/附件）
   const [composerH, setComposerH] = React.useState(0);
@@ -934,6 +937,22 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
       document.removeEventListener("keydown", onKey);
     };
   }, [moreOpen]);
+
+  // 顶栏「模式」弹层：点击外部 / Esc 关闭
+  React.useEffect(() => {
+    if (!modeOpen) return undefined;
+    const onDoc = (e) => {
+      if (modePopRef.current && modePopRef.current.contains(e.target)) return;
+      setModeOpen(false);
+    };
+    const onKey = (e) => { if (e.key === "Escape") setModeOpen(false); };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [modeOpen]);
 
   // ── 对话模式联网搜索开关（localStorage 持久化）──
   const [webSearch, setWebSearch] = React.useState(() => {
@@ -1156,18 +1175,18 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     const rtTitle = titleFromList || rt.title || fallbackTitle;
     const saveChatFinished = async () => {
       if (ok) {
-        toast(isActive ? "✅ 回复完成" : `✅ 后台会话「${rtTitle}」回复完成`);
+        toast(isActive ? "回复完成" : `后台会话「${rtTitle}」回复完成`);
       } else if (error) {
         if (!isActive) {
-          toast(`⚠️ 后台会话「${rtTitle}」生成失败：${error}`);
+          toast(`⚠ 后台会话「${rtTitle}」生成失败：${error}`);
           return;
         }
-        toast(`⚠️ 发送失败：${error}`);
+        toast(`⚠ 发送失败：${error}`);
         const _err = String(error || "").trim();
         const _offline = /failed to fetch|networkerror|load failed|fetch failed|后端服务未连接|请求超时/i.test(_err);
         setBackendNote(_offline
-          ? "⚠️ 发送失败：后端未响应，请确认「鲸语 WhaleTalk」服务在运行"
-          : `⚠️ 发送失败：${_err}`);
+          ? "⚠ 发送失败：后端未响应，请确认「鲸语 WhaleTalk」服务在运行"
+          : `⚠ 发送失败：${_err}`);
         return;
       }
       if (!ok) return;
@@ -1277,7 +1296,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
       const today = new Date().toISOString().slice(0, 10);
       const last = localStorage.getItem("whaletalk.peak.notified");
       if (last !== today && peakInfo.warn && peakInfo.on) {
-        toast("⏰ 当前为 DeepSeek 高峰时段，按高峰价计费（空闲时段为一半）");
+        toast("当前为 DeepSeek 高峰时段，按高峰价计费（空闲时段为一半）");
         localStorage.setItem("whaletalk.peak.notified", today);
       }
     } catch (e) { silentWarn(e, "ChatPage"); }
@@ -1296,11 +1315,11 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     if (dataMode !== "backend") {
       // 加载时后端恰好没起来 → 发送即重连一次；成功就继续发送，不再要求用户刷新页面。
       // （此前 dataMode 一旦为 offline 就被永久钉死，导致「输入无任何反应、前后端都无请求」。）
-      toast("🔄 正在重连后端…");
+      toast("正在重连后端…");
       const online = reloadDataSources ? await reloadDataSources() : false;
       if (!stillActive()) return;
       if (!online) {
-        toast("⚠️ 后端未连接：请启动「鲸语 WhaleTalk」后重试");
+        toast("⚠ 后端未连接：请启动「鲸语 WhaleTalk」后重试");
         setBackendNote("后端未连接：请启动「鲸语 WhaleTalk」(web_app.py)");
         return;
       }
@@ -1495,7 +1514,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     rt.store.setPrompt(null);
     setGenState({ on: false, text: "" });
     setGenTps(0);
-    toast("⏹ 已停止生成");
+    toast("已停止生成");
   };
 
   // 切到全新空白对话（不动任何后台会话的 runtime）
@@ -1568,7 +1587,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
       if (taskCenterOpen) refreshTaskPlans();
     } catch (e) {
       silentWarn(e, "ChatPage.taskControl");
-      toast("⚠️ 任务控制失败：" + ((e && e.message) || "后端未连接"));
+      toast("⚠ 任务控制失败：" + ((e && e.message) || "后端未连接"));
     }
   };
 
@@ -1585,7 +1604,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
       refreshTaskPlans();
     } catch (e) {
       silentWarn(e, "ChatPage.taskResume");
-      toast("⚠️ 恢复任务失败：" + ((e && e.message) || "后端未连接"));
+      toast("⚠ 恢复任务失败：" + ((e && e.message) || "后端未连接"));
     }
   };
 
@@ -1643,7 +1662,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
         onTaskPlan: (ev) => setTaskPlans((ls) => ls.map(
           (x) => (x.plan_id === ev.plan_id ? { ...x, ...ev } : x))),
         onNotice: (ev) => { if (mounted && ev && ev.text) toast(ev.text); },
-        onInterrupted: () => { if (mounted) toast("⚠️ 上次生成中断，已保留已输出内容，可点「继续」"); },
+        onInterrupted: () => { if (mounted) toast("⚠ 上次生成中断，已保留已输出内容，可点「继续」"); },
         onReplayEnd: () => { if (mounted) toast("已同步上次生成的最新进度；本轮可能未完成，可点「继续」"); },
         onDone: () => {
           api.clearActiveStream(a.stream_id);
@@ -1689,12 +1708,12 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
           });
         },
         onNotice: (ev) => { if (ev && ev.text) toast(ev.text); },
-        onError: (msg) => toast("⚠️ 进度同步失败：" + (msg || "后端未连接")),
+        onError: (msg) => toast("⚠ 进度同步失败：" + (msg || "后端未连接")),
       });
       refreshTaskPlans();
     } catch (e) {
       silentWarn(e, "ChatPage.taskSync");
-      toast("⚠️ 进度同步失败：" + ((e && e.message) || "后端未连接"));
+      toast("⚠ 进度同步失败：" + ((e && e.message) || "后端未连接"));
     }
   };
 
@@ -1712,7 +1731,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
       refreshTaskPlans();
     } catch (e) {
       silentWarn(e, "ChatPage.taskRollback");
-      toast("⚠️ 回滚失败：" + ((e && e.message) || "后端未连接"));
+      toast("⚠ 回滚失败：" + ((e && e.message) || "后端未连接"));
     }
   };
 
@@ -1934,7 +1953,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
       const d = await api.fimComplete(fimPrompt, fimSuffix);
       setFimResult(d.result || "");
     } catch (e) {
-      setFimResult(`⚠️ 失败：${e.message}`);
+      setFimResult(`⚠ 失败：${e.message}`);
     }
     setFimBusy(false);
   };
@@ -2029,7 +2048,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
       setTimeout(() => {
         try { composerRef.current?.insertText(text); } catch (e) { silentWarn(e, "ChatPage"); }
       }, 30);
-      toast("🆕 已开启新会话，刚才的问题已填入输入框");
+      toast("已开启新会话，刚才的问题已填入输入框");
     }
   };
 
@@ -2350,7 +2369,7 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
                   : isTask
                   ? "任务模式：全部工具自动可用，目录内全自动"
                   : activePersona
-                  ? `${activePersona.avatar || "🎭"} ${activePersona.name} · 角色对话`
+                  ? `${activePersona.avatar || "鲸"} ${activePersona.name} · 角色对话`
                   : "对话模式：纯问答，不开联网时不调用工具"}
               </span>
             </div>
@@ -2369,46 +2388,74 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
               </button>
               {/* 主操作：模式切换 + 运行开关 */}
               <div className="ch-actions">
-                <label
-                  className={`persona-picker ${isTask && activePersona && !activePersona.task_override ? "persona-picker-inactive" : ""}`}
-                  title={isTask
-                    ? "任务模式：仅开启「接管任务模式系统提示词」的角色卡会生效；其他角色卡不注入（可在 创作 → 角色卡 中开启）"
-                    : "选择角色卡（对话模式生效）"}
-                >
-                  <span className="persona-picker-avatar" aria-hidden="true">{activePersona?.avatar || "🎭"}</span>
-                  <select
-                    className="persona-picker-select"
-                    value={personaId}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setPersonaId(v);
-                      if (activeRtRef.current) activeRtRef.current.persona = v;
-                    }}
-                    aria-label={isTask ? "选择角色卡（任务模式下仅接管型角色生效）" : "选择角色卡（对话模式生效）"}
-                  >
-                    <option value="">{isTask ? "无角色卡（任务默认）" : "无角色卡"}</option>
-                    {personas.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}{isTask && p.task_override ? " · 任务接管" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <div className="mode-switch" role="group" aria-label="工作模式">
+                <div className="ch-mode" ref={modePopRef}>
                   <button
-                    className={`mode-btn ${!isTask ? "mode-on" : ""}`}
-                    aria-pressed={!isTask}
-                    onClick={() => isTask && switchMode("dialog")}
+                    type="button"
+                    className={`ch-mode-btn ${modeOpen ? "is-open" : ""} ${isTask && activePersona && !activePersona.task_override ? "is-inactive" : ""}`}
+                    title="工作模式与角色卡"
+                    aria-haspopup="dialog"
+                    aria-expanded={modeOpen}
+                    onClick={() => setModeOpen((v) => !v)}
                   >
-                    对话
+                    <Icon name={isTask ? "zap" : "message"} size={13} />
+                    <span className="ch-mode-label">
+                      {isTask ? "任务" : "对话"}{activePersona ? ` · ${activePersona.name}` : " · 默认"}
+                    </span>
+                    <Icon name="chevron-down" size={12} />
                   </button>
-                  <button
-                    className={`mode-btn ${isTask ? "mode-on" : ""}`}
-                    aria-pressed={isTask}
-                    onClick={() => !isTask && switchMode("task")}
-                  >
-                    任务
-                  </button>
+                  {modeOpen && (
+                    <div className="ch-mode-pop" role="dialog" aria-label="模式与角色卡">
+                      <div className="ch-mode-section">
+                        <span className="ch-mode-title">工作模式</span>
+                        <div className="mode-switch" role="group" aria-label="工作模式">
+                          <button
+                            type="button"
+                            className={`mode-btn ${!isTask ? "mode-on" : ""}`}
+                            aria-pressed={!isTask}
+                            onClick={() => isTask && switchMode("dialog")}
+                          >
+                            对话
+                          </button>
+                          <button
+                            type="button"
+                            className={`mode-btn ${isTask ? "mode-on" : ""}`}
+                            aria-pressed={isTask}
+                            onClick={() => !isTask && switchMode("task")}
+                          >
+                            任务
+                          </button>
+                        </div>
+                      </div>
+                      <div className="ch-mode-section">
+                        <span className="ch-mode-title">角色卡</span>
+                        <label
+                          className={`persona-picker ${isTask && activePersona && !activePersona.task_override ? "persona-picker-inactive" : ""}`}
+                          title={isTask
+                            ? "任务模式：仅开启「接管任务模式系统提示词」的角色卡会生效；其他角色卡不注入（可在 创作 → 角色卡 中开启）"
+                            : "选择角色卡（对话模式生效）"}
+                        >
+                          <span className="persona-picker-avatar" aria-hidden="true">{activePersona?.avatar || "鲸"}</span>
+                          <select
+                            className="persona-picker-select"
+                            value={personaId}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setPersonaId(v);
+                              if (activeRtRef.current) activeRtRef.current.persona = v;
+                            }}
+                            aria-label={isTask ? "选择角色卡（任务模式下仅接管型角色生效）" : "选择角色卡（对话模式生效）"}
+                          >
+                            <option value="">{isTask ? "无角色卡（任务默认）" : "无角色卡"}</option>
+                            {personas.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}{isTask && p.task_override ? " · 任务接管" : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                  )}
                 </div>
                 {/* 低频开关收进二级选项，顶部只留主操作 */}
                 <details className="ch-opts">
@@ -2437,35 +2484,17 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
                       onClick={() => setSearchOpen(true)}
                       title="当前会话内搜索消息（快捷键 Ctrl+F）"
                     >
-                      <span className="web-label">🔍 搜索会话 (Ctrl+F)</span>
+                      <span className="web-label">搜索会话 (Ctrl+F)</span>
                     </button>
                     <button
                       className="web-switch"
                       onClick={exportSession}
                       title="把当前会话导出为 Markdown 文件（.md）"
                     >
-                      <span className="web-label">⬇ 导出会话 MD</span>
+                      <span className="web-label">导出会话 MD</span>
                     </button>
                   </div>
                 </details>
-              </div>
-
-              <span className="ch-sep" aria-hidden="true" />
-
-              {/* 高频面板 */}
-              <div className="ch-actions">
-                <button className="icon-btn" title="控制台（参数/文件/进程）" aria-label="控制台（参数/文件/进程）" onClick={() => setAuxOpen(!auxOpen)}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="3" y="3" width="18" height="18" rx="2" />
-                    <path d="M3 9h18M3 15h18M9 3v18" />
-                  </svg>
-                </button>
-                <button className="icon-btn" title="上下文面板" aria-label="上下文面板" onClick={() => setCtxOpen(!ctxOpen)}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="3" y="4" width="18" height="16" rx="2" />
-                    <path d="M3 9h18M9 4v16" />
-                  </svg>
-                </button>
               </div>
 
               {/* 低频工具溢出菜单 */}
@@ -2482,6 +2511,15 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
                 </button>
                 {moreOpen && (
                   <div className="ch-menu" role="menu">
+                    <button role="menuitem" className={`ch-menu-item ${auxOpen ? "is-on" : ""}`} onClick={() => { setMoreOpen(false); setAuxOpen((v) => !v); }}>
+                      <Icon name="layout" size={15} /><span className="ch-menu-label">控制台</span>
+                      {auxOpen && <Icon name="check" size={13} className="ch-menu-check" />}
+                    </button>
+                    <button role="menuitem" className={`ch-menu-item ${ctxOpen ? "is-on" : ""}`} onClick={() => { setMoreOpen(false); setCtxOpen((v) => !v); }}>
+                      <Icon name="sliders" size={15} /><span className="ch-menu-label">上下文面板</span>
+                      {ctxOpen && <Icon name="check" size={13} className="ch-menu-check" />}
+                    </button>
+                    <div className="ch-menu-sep" role="separator" />
                     <button role="menuitem" className="ch-menu-item" onClick={() => { setMoreOpen(false); setCmdQuery(""); setCmdPanel(true); }}>
                       <Icon name="zap" size={15} /><span className="ch-menu-label">快捷命令</span>
                     </button>
@@ -2581,8 +2619,8 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
 
           {editorTarget && (
             <div className="editor-target-chip" role="status">
-              <span className="editor-target-main">📝 写回目标：公众号编辑器《{editorTarget.title || editorTarget.articleId}》</span>
-              <span className="editor-target-hint">AI 回复完成后点下方「📝 插入到编辑器」写回；也可以继续在对话里让 AI 修改</span>
+              <span className="editor-target-main">写回目标：公众号编辑器《{editorTarget.title || editorTarget.articleId}》</span>
+              <span className="editor-target-hint">AI 回复完成后点下方「插入到编辑器」写回；也可以继续在对话里让 AI 修改</span>
               <button type="button" className="msg-op" onClick={() => { setEditorTarget(null); toast("已取消写回编辑器，后续回复不再显示插入按钮"); }}>不再写回</button>
             </div>
           )}

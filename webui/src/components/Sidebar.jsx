@@ -158,7 +158,7 @@ export default function Sidebar({
           <InboxButton onNavigate={onNavigate} />
           {secOpen && (
             <div ref={secRef} className="sb-sec-pop" role="dialog" aria-label="安全状态速览">
-              <div className="sb-sec-title">🛡 安全状态</div>
+              <div className="sb-sec-title">安全状态</div>
               <div className="sb-sec-row">
                 <span>谨慎模式</span>
                 <b className={cautiousOn ? "warn-text" : "ok-text"}>
@@ -207,7 +207,7 @@ export default function Sidebar({
               aria-label="安全状态速览"
               aria-expanded={secOpen}
               onClick={() => setSecOpen((v) => !v)}
-            >🛡</button>
+            ><Icon name="shield" size={16} /></button>
             <button
               type="button"
               className="sb-icon-btn"

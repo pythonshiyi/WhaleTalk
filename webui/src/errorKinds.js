@@ -88,14 +88,14 @@ export function retryTipText(info) {
     fallback: "主网关失败，正在尝试备用网关",
     retry: "网关请求失败",
   };
-  if (reason === "fallback") return "🔁 主网关失败，正在尝试备用网关…";
+  if (reason === "fallback") return "主网关失败，正在尝试备用网关…";
   const label = labels[reason] || "网关请求失败";
   const attempt = Math.max(0, Math.round(Number(i.attempt) || 0));
   const max = Math.max(0, Math.round(Number(i.max_retries) || 0));
   const wait = Math.max(0, Number(i.wait_s) || 0);
   if (max > 0 && attempt > 0) {
     const when = wait > 0 ? `约 ${wait} 秒后自动重试` : "正在自动重试";
-    return `⏳ ${label} · ${when}（第 ${attempt}/${max} 次）`;
+    return `${label} · ${when}（第 ${attempt}/${max} 次）`;
   }
-  return `⏳ ${label} · 正在自动重试…`;
+  return `${label} · 正在自动重试…`;
 }

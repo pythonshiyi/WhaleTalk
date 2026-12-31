@@ -40,3 +40,10 @@ export function formatClock(input) {
 
 /** 取当前时刻的统一时钟串（用于新消息打标），语义同 formatClock(Date.now()) */
 export const nowClock = () => formatClock(Date.now());
+
+/** 统一耗时格式（毫秒 → 秒）：<10s 保留 1 位小数，<60s 取整秒，否则 m+s。 */
+export function fmtDur(ms) {
+  const s = Math.max(0, Number(ms) || 0) / 1000;
+  if (s < 60) return s >= 10 ? `${Math.round(s)}s` : `${s.toFixed(1)}s`;
+  return `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, "0")}s`;
+}

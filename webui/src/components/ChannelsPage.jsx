@@ -316,7 +316,7 @@ function ChannelPanel({ ch, personas, onOpenSession }) {
   const [clearSecret, setClearSecret] = React.useState(false);
   const [usersText, setUsersText] = React.useState("");
   const [testTarget, setTestTarget] = React.useState("");
-  const [testText, setTestText] = React.useState("🐋 鲸语通道测试消息");
+  const [testText, setTestText] = React.useState("鲸语通道测试消息");
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState("");
   const [err, setErr] = React.useState("");

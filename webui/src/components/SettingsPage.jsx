@@ -15,14 +15,14 @@ import { silentWarn } from "../quiet.js";
 // ── 设置搜索：搜索词通过 Context 下发，Row / 大块按需过滤 ────────────
 const SearchCtx = React.createContext("");
 const TAB_INDEX = [
-  { id: "model", label: "🎛 模型与网关", keys: "模型 api key 网关 思考 输出 token 预设 角色 备用 回退" },
-  { id: "service", label: "🔌 外部服务", keys: "服务 外部 连接 webhook 工作流" },
-  { id: "channels", label: "🔌 接入通道", keys: "QQ Telegram 通道 接入 平台 机器人" },
-  { id: "persona", label: "🧠 角色预设与工具", keys: "角色 角色卡 角色预设 人格 系统提示词 工具 插件 提示词 能力 自定义角色" },
-  { id: "notice", label: "🔔 安全、权限与通知", keys: "通知 安全 权限 黑名单 审批 谨慎模式 零审批 提示音 朗读 语音" },
-  { id: "look", label: "🎨 外观", keys: "外观 主题 密度 字号 字体 界面" },
-  { id: "deps", label: "🔌 可选能力", keys: "可选能力 依赖 安装 组件 浏览器 语音转写 二维码 rar" },
-  { id: "adv", label: "⚙ 高级", keys: "高级 备份 更新 清理 流程 检查点 知识库 审计 工具链" },
+  { id: "model", label: "模型与网关", keys: "模型 api key 网关 思考 输出 token 预设 角色 备用 回退" },
+  { id: "service", label: "外部服务", keys: "服务 外部 连接 webhook 工作流" },
+  { id: "channels", label: "接入通道", keys: "QQ Telegram 通道 接入 平台 机器人" },
+  { id: "persona", label: "角色预设与工具", keys: "角色 角色卡 角色预设 人格 系统提示词 工具 插件 提示词 能力 自定义角色" },
+  { id: "notice", label: "安全、权限与通知", keys: "通知 安全 权限 黑名单 审批 谨慎模式 零审批 提示音 朗读 语音" },
+  { id: "look", label: "外观", keys: "外观 主题 密度 字号 字体 界面" },
+  { id: "deps", label: "可选能力", keys: "可选能力 依赖 安装 组件 浏览器 语音转写 二维码 rar" },
+  { id: "adv", label: "高级", keys: "高级 备份 更新 清理 流程 检查点 知识库 审计 工具链" },
 ];
 function useBlockFilter(keys) {
   const q = React.useContext(SearchCtx);
@@ -33,33 +33,33 @@ function useBlockFilter(keys) {
 // 统一模型（v3.10.0）：DeepSeek 已把快速/专家/识图模式合并为统一的智能模式，
 // V4.1 Flash 原生多模态——预设之间只差「思考档 / 输出上限 / 温度」，不再切换模型。
 const PRESETS = [
-  { id: "balanced", name: "🎯 均衡", desc: "高思考，全能平衡，日常推荐（原生视觉内含）", cfg: { model: "deepseek-flash", thinking: "high", max_tokens: 16384, custom_temperature: 1.0, custom_top_p: 1.0, json_output: false } },
-  { id: "save", name: "💰 省钱", desc: "低思考，token 最省（新价已下调 + KV 缓存更省）", cfg: { model: "deepseek-flash", thinking: "low", max_tokens: 8192, custom_temperature: 1.0, custom_top_p: 1.0 } },
-  { id: "power", name: "🚀 性能", desc: "最大思考，最强推理输出", cfg: { model: "deepseek-flash", thinking: "max", max_tokens: 32768 } },
-  { id: "creative", name: "✍️ 创作", desc: "无思考 + 高温度，写作与创意", cfg: { model: "deepseek-flash", thinking: "none", max_tokens: 16384, custom_temperature: 1.3, custom_top_p: 0.95 } },
+  { id: "balanced", name: "均衡", desc: "高思考，全能平衡，日常推荐（原生视觉内含）", cfg: { model: "deepseek-flash", thinking: "high", max_tokens: 16384, custom_temperature: 1.0, custom_top_p: 1.0, json_output: false } },
+  { id: "save", name: "省钱", desc: "低思考，token 最省（新价已下调 + KV 缓存更省）", cfg: { model: "deepseek-flash", thinking: "low", max_tokens: 8192, custom_temperature: 1.0, custom_top_p: 1.0 } },
+  { id: "power", name: "性能", desc: "最大思考，最强推理输出", cfg: { model: "deepseek-flash", thinking: "max", max_tokens: 32768 } },
+  { id: "creative", name: "创作", desc: "无思考 + 高温度，写作与创意", cfg: { model: "deepseek-flash", thinking: "none", max_tokens: 16384, custom_temperature: 1.3, custom_top_p: 0.95 } },
 ];
 
 // ── 供应商预设（模型无关：一键切 OpenAI 兼容网关 / 本地 Ollama）──────
 // 只填 base_url + 推荐 model（api_key 由用户自填）。点选即切网关。
 const PROVIDER_PRESETS = [
-  { id: "deepseek", name: "🧬 DeepSeek", base: "https://api.deepseek.com", model: "deepseek-flash", desc: "官方统一模型 V4.1 Flash · 深度优化" },
-  { id: "opencode-go", name: "🦙 OpenCode Go", base: "https://opencode.ai/zen/go/v1", model: "deepseek-flash", desc: "OpenAI 兼容 · 填 OpenCode Go Key（模型可填网关文档所示 id，如 deepseek-flash / kimi-k3 / glm-5.3）" },
-  { id: "openai", name: "🟢 OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o", desc: "填自己的 sk-… Key" },
-  { id: "ollama", name: "🦙 Ollama 本地", base: "http://localhost:11434/v1", model: "qwen2.5", desc: "本地免费离线 · 无需 Key" },
-  { id: "kimi", name: "🔴 Kimi(月之暗面)", base: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k", desc: "填 Kimi Key" },
-  { id: "zhipu", name: "🟣 智谱", base: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash", desc: "填智谱 Key" },
-  { id: "qwen", name: "🔵 通义千问", base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", desc: "填 DashScope Key" },
+  { id: "deepseek", name: "DeepSeek", base: "https://api.deepseek.com", model: "deepseek-flash", desc: "官方统一模型 V4.1 Flash · 深度优化" },
+  { id: "opencode-go", name: "OpenCode Go", base: "https://opencode.ai/zen/go/v1", model: "deepseek-flash", desc: "OpenAI 兼容 · 填 OpenCode Go Key（模型可填网关文档所示 id，如 deepseek-flash / kimi-k3 / glm-5.3）" },
+  { id: "openai", name: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o", desc: "填自己的 sk-… Key" },
+  { id: "ollama", name: "Ollama 本地", base: "http://localhost:11434/v1", model: "qwen2.5", desc: "本地免费离线 · 无需 Key" },
+  { id: "kimi", name: "Kimi(月之暗面)", base: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k", desc: "填 Kimi Key" },
+  { id: "zhipu", name: "智谱", base: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash", desc: "填智谱 Key" },
+  { id: "qwen", name: "通义千问", base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", desc: "填 DashScope Key" },
 ];
 
 const THEMES = [
-  { id: "auto", name: "跟随系统", desc: "自动适配系统浅色 / 深色", preview: ["#05070e", "#edf2f9", "#38bdf8"] },
-  { id: "paperwhite", name: "纸白（办公）", desc: "白底黑字 · 蓝色点缀", preview: ["#f5f6f8", "#ffffff", "#1f6feb"] },
-  { id: "starfield", name: "星空黑", desc: "极黑冷底 · 亮青点缀", preview: ["#05070e", "#111827", "#38bdf8"] },
-  { id: "deepsea", name: "深海蓝", desc: "深蓝底 · 亮湖蓝", preview: ["#02101f", "#082542", "#22c8ff"] },
-  { id: "arctic", name: "北极冰", desc: "冰白底 · 深海蓝文字", preview: ["#edf2f9", "#ffffff", "#0284c7"] },
-  { id: "ambernight", name: "琥珀夜", desc: "暖褐墨底 · 琥珀金光", preview: ["#0e1014", "#232833", "#d79a4e"] },
-  { id: "celadon", name: "青瓷", desc: "雨过天青 · 浅绿克制", preview: ["#eef3f0", "#fdfefd", "#2c6e5e"] },
-  { id: "xuanzhi", name: "宣纸", desc: "米纸底 · 朱砂印", preview: ["#f2ece0", "#fffdf7", "#a83a28"] },
+  { id: "auto", name: "跟随系统", desc: "自动适配系统浅色 / 深色", preview: ["var(--swatch-auto-a)", "var(--swatch-auto-b)", "var(--swatch-auto-c)"] },
+  { id: "paperwhite", name: "纸白（办公）", desc: "白底黑字 · 蓝色点缀", preview: ["var(--swatch-paperwhite-a)", "var(--swatch-paperwhite-b)", "var(--swatch-paperwhite-c)"] },
+  { id: "starfield", name: "星空黑", desc: "极黑冷底 · 亮青点缀", preview: ["var(--swatch-starfield-a)", "var(--swatch-starfield-b)", "var(--swatch-starfield-c)"] },
+  { id: "deepsea", name: "深海蓝", desc: "深蓝底 · 亮湖蓝", preview: ["var(--swatch-deepsea-a)", "var(--swatch-deepsea-b)", "var(--swatch-deepsea-c)"] },
+  { id: "arctic", name: "北极冰", desc: "冰白底 · 深海蓝文字", preview: ["var(--swatch-arctic-a)", "var(--swatch-arctic-b)", "var(--swatch-arctic-c)"] },
+  { id: "ambernight", name: "琥珀夜", desc: "暖褐墨底 · 琥珀金光", preview: ["var(--swatch-ambernight-a)", "var(--swatch-ambernight-b)", "var(--swatch-ambernight-c)"] },
+  { id: "celadon", name: "青瓷", desc: "雨过天青 · 浅绿克制", preview: ["var(--swatch-celadon-a)", "var(--swatch-celadon-b)", "var(--swatch-celadon-c)"] },
+  { id: "xuanzhi", name: "宣纸", desc: "米纸底 · 朱砂印", preview: ["var(--swatch-xuanzhi-a)", "var(--swatch-xuanzhi-b)", "var(--swatch-xuanzhi-c)"] },
 ];
 
 // ── 通用小组件 ──────────────────────────────────────
@@ -133,7 +133,7 @@ function ProfilesBlock({ onTip }) {
   if (!data) {
     return (
       <div className="svc-group">
-        <div className="svc-title">🗂 配置方案（API Key + 网关 + 模型 整套切换）</div>
+        <div className="svc-title">配置方案（API Key + 网关 + 模型 整套切换）</div>
         {err
           ? <div className="empty-tip is-err">{err}　<button className="msg-op" onClick={load}>重试</button></div>
           : <div className="empty-tip is-loading">正在加载配置方案…</div>}
@@ -143,19 +143,19 @@ function ProfilesBlock({ onTip }) {
   const act = async (action, name) => {
     const d = await api.profileAction(action, name).catch(() => null);
     if (d && d.ok) {
-      onTip(action === "apply" ? `✅ 已应用方案「${name}」` : action === "save" ? `✅ 已保存方案「${name}」` : `已删除方案「${name}」`);
+      onTip(action === "apply" ? `已应用方案「${name}」` : action === "save" ? `已保存方案「${name}」` : `已删除方案「${name}」`);
       load();
     } else {
-      onTip("❌ " + ((d && d.error) || "操作失败"));
+      onTip("" + ((d && d.error) || "操作失败"));
     }
     setTimeout(() => onTip(""), 2500);
   };
   return (
     <div className="svc-group">
-      <div className="svc-title">🗂 配置方案（API Key + 网关 + 模型 整套切换）</div>
+      <div className="svc-title">配置方案（API Key + 网关 + 模型 整套切换）</div>
       {data.error && <div className="empty-tip is-err">{data.error}</div>}
       {(data.profiles || []).map((p) => (
-        <Row key={p.name} label={p.name} desc={`${p.model || "默认模型"} @ ${p.base_url || "默认网关"}${p.has_key === false ? " · ⚠️ 无 Key" : " · 🔑 含 Key"}${data.current === p.name ? " · ✅ 当前生效" : ""}`}>
+        <Row key={p.name} label={p.name} desc={`${p.model || "默认模型"} @ ${p.base_url || "默认网关"}${p.has_key === false ? " · ⚠ 无 Key" : " · 含 Key"}${data.current === p.name ? " · 当前生效" : ""}`}>
           <div style={{ display: "flex", gap: 6 }}>
             {data.current !== p.name ? (
               <button className="confirm-btn confirm-primary" onClick={() => act("apply", p.name)}>应用</button>
@@ -167,7 +167,7 @@ function ProfilesBlock({ onTip }) {
       {!data.profiles.length && <div className="empty-tip">还没有保存的方案：在下方填好 API Key/网关/模型后，起个名字点「保存当前」</div>}
       <div className="svc-actions">
         <input className="set-select set-combo" placeholder="方案名（如：官方 / 中转站A）" value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} />
-        <button className="confirm-btn confirm-primary" disabled={!nameDraft.trim()} onClick={async () => { await act("save", nameDraft.trim()); setNameDraft(""); }}>💾 保存当前</button>
+        <button className="confirm-btn confirm-primary" disabled={!nameDraft.trim()} onClick={async () => { await act("save", nameDraft.trim()); setNameDraft(""); }}>保存当前</button>
       </div>
       <div className="empty-tip" style={{ marginTop: 6 }}>提示：切换「供应商网关」或改动网关地址时，系统会按地址自动记住该网关的 Key，切回时无需重填；「方案」则用于整套（Key+网关+模型）命名保存。</div>
     </div>
@@ -190,10 +190,10 @@ function VoiceSettingsBlock({ cfg, saveField, onTip }) {
   const [piperBusy, setPiperBusy] = React.useState(false);
   return (
     <div className="svc-group">
-      <div className="svc-title">🗣 语音朗读</div>
+      <div className="svc-title">语音朗读</div>
       <Row label="自动朗读" desc="逐句=生成中边出边读；整段=回复完成后读">
         <select className="set-select" value={vc.auto_mode} onChange={(e) => setV({ auto_mode: e.target.value })}>
-          <option value="off">关闭（手动点 🔊）</option>
+          <option value="off">关闭（手动点 ）</option>
           <option value="sentence">自动 · 逐句跟读</option>
           <option value="full">自动 · 整段读完</option>
         </select>
@@ -222,20 +222,20 @@ function VoiceSettingsBlock({ cfg, saveField, onTip }) {
                 setPiperBusy(true);
                 try {
                   const d = await api.downloadPiperVoice(vc.piper_voice || "zh_CN-chaowen-medium").catch(() => null);
-                  onTip((d && d.ok ? "✅ " : "❌ ") + (d?.message || "下载失败"));
+                  onTip((d && d.ok ? "" : "") + (d?.message || "下载失败"));
                   setTimeout(() => { onTip(""); api.getTtsVoices().catch(() => null).then((x) => x && setVoices(x)); }, 3200);
-                } catch (e) { onTip("❌ 下载失败：" + e.message); setTimeout(() => onTip(""), 3000); }
+                } catch (e) { onTip("下载失败：" + e.message); setTimeout(() => onTip(""), 3000); }
                 setPiperBusy(false);
               }}
             >
-              {piperBusy ? "⏳ 下载中…" : "⬇ 下载模型"}
+              {piperBusy ? "下载中…" : "下载模型"}
             </button>
           )}
         </Row>
       )}
       {!hasPiper && (
         <div className="svc-note" style={{ fontSize: "var(--fs-xs)", color: "var(--text-3)", padding: "2px 0 10px" }}>
-          💡 想要完全本地离线的自然语音？到 <b>「🔌 可选能力 → Piper 本地语音」</b> 一键安装（自动装依赖并下载中文模型，之后断网也能朗读）。
+          想要完全本地离线的自然语音？到 <b>「可选能力 → Piper 本地语音」</b> 一键安装（自动装依赖并下载中文模型，之后断网也能朗读）。
         </div>
       )}
       <Row label="语速" desc="-10 慢 ~ 10 快，0 正常">
@@ -247,22 +247,22 @@ function VoiceSettingsBlock({ cfg, saveField, onTip }) {
       <Row label="音色" desc={voices ? (hasEdge || hasPiper ? "Piper/Edge 更自然；SAPI 为本机" : "本机 SAPI 音色（安装 piper-tts/edge-tts 可获得更自然音色）") : "加载可用音色…"}>
         <select className="set-select" value={vc.voice} onChange={(e) => setV({ voice: e.target.value })}>
           <option value="">默认音色</option>
-          {(voices?.piper || []).map((v) => <option key={"p_"+v.id} value={v.id}>💾 {v.name}</option>)}
-          {(voices?.edge || []).map((v) => <option key={"e_"+v.id} value={v.id}>🌐 {v.name}</option>)}
+          {(voices?.piper || []).map((v) => <option key={"p_"+v.id} value={v.id}>{v.name}</option>)}
+          {(voices?.edge || []).map((v) => <option key={"e_"+v.id} value={v.id}>{v.name}</option>)}
           {(voices?.sapi || []).filter((v) => /chinese|zh|hui|kang|yaoyao|kangkang/i.test(v.name)).slice(0, 12).map((v) => (
-            <option key={"s_"+v.id} value={v.id}>💻 {v.name}</option>
+            <option key={"s_"+v.id} value={v.id}>{v.name}</option>
           ))}
           {(voices?.sapi || []).filter((v) => !/chinese|zh|hui|kang|yaoyao|kangkang/i.test(v.name)).slice(0, 6).map((v) => (
-            <option key={"s2_"+v.id} value={v.id}>💻 {v.name}</option>
+            <option key={"s2_"+v.id} value={v.id}>{v.name}</option>
           ))}
         </select>
       </Row>
       <Row label="说话即打断（朗读时）" desc="朗读时检测到您开口说话便立即停止（barge-in）。需授予麦克风权限，默认关闭">
         <button className="confirm-btn" onClick={async () => {
           const ok = await enableVoiceInterrupt();
-          onTip(ok ? "✅ 已开启：朗读时您一说话即停（请勿对着风扇/音乐）" : "❌ 开启失败：未授予麦克风权限或设备不可用");
+          onTip(ok ? "已开启：朗读时您一说话即停（请勿对着风扇/音乐）" : "开启失败：未授予麦克风权限或设备不可用");
           setTimeout(() => onTip(""), 2500);
-        }}>🎙 开启打断</button>
+        }}>开启打断</button>
         <button className="confirm-btn" style={{ marginLeft: 6 }} onClick={() => { disableVoiceInterrupt(); onTip("已关闭说话即打断"); setTimeout(() => onTip(""), 2500); }}>关闭</button>
       </Row>
       <Row label="试听" desc="以当前设置朗读样例句（走服务端合成）">
@@ -270,13 +270,13 @@ function VoiceSettingsBlock({ cfg, saveField, onTip }) {
           enqueueSpeak("你好，我是鲸语。这是当前语音设置的试听效果。", { ...vc }).catch(() => {});
           onTip("正在试听…");
           setTimeout(() => onTip(""), 2000);
-        }}>🔊 试听</button>
+        }}>试听</button>
       </Row>
       <Row label="测试出声" desc="浏览器直接播一声提示音，验证 声卡→扬声器 链路（不经过合成）。听不到它=输出设备问题，与鲸语无关">
         <button className="confirm-btn" onClick={() => {
-          playTestTone().then(() => onTip("✅ 测试音已播放——听到「哔」了吗？")).catch(() => onTip("❌ 播放被拦截或无输出设备"));
+          playTestTone().then(() => onTip("测试音已播放——听到「哔」了吗？")).catch(() => onTip("播放被拦截或无输出设备"));
           setTimeout(() => onTip(""), 2500);
-        }}>📈 测试出声</button>
+        }}>测试出声</button>
       </Row>
     </div>
   );
@@ -336,7 +336,7 @@ function ServicesTab({ cfg, onTip }) {
   return (
     <div className="svc-wrap">
       <div className="svc-group">
-        <div className="svc-title">✉️ 邮件收发（SMTP 发送 + IMAP 读取）</div>
+        <div className="svc-title">邮件收发（SMTP 发送 + IMAP 读取）</div>
         <EmRow label="SMTP 服务器" placeholder="smtp.qq.com" group="email" name="smtp_host" />
         <EmRow label="SMTP 端口" placeholder="465 或 587" group="email" name="smtp_port" />
         <EmRow label="邮箱账号" placeholder="user@example.com" group="email" name="user" />
@@ -348,20 +348,20 @@ function ServicesTab({ cfg, onTip }) {
         <EmRow label="IMAP 密码" type="password" group="email" name="imap_password" />
       </div>
       <div className="svc-group">
-        <div className="svc-title">📱 IM 通道（企业微信 / Telegram）</div>
+        <div className="svc-title">IM 通道（企业微信 / Telegram）</div>
         <EmRow label="企业微信机器人 Webhook" group="im" name="wecom_webhook" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…" />
         <EmRow label="Telegram Bot Token" group="im" name="telegram_bot_token" type="password" />
         <EmRow label="Telegram Chat ID" group="im" name="telegram_chat_id" />
       </div>
       <div className="svc-group">
-        <div className="svc-title">🔗 Webhook 推送（钉钉 / Server酱 / Slack / 通用）</div>
+        <div className="svc-title">Webhook 推送（钉钉 / Server酱 / Slack / 通用）</div>
         <EmRow label="钉钉 URL" group="webhooks" name="dingtalk" placeholder="https://oapi.dingtalk.com/robot/send?access_token=…" />
         <EmRow label="Server酱 URL" group="webhooks" name="serverchan" placeholder="https://sctapi.ftqq.com/KEY.send" />
         <EmRow label="Slack URL" group="webhooks" name="slack" />
         <EmRow label="通用 URL（POST {title,text}）" group="webhooks" name="generic" />
       </div>
       <div className="svc-group">
-        <div className="svc-title">🗄 数据库连接（只读查询，连接名 default）</div>
+        <div className="svc-title">数据库连接（只读查询，连接名 default）</div>
         {(["mysql", "postgres"]).map((kind) => {
           const conn = ((svc.db || {})[kind] || {}).default || {};
           const setConn = (key, val) => {
@@ -391,7 +391,7 @@ function ServicesTab({ cfg, onTip }) {
         })}
       </div>
       <div className="svc-group">
-        <div className="svc-title">🖼 图片生成（OpenAI 兼容 / MOSS）</div>
+        <div className="svc-title">图片生成（OpenAI 兼容 / MOSS）</div>
         <EmRow label="端点" group="image" name="base_url" placeholder="OpenAI 兼容端点；MOSS 填 https://api.mosi.cn/v1" />
         <EmRow label="API Key" group="image" name="api_key" type="password" />
         <EmRow label="模型" group="image" name="model" placeholder="gpt-image-1（MOSS 填 moss-image-base-1.0）" />
@@ -403,14 +403,14 @@ function ServicesTab({ cfg, onTip }) {
         />
       </div>
       <div className="svc-group">
-        <div className="svc-title">📡 远程接收端（Webhook 收任务）</div>
+        <div className="svc-title">远程接收端（Webhook 收任务）</div>
         <Row label="监听端口" desc="0=关闭（改后重启生效）">
           <NumInput min={0} max={65535} value={Number(field("inbound", "port")) || 0} onChange={(v) => setField("inbound", "port", v)} />
         </Row>
         <EmRow label="鉴权 Token" group="inbound" name="token" type="password" />
       </div>
       <div className="svc-group">
-        <div className="svc-title">🔎 搜索源凭据</div>
+        <div className="svc-title">搜索源凭据</div>
         <EmRow
           label="微博 Cookie"
           group="search"
@@ -429,13 +429,13 @@ function ServicesTab({ cfg, onTip }) {
                 onTip("已标记清除，点下方「保存外部服务」生效");
               }}
             >
-              🗑 清除 Cookie
+              清除 Cookie
             </button>
           </Row>
         ) : null}
       </div>
       <div className="svc-group">
-        <div className="svc-title">☁️ 腾讯网盘（tdrive CLI / 腾讯网盘 Skill）</div>
+        <div className="svc-title">腾讯网盘（tdrive CLI / 腾讯网盘 Skill）</div>
         <Toggle
           on={!!(svc.tencent_drive || {}).enabled}
           label="启用腾讯网盘通道与 AI 工具 tencent_drive"
@@ -450,11 +450,11 @@ function ServicesTab({ cfg, onTip }) {
         </div>
       </div>
       <div className="svc-group">
-        <div className="svc-title">✈️ Agent Mail（CLI 邮件代理）</div>
+        <div className="svc-title">Agent Mail（CLI 邮件代理）</div>
         <Toggle on={!!(svc.agent_mail || {}).enabled} label="启用" onClick={() => setField("agent_mail", "enabled", !(svc.agent_mail || {}).enabled)} />
         <EmRow label="CLI 路径" group="agent_mail" name="cli" placeholder="agently-cli" />
       </div>
-      <button className="confirm-btn confirm-primary" onClick={save} disabled={saving}>{saving ? "保存中…" : "💾 保存外部服务"}</button>
+      <button className="confirm-btn confirm-primary" onClick={save} disabled={saving}>{saving ? "保存中…" : "保存外部服务"}</button>
     </div>
   );
 }
@@ -464,7 +464,7 @@ function AdvancedTab({ cfg, saveField, onReset, onGoPrompts, reloadConfig }) {
   return (
     <div className="svc-wrap">
       <div className="svc-group">
-        <div className="svc-title">🧠 上下文管理（1M 窗口，自动压缩）</div>
+        <div className="svc-title">上下文管理（1M 窗口，自动压缩）</div>
         <Row label="压缩阈值 tokens" desc="超限触发压缩">
           <NumInput min={8000} max={900000} step={10000} value={cfg?.max_context_tokens} onChange={(v) => saveField({ max_context_tokens: v })} />
         </Row>
@@ -476,7 +476,7 @@ function AdvancedTab({ cfg, saveField, onReset, onGoPrompts, reloadConfig }) {
         </Row>
       </div>
       <div className="svc-group">
-        <div className="svc-title">⚙ 运行参数</div>
+        <div className="svc-title">运行参数</div>
         <Row label="请求超时（秒）" desc="0 = 不限">
           <NumInput min={0} max={86400} value={cfg?.timeout} onChange={(v) => saveField({ timeout: v })} />
         </Row>
@@ -485,7 +485,7 @@ function AdvancedTab({ cfg, saveField, onReset, onGoPrompts, reloadConfig }) {
         </Row>
       </div>
       <div className="svc-group">
-        <div className="svc-title">📋 指令库</div>
+        <div className="svc-title">指令库</div>
         <div className="svc-desc">
           指令已升级为独立栏目：可在侧栏「指令库」中增删改、分类管理、导入导出，输入框打 <code>/</code> 即可调用。
         </div>
@@ -494,23 +494,23 @@ function AdvancedTab({ cfg, saveField, onReset, onGoPrompts, reloadConfig }) {
         </div>
       </div>
       <div className="svc-group">
-        <div className="svc-title">🔀 流程编排（workflows.json）</div>
+        <div className="svc-title">流程编排（workflows.json）</div>
         <WorkflowsBlock />
       </div>
       <div className="svc-group">
-        <div className="svc-title">📌 任务检查点 / 知识库 / 审计</div>
+        <div className="svc-title">任务检查点 / 知识库 / 审计</div>
         <CheckpointBlock />
         <KnowledgeBlock />
         <AuditBlock />
       </div>
       <div className="svc-group">
-        <div className="svc-title">📦 备份 / 🚀 更新 / 🧹 清理</div>
+        <div className="svc-title">备份 / 更新 / 清理</div>
         <BackupBlock />
         <UpdateBlock />
         <CleanupBlock />
       </div>
       <div className="svc-group">
-        <div className="svc-title">♻️ 恢复默认</div>
+        <div className="svc-title">恢复默认</div>
         <button className="confirm-btn" style={{ color: "var(--danger-text)" }} onClick={onReset}>
           恢复全部默认配置（保留 API Key）
         </button>
@@ -569,7 +569,7 @@ function BackupBlock() {
   return (
     <div className="svc-actions" style={{ display: "block" }}>
       <div className="sched-line1">
-        <b>📦 项目备份</b>
+        <b>项目备份</b>
         <span className="sched-action">{list ? list.length : 0} 个</span>
         <button className="confirm-btn" onClick={create} disabled={!!busy}>{busy === "create" ? "备份中…" : "＋ 立即备份"}</button>
       </div>
@@ -643,7 +643,7 @@ function UpdateBlock() {
   return (
     <div className="svc-actions" style={{ display: "block" }}>
       <div className="sched-line1">
-        <b>🚀 更新检查</b>
+        <b>更新检查</b>
         <span className="sched-action">
           {info ? `当前 v${info.current} · ${info.has_update ? `新版 v${info.latest} 可用` : "已是最新"}` : err || "检查中…"}
         </span>
@@ -660,10 +660,10 @@ function UpdateBlock() {
       )}
       {stageText && <div className="sched-text">{stageText}</div>}
       {job && job.state === "done" && job.result && (
-        <div className="sched-text">✅ {job.result.message || "更新已安装，请重启鲸语"}</div>
+        <div className="sched-text">{job.result.message || "更新已安装，请重启鲸语"}</div>
       )}
       {job && job.state === "error" && job.error && (
-        <div className="sched-text">❌ {job.error}{job.result && job.result.rolled_back ? "（已回滚到更新前版本）" : ""}</div>
+        <div className="sched-text">{job.error}{job.result && job.result.rolled_back ? "（已回滚到更新前版本）" : ""}</div>
       )}
       {err && (!info || err !== "") && <div className="sched-text">⚠ {err}</div>}
     </div>
@@ -696,7 +696,7 @@ function CleanupBlock() {
   return (
     <div className="svc-actions" style={{ display: "block" }}>
       <div className="sched-line1">
-        <b>🧹 数据清理</b>
+        <b>数据清理</b>
         <span className="sched-action">勾选后确认执行（不可恢复）</span>
       </div>
       <div className="sched-form">
@@ -716,7 +716,7 @@ function CleanupBlock() {
 }
 
 // ── B10 依赖状态（完整清单 + 能力市场 + 流式进度）────
-const DEPS_ICONS = { playwright: "🖥", piper: "🔊", faster_whisper: "🎙", pyzbar: "▦", rarfile: "🗜" };
+const DEPS_ICONS = { playwright: "layout", piper: "volume", faster_whisper: "mic", pyzbar: "grid", rarfile: "package" };
 
 function DepsBlock() {
   const showBlock = useBlockFilter("可选能力 依赖 安装 组件 浏览器 语音转写 二维码 rar 能力 进度");
@@ -762,7 +762,7 @@ function DepsBlock() {
     try {
       await streamInstall(key, (ev) => {
         if (ev.type === "line") setLogs((l) => ({ ...l, [key]: [...(l[key] || []), ev.message] }));
-        if (ev.type === "done") setMsg(ev.ok ? `✅ ${ev.label} 安装完成` : `❌ ${ev.label} 安装失败`);
+        if (ev.type === "done") setMsg(ev.ok ? `${ev.label} 安装完成` : `${ev.label} 安装失败`);
         if (ev.type === "error") setMsg(`⚠ ${ev.message}`);
       });
     } catch (e) {
@@ -852,7 +852,7 @@ function DepsBlock() {
             return (
               <div key={d.key} className={`deps-card ${d.ok ? "deps-card-on" : ""}`}>
                 <div className="deps-card-top">
-                  <span className="deps-icon">{DEPS_ICONS[d.key] || "🧩"}</span>
+                  <span className="deps-icon"><Icon name={DEPS_ICONS[d.key] || "puzzle"} size={16} /></span>
                   <span className={`deps-badge ${d.ok ? "deps-badge-on" : ""}`}>
                     {d.ok ? "✓ 已启用" : "未启用"}
                   </span>
@@ -902,7 +902,7 @@ function WorkflowsBlock() {
   const save = async (data) => {
     const d = await api.saveWorkflows(data).catch(() => null);
     if (d && d.ok) setWfs(data);
-    else { setTip("❌ 保存失败"); setTimeout(() => setTip(""), 2500); }
+    else { setTip("保存失败"); setTimeout(() => setTip(""), 2500); }
   };
 
   const add = () => {
@@ -916,9 +916,9 @@ function WorkflowsBlock() {
   const run = async (n) => {
     try {
       await api.invokeTool("run_workflow", { name: n });
-      setTip("✅ 已触发流程执行（后台运行）");
+      setTip("已触发流程执行（后台运行）");
     } catch (e) {
-      setTip("❌ 执行失败：" + (e && e.message ? e.message : ""));
+      setTip("执行失败：" + (e && e.message ? e.message : ""));
     }
     setTimeout(() => setTip(""), 3000);
   };
@@ -965,7 +965,7 @@ function CheckpointBlock() {
     <div className="svc-actions" style={{ display: "block" }}>
       {has ? (
         <div className="sched-item">
-          <div className="sched-line1"><b>📌 {cp.name}</b></div>
+          <div className="sched-line1"><b>{cp.name}</b></div>
           <div className="sched-text">状态：{cp.status || ""} · 进度：{String(cp.pending || []).length} 条待办 · {cp.saved_at || ""}</div>
           <button className="msg-op" onClick={async () => {
             const d = await api.saveCheckpoint().catch(() => null);
@@ -1000,7 +1000,7 @@ function KnowledgeBlock() {
   return (
     <div className="svc-actions" style={{ display: "block" }}>
       <div className="sched-line1">
-        <b>📚 知识库</b>
+        <b>知识库</b>
         <span className="sched-action">{kb.indexed ? `已索引 ${kb.files.length} 文件` : "未索引"}</span>
       </div>
       {kb.files.slice(0, 5).map((f, i) => <div className="sched-text" key={i}>• {f}</div>)}
@@ -1016,7 +1016,7 @@ function AuditBlock() {
   }, []);
   return (
     <div className="svc-actions" style={{ display: "block" }}>
-      <div className="sched-line1"><b>🛡 审计日志</b><span className="sched-action">{entries.length} 条</span></div>
+      <div className="sched-line1"><b>审计日志</b><span className="sched-action">{entries.length} 条</span></div>
       <div style={{ maxHeight: 160, overflow: "auto" }}>
         {entries.slice(-5).map((l, i) => <div className="sched-text" key={i}>• {l.slice(0, 120)}</div>)}
       </div>
@@ -1201,9 +1201,9 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
       // 脱敏 hint：短密钥（≤7 位）整体打码，避免前后缀重叠泄露
       const hint = clean.length > 7 ? `${clean.slice(0, 3)}***${clean.slice(-4)}` : "******";
       setCfg((c) => ({ ...c, has_key: true, key_hint: hint }));
-      setTip("✅ API Key 已保存（加密存储）");
+      setTip("API Key 已保存（加密存储）");
     } else {
-      setTip("❌ API Key 保存失败，请重试");
+      setTip("API Key 保存失败，请重试");
     }
     setTimeout(() => setTip(""), 2500);
   };
@@ -1222,7 +1222,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
     }
     if (!(d && d.ok)) {
       // 失败绝不静默：否则用户以为设置已生效（乐观更新已改本地 cfg）
-      setTip("❌ 保存失败，请检查后端连接后重试");
+      setTip("保存失败，请检查后端连接后重试");
       setTimeout(() => setTip(""), 3000);
     } else if (!silent) {
       setTip("已保存");
@@ -1243,7 +1243,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
       setTip(`已应用预设「${preset.name}」`);
       setTimeout(() => setTip(""), 2000);
     } else {
-      setTip("❌ 预设应用失败，请稍后重试");
+      setTip("预设应用失败，请稍后重试");
       setTimeout(() => setTip(""), 3000);
     }
   };
@@ -1253,9 +1253,9 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
     const d = await saveField({ base_url: prov.base, model: prov.model });
     setBaseUrlDraft(null); setModelDraft(null);
     if (d && d.restored_key) {
-      setTip(`✅ 已切换网关「${prov.name}」并回填该网关之前保存的 API Key`);
+      setTip(`已切换网关「${prov.name}」并回填该网关之前保存的 API Key`);
     } else {
-      setTip(`✅ 已切换网关「${prov.name}」（${prov.base}）——若需新 Key 请在下方 API Key 处填写${prov.id === "ollama" ? "（本地无需 Key）" : ""}。填一次后切回本网关会自动带回`);
+      setTip(`已切换网关「${prov.name}」（${prov.base}）——若需新 Key 请在下方 API Key 处填写${prov.id === "ollama" ? "（本地无需 Key）" : ""}。填一次后切回本网关会自动带回`);
     }
     setTimeout(() => setTip(""), 3500);
   };
@@ -1322,7 +1322,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
         className="set-select set-combo"
         value={search}
         onChange={(e) => setSearch(e.target.value)}
-        placeholder="🔍 搜索设置（如：角色、权限、谨慎模式、语音、备份…）"
+        placeholder="搜索设置（如：角色、权限、谨慎模式、语音、备份…）"
       />
       {search && <button className="msg-op" aria-label="清空搜索" title="清空搜索" onClick={() => setSearch("")}>✕</button>}
     </div>
@@ -1331,7 +1331,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
   const simpleSearchHint = q ? (
     simpleMatchedTabs.length > 0 ? (
       <div className="set-search-hint">
-        🔎 相关设置位于：
+        相关设置位于：
         {simpleMatchedTabs.map((t) => (
           <button key={t.id} className="msg-op" style={{ marginLeft: 8 }} onClick={() => openTab(t.id)}>前往 {t.label}</button>
         ))}
@@ -1349,10 +1349,10 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
       </div>
       <div className="set-modebar">
         <button className={`ab-tab ${mode === "simple" ? "ab-tab-on" : ""}`} onClick={() => { setMode("simple"); try { localStorage.setItem("whaletalk.settingmode", "simple"); } catch (e) { silentWarn(e, "SettingsPage"); } }}>
-          🌱 简单模式
+          简单模式
         </button>
         <button className={`ab-tab ${mode === "advanced" ? "ab-tab-on" : ""}`} onClick={() => { setMode("advanced"); try { localStorage.setItem("whaletalk.settingmode", "advanced"); } catch (e) { silentWarn(e, "SettingsPage"); } }}>
-          🚀 高级模式
+          高级模式
         </button>
       </div>
 
@@ -1362,7 +1362,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
           {simpleSearchHint}
           {recentTabs.length > 0 && (
             <>
-              <div className="svc-title">🕘 最近使用</div>
+              <div className="svc-title">最近使用</div>
               <div className="set-quick-grid">
                 {recentTabs.map((id) => {
                   const t = TAB_INDEX.find((x) => x.id === id);
@@ -1376,37 +1376,37 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
               </div>
             </>
           )}
-          <div className="svc-title">🧭 常用设置直达</div>
+          <div className="svc-title">常用设置直达</div>
           <div className="set-card">
             <div className="svc-title" style={{ fontSize: "var(--fs-xs)", opacity: .7, marginBottom: 8 }}>高频入口（点开自动切到高级模式对应分类）</div>
             <div className="set-quick-grid">
               <button className="preset-card" onClick={() => openTab("persona")}>
-                <b>🎭 角色预设与工具</b>
+                <b>角色预设与工具</b>
                 <span>系统提示词角色（专业作词人等）、工具开关</span>
               </button>
               <button className="preset-card" onClick={() => openTab("notice")}>
-                <b>🛡 安全与权限</b>
+                <b>安全与权限</b>
                 <span>谨慎模式（高危操作先问你）、黑名单、语音与通知</span>
               </button>
               <button className="preset-card" onClick={() => openTab("look")}>
-                <b>🎨 外观与主题</b>
+                <b>外观与主题</b>
                 <span>主题、消息密度、字号</span>
               </button>
               <button className="preset-card" onClick={() => openTab("deps")}>
-                <b>🔌 可选能力</b>
+                <b>可选能力</b>
                 <span>Piper 本地语音、语音转写等按需安装</span>
               </button>
               <button className="preset-card" onClick={() => openTab("adv")}>
-                <b>⚙ 备份与高级</b>
+                <b>备份与高级</b>
                 <span>备份恢复、更新、清理与检查点</span>
               </button>
               <button className="preset-card" onClick={() => onGoPersona?.()}>
-                <b>🎭 角色卡（小鲸 / 阿岚…）</b>
+                <b>角色卡（小鲸 / 阿岚…）</b>
                 <span>去「创作 → 角色卡」管理；仅对话模式生效</span>
               </button>
             </div>
           </div>
-          <div className="svc-title">⚡ 一键预设（按场景直接选）</div>
+          <div className="svc-title">一键预设（按场景直接选）</div>
           <div className="preset-grid">
             {PRESETS.map((p) => (
               <button key={p.id} className="preset-card" onClick={() => applyPreset(p)}>
@@ -1418,7 +1418,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
           <ProfilesBlock onTip={setTip} />
           <div className="svc-title" style={{ marginTop: 16 }}>核心设置</div>
           <div className="set-card">
-            <div className="svc-title" style={{ fontSize: "var(--fs-xs)", opacity: .7, marginBottom: 4 }}>🔀 供应商网关（模型无关 · 一键切换）</div>
+            <div className="svc-title" style={{ fontSize: "var(--fs-xs)", opacity: .7, marginBottom: 4 }}>供应商网关（模型无关 · 一键切换）</div>
             <div className="preset-grid" style={{ marginBottom: 6 }}>
               {PROVIDER_PRESETS.map((p) => (
                 <button key={p.id} className="preset-card" style={{ fontSize: "var(--fs-2xs)" }} title={`${p.base} · 推荐模型 ${p.model}`} onClick={() => applyProvider(p)}>
@@ -1442,7 +1442,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
                   else saveField({ model: e.target.value });
                 }}>
                   {modelOptions.map((m) => <option key={m} value={m}>{m}</option>)}
-                  <option value="__custom__">✎ 自定义模型名…</option>
+                  <option value="__custom__">自定义模型名…</option>
                 </select>
               )}
             </Row>
@@ -1454,7 +1454,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
             <Row label="API 网关" desc="OpenAI 兼容 base_url">
               <input className="set-select set-combo" value={baseUrlText} placeholder="https://api.deepseek.com" onChange={(e) => setBaseUrlDraft(e.target.value)} onBlur={(e) => commitBaseUrl(e.target.value)} />
             </Row>
-            <Row label="API Key" desc={cfg.has_key ? `✅ 已配置 ${cfg.key_hint || ""}（加密存储）· 输入新 Key 可覆盖` : "⚠️ 未配置，粘贴后回车或失焦保存"}>
+            <Row label="API Key" desc={cfg.has_key ? `已配置 ${cfg.key_hint || ""}（加密存储）· 输入新 Key 可覆盖` : "⚠ 未配置，粘贴后回车或失焦保存"}>
               <SecretInput className="set-select set-combo" placeholder="sk-…" data-settings-field="api_key" value={apiKeyDraft ?? ""} onChange={(e) => setApiKeyDraft(e.target.value)} onBlur={(e) => commitApiKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.target.blur()} />
             </Row>
             <Row label="输出上限" desc={`模型最大 ${activeModelMeta?.max_output_tokens || 393216}`}>
@@ -1468,7 +1468,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
           {q && (
             matchedOtherTabs.length > 0 ? (
               <div className="set-search-hint">
-                🔎 相关设置位于：
+                相关设置位于：
                 {matchedOtherTabs.map((t) => (
                   <button key={t.id} className="msg-op" style={{ marginLeft: 8 }} onClick={() => openTab(t.id)}>前往 {t.label}</button>
                 ))}
@@ -1501,20 +1501,20 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
               <div className="set-card">
               <>
                 <ProfilesBlock onTip={setTip} />
-                <Row label="API Key" desc={cfg.has_key ? `✅ 已配置 ${cfg.key_hint || ""}（加密存储于 config.json）· 输入新 Key 可覆盖` : "⚠️ 未配置，粘贴后回车或失焦保存"}>
+                <Row label="API Key" desc={cfg.has_key ? `已配置 ${cfg.key_hint || ""}（加密存储于 config.json）· 输入新 Key 可覆盖` : "⚠ 未配置，粘贴后回车或失焦保存"}>
                   <SecretInput className="set-select set-combo" placeholder="sk-…" data-settings-field="api_key" value={apiKeyDraft ?? ""} onChange={(e) => setApiKeyDraft(e.target.value)} onBlur={(e) => commitApiKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.target.blur()} />
                 </Row>
-                <Row label="🌐 API 网关地址" desc="支持任意 OpenAI 兼容网关（OpenCode Go / OpenAI / Kimi / 中转站…）">
+                <Row label="API 网关地址" desc="支持任意 OpenAI 兼容网关（OpenCode Go / OpenAI / Kimi / 中转站…）">
                   <input className="set-select set-combo" value={baseUrlText} placeholder="https://api.deepseek.com" onChange={(e) => setBaseUrlDraft(e.target.value)} onBlur={(e) => commitBaseUrl(e.target.value)} />
                 </Row>
                 {isCustomGateway && (
                   <div className="set-compat-note">
-                    🌐 第三方网关模式：已自动关闭官方专属能力（thinking 思考档改用采样参数、
+                    第三方网关模式：已自动关闭官方专属能力（thinking 思考档改用采样参数、
                     不追加 /beta、关闭 strict 工具模式、FIM 代码补全不可用）。接口需兼容
                     OpenAI <code>/chat/completions</code>（含流式与工具调用）。
                   </div>
                 )}
-                <div className="svc-title" style={{ marginTop: 10 }}>🛟 备用网关（可选）</div>
+                <div className="svc-title" style={{ marginTop: 10 }}>备用网关（可选）</div>
                 <Toggle
                   on={!!cfg.fallback_enabled}
                   label="主网关失败时自动切换"
@@ -1524,7 +1524,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
                 <Row label="备用 Base URL" desc="OpenAI 兼容网关地址">
                   <input className="set-select set-combo" defaultValue={cfg.fallback_base_url || ""} placeholder="https://api.example.com/v1" onBlur={(e) => saveField({ fallback_base_url: e.target.value.trim() })} />
                 </Row>
-                <Row label="备用 API Key" desc={cfg.has_fallback_key ? `✅ 已配置 ${cfg.fallback_key_hint || ""}（加密存储）` : "未配置则不会启用备用网关"}>
+                <Row label="备用 API Key" desc={cfg.has_fallback_key ? `已配置 ${cfg.fallback_key_hint || ""}（加密存储）` : "未配置则不会启用备用网关"}>
                   <input className="set-select set-combo" type="password" defaultValue="" placeholder={cfg.has_fallback_key ? "输入新 Key 可覆盖" : "sk-…"} onBlur={(e) => { if (e.target.value.trim()) saveField({ fallback_api_key: e.target.value.trim() }); }} />
                 </Row>
                 <Row label="备用模型" desc="该网关支持的模型 id，例如 gpt-4o / qwen-plus">
@@ -1545,7 +1545,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
                       else saveField({ model: e.target.value });
                     }}>
                       {modelOptions.map((m) => <option key={m} value={m}>{m}</option>)}
-                      <option value="__custom__">✎ 自定义模型名…</option>
+                      <option value="__custom__">自定义模型名…</option>
                     </select>
                   )}
                 </Row>
@@ -1596,7 +1596,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
             {tab === "persona" && (
               <div className="set-card">
               <>
-                <Row label="🎭 角色预设（系统提示词）" desc="切换即换全局系统提示词（影响前缀缓存），任务模式也生效；角色卡（小鲸/阿岚/专业作词人等）仅对话模式生效，在「创作 → 角色卡」">
+                <Row label="角色预设（系统提示词）" desc="切换即换全局系统提示词（影响前缀缓存），任务模式也生效；角色卡（小鲸/阿岚/专业作词人等）仅对话模式生效，在「创作 → 角色卡」">
                   <select className="set-select" value={currentRole} onChange={(e) => {
                     const r = roles.find((x) => x.name === e.target.value);
                     if (r) saveField({ system_prompt: r.prompt });
@@ -1605,11 +1605,11 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
                     {cfg.system_prompt && !roles.some((r) => r.prompt === cfg.system_prompt) && <option value="自定义">自定义</option>}
                   </select>
                 </Row>
-                <Row label="💬 角色卡（仅对话模式）" desc="小鲸 / 阿岚 / 星野 / 专业作词人 —— 按会话绑定，带开场白与角色记忆">
+                <Row label="角色卡（仅对话模式）" desc="小鲸 / 阿岚 / 星野 / 专业作词人 —— 按会话绑定，带开场白与角色记忆">
                   <button className="msg-op" onClick={() => onGoPersona?.()}>去「创作 → 角色卡」管理 →</button>
                 </Row>
                 <div className="svc-group" style={{ marginTop: 8 }}>
-                  <div className="svc-title">🛠 自定义角色预设</div>
+                  <div className="svc-title">自定义角色预设</div>
                   {roles.filter((r) => !["通用角色", "智能体", "翻译官", "代码评审专家", "面试官", "写作润色师", "专业作词人", "心理咨询伙伴", "周报助手"].includes(r.name)).map((r) => (
                     <div className="svc-prompt-row" key={roles.indexOf(r)}>
                       <input className="set-select set-combo" value={r.name} placeholder="角色名" onChange={(e) => setRoles(roles.map((x, j) => (j === roles.indexOf(r) ? { ...x, name: e.target.value } : x)))} />
@@ -1630,13 +1630,13 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
                       const d = await api.saveRoles(clean).catch(() => null);
                       if (d && d.ok) setTip("角色预设已保存");
                     }}>
-                      💾 保存角色预设
+                      保存角色预设
                     </button>
                   </div>
                 </div>
                 <Toggle on={!!cfg.tools_enabled} label="工具开关" desc="向模型暴露工具定义" onClick={() => saveField({ tools_enabled: !cfg.tools_enabled })} />
-                <Toggle on={!cfg.browser_headless} label="🖥 浏览器可见" desc="AI 操作浏览器弹真实窗口" onClick={() => saveField({ browser_headless: !cfg.browser_headless })} />
-                <Row label="🔧 工具库与权限" desc="工具库、能力包与黑名单管理">
+                <Toggle on={!cfg.browser_headless} label="浏览器可见" desc="AI 操作浏览器弹真实窗口" onClick={() => saveField({ browser_headless: !cfg.browser_headless })} />
+                <Row label="工具库与权限" desc="工具库、能力包与黑名单管理">
                   <button className="msg-op" onClick={() => onGoAbilities?.()}>打开能力页 →</button>
                 </Row>
               </>
@@ -1645,18 +1645,18 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
             {tab === "notice" && (
               <div className="set-card">
               <>
-                <Toggle on={cfg.notify_on_done !== false} label="✅ 完成通知" desc="回复完成发桌面通知（浏览器在后台也收到）" onClick={() => saveField({ notify_on_done: cfg.notify_on_done === false })} />
-                <Toggle on={cfg.completion_sound !== false} label="🔊 完成提示音" desc="回复完成播放系统提示音（浏览器关闭也能听到）" onClick={() => saveField({ completion_sound: cfg.completion_sound === false })} />
-                <Toggle on={!!cfg.silent_start} label="🖥 静默启动" desc="启动后不进浏览器，托盘常驻（托盘「打开界面」进入）" onClick={() => saveField({ silent_start: !cfg.silent_start })} />
-                <Toggle on={cfg.peak_warning !== false} label="⏰ 高峰提示" desc="每天首次发送提示高峰价" onClick={() => saveField({ peak_warning: cfg.peak_warning === false })} />
-                <Toggle on={cfg.autostart !== false} label="🚀 开机自启" desc="注册 HKCU Run 开机自动启动（无窗口静默进入托盘）" onClick={() => saveField({ autostart: cfg.autostart === false })} />
-                <Toggle on={cfg.privacy_mode !== false} label="🔒 隐私模式" desc="不写快照/会话/记忆/统计" onClick={() => saveField({ privacy_mode: cfg.privacy_mode === false })} />
+                <Toggle on={cfg.notify_on_done !== false} label="完成通知" desc="回复完成发桌面通知（浏览器在后台也收到）" onClick={() => saveField({ notify_on_done: cfg.notify_on_done === false })} />
+                <Toggle on={cfg.completion_sound !== false} label="完成提示音" desc="回复完成播放系统提示音（浏览器关闭也能听到）" onClick={() => saveField({ completion_sound: cfg.completion_sound === false })} />
+                <Toggle on={!!cfg.silent_start} label="静默启动" desc="启动后不进浏览器，托盘常驻（托盘「打开界面」进入）" onClick={() => saveField({ silent_start: !cfg.silent_start })} />
+                <Toggle on={cfg.peak_warning !== false} label="高峰提示" desc="每天首次发送提示高峰价" onClick={() => saveField({ peak_warning: cfg.peak_warning === false })} />
+                <Toggle on={cfg.autostart !== false} label="开机自启" desc="注册 HKCU Run 开机自动启动（无窗口静默进入托盘）" onClick={() => saveField({ autostart: cfg.autostart === false })} />
+                <Toggle on={cfg.privacy_mode !== false} label="隐私模式" desc="不写快照/会话/记忆/统计" onClick={() => saveField({ privacy_mode: cfg.privacy_mode === false })} />
                 <VoiceSettingsBlock cfg={cfg} saveField={saveField} onTip={setTip} />
-                <Row label="💵 本月预算（元）" desc="0=不限">
+                <Row label="本月预算（元）" desc="0=不限">
                   <NumInput min={0} max={10000} step={50} field="monthly_budget" value={cfg.monthly_budget || 0} onChange={(v) => saveField({ monthly_budget: v })} />
                 </Row>
-                <Toggle on={!!cfg.block_on_budget} label="⛔ 达预算阻止发送" desc="超过预算后拦截发送" onClick={() => saveField({ block_on_budget: !cfg.block_on_budget })} />
-                <div className="svc-title" style={{ marginTop: 18 }}>🛡 权限、黑名单与谨慎模式</div>
+                <Toggle on={!!cfg.block_on_budget} label="达预算阻止发送" desc="超过预算后拦截发送" onClick={() => saveField({ block_on_budget: !cfg.block_on_budget })} />
+                <div className="svc-title" style={{ marginTop: 18 }}>权限、黑名单与谨慎模式</div>
                 <PermissionsPage embedded />
               </>
               </div>
@@ -1694,7 +1694,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
                     <option value="full">完整步骤</option>
                   </select>
                 </Row>
-                <Row label="🎨 强调色" desc="全局按钮 / 高亮 / 选中态的主色（默认跟随主题）">
+                <Row label="强调色" desc="全局按钮 / 高亮 / 选中态的主色（默认跟随主题）">
                   <div className="accent-swatches" role="group" aria-label="强调色">
                     {ACCENTS.map((a) => (
                       <button
@@ -1711,7 +1711,7 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
                   </div>
                 </Row>
                 {typeof window !== "undefined" && window.__wtInstallPrompt && (
-                  <Row label="📲 安装到桌面" desc="以独立应用窗口（PWA）运行鲸语，无需浏览器标签页">
+                  <Row label="安装到桌面" desc="以独立应用窗口（PWA）运行鲸语，无需浏览器标签页">
                     <button
                       className="confirm-btn"
                       onClick={async () => {

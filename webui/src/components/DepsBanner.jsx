@@ -45,7 +45,7 @@ export default function DepsBanner({ onGoSettings }) {
 
   return (
     <div className="app-banner app-banner-info deps-toast" role="status">
-      ⚡ 可选能力未安装：{info.n} 项（{info.labels.join("、")}）——不影响使用，按需安装
+      可选能力未安装：{info.n} 项（{info.labels.join("、")}）——不影响使用，按需安装
       <button style={{ marginLeft: 8 }} onClick={() => onGoSettings && onGoSettings()}>
         去安装
       </button>

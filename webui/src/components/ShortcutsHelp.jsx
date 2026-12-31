@@ -1,4 +1,5 @@
 import React from "react";
+import { Icon } from "./icons.jsx";
 import { useFocusTrap } from "../useFocusTrap.js";
 
 // 快捷键帮助（? 唤起；输入中不触发）。纯展示 + Esc/遮罩关闭。
@@ -27,7 +28,7 @@ export default function ShortcutsHelp({ open, onClose }) {
     <div className="confirm-mask shortcuts-mask" onClick={(e) => { if (e.target === e.currentTarget) onClose && onClose(); }}>
       <div ref={cardRef} className="shortcuts-card" role="dialog" aria-modal="true" aria-label="键盘快捷键">
         <div className="confirm-head">
-          <b>⌨ 键盘快捷键</b>
+          <b><Icon name="command" size={14} /> 键盘快捷键</b>
           <span className="confirm-head-right">
             <button className="confirm-x" title="关闭" aria-label="关闭快捷键面板" onClick={() => onClose && onClose()}>✕</button>
           </span>

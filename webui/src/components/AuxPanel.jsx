@@ -630,19 +630,19 @@ function ProcessesTab({ active, onBadge }) {
     if (!c) return false;
     try {
       const r = await api.startProcess(c, { cwd: workingDir ? workingDir.trim() : undefined });
-      if (r && r.ok === false) { flash("❌ " + (r.error || "启动失败")); return false; }
+      if (r && r.ok === false) { flash("" + (r.error || "启动失败")); return false; }
       setHist((h) => (h[h.length - 1] === c ? h : [...h, c]).slice(-30));
       setHistIdx(-1);
       return true;
-    } catch (e) { flash("❌ 启动失败：" + (e && e.message ? e.message : "")); return false; }
+    } catch (e) { flash("启动失败：" + (e && e.message ? e.message : "")); return false; }
   };
   const start = async () => { if (await runCmd(cmd, cwd)) setCmd(""); };
   const stop = async () => {
     if (!current) return;
     try {
       const r = await api.stopProcess(current);
-      if (r && r.ok === false) flash("❌ " + (r.error || "停止失败"));
-    } catch (e) { flash("❌ 停止失败：" + (e && e.message ? e.message : "")); }
+      if (r && r.ok === false) flash("" + (r.error || "停止失败"));
+    } catch (e) { flash("停止失败：" + (e && e.message ? e.message : "")); }
   };
 
   const onCmdKey = (e) => {
@@ -733,7 +733,7 @@ function ProcessesTab({ active, onBadge }) {
       <div className="px-term-ops">
         <MiniBtn icon="arrow-down" label={follow ? "跟随中（点击暂停）" : "已暂停跟随（点击恢复）"} active={follow} onClick={() => { setFollow(!follow); if (!follow) jumpToBottom(); }} />
         <MiniBtn icon="search" label="搜索输出" active={searchOut} onClick={() => { setSearchOut((v) => !v); if (searchOut) setOutQ(""); }} />
-        <MiniBtn icon="copy" label="复制全部输出" onClick={() => copyText(shownLines.join("\n")).catch(() => flash("❌ 复制失败"))} />
+        <MiniBtn icon="copy" label="复制全部输出" onClick={() => copyText(shownLines.join("\n")).catch(() => flash("复制失败"))} />
         <MiniBtn icon="eraser" label="清屏（不影响进程）" onClick={() => setCleared(allLines.length)} />
         <MiniBtn icon="rotate" label="以相同命令重启" onClick={() => cur && cur.command && runCmd(cur.command, cur.cwd)} />
         <span className="px-term-spacer" />
@@ -989,7 +989,7 @@ function ParamsTab({ active }) {
 
       {!hasKey && (
         <div className="px-key-banner" role="status">
-          <span className="px-key-banner-text">⚠️ 未配置 API Key，暂时无法对话</span>
+          <span className="px-key-banner-text">⚠ 未配置 API Key，暂时无法对话</span>
           <button
             type="button"
             className="confirm-btn confirm-primary px-key-banner-btn"

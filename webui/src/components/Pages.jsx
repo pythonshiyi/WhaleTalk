@@ -179,7 +179,7 @@ export function AbilitiesPage({ initialQuery = "", onAskTool, onGoSecurity = nul
                   onClick={() => setOpen(open === d.name ? null : d.name)}
                 >
                   <div className="domain-head">
-                    <span className="domain-icon" style={{ background: d.color ? `${d.color}22` : "var(--brand-soft)" }}>{d.icon || "🧩"}</span>
+                    <span className="domain-icon" style={{ background: d.color ? `${d.color}22` : "var(--brand-soft)" }}>{d.icon || <Icon name="puzzle" size={18} />}</span>
                     <div className="domain-meta">
                       <b>{d.name}</b>
                       <span className="domain-count">{d.count} 项能力</span>
@@ -240,7 +240,7 @@ export function AbilitiesPage({ initialQuery = "", onAskTool, onGoSecurity = nul
       {tab === "packs" && <CapabilitiesPage embedded />}
       {tab === "perms" && (
         <div className="set-card perm-summary-card">
-          <div className="svc-title" style={{ marginTop: 0 }}>🛡 权限与安全已统一收口到「设置」</div>
+          <div className="svc-title" style={{ marginTop: 0 }}>权限与安全已统一收口到「设置」</div>
           <p className="perm-note" style={{ margin: "8px 0 14px", lineHeight: 1.7 }}>
             黑名单（禁目录 / 禁命令 / 禁网络）、审批动作与「谨慎模式」（任务模式下高危工具执行前逐项确认）
             统一在 设置 → 高级模式 → 安全、权限与通知 中管理，此处不再重复维护一份配置，避免两处不一致。
@@ -389,7 +389,7 @@ function SchedulesBlock() {
 
   return (
     <div className="wb-card">
-      <div className="wb-card-title"><Icon name="list" size={14} /> ⏰ 计划与定时任务（{schedules.filter((s) => s.enabled !== false).length} 启用）</div>
+      <div className="wb-card-title"><Icon name="list" size={14} /> 计划与定时任务（{schedules.filter((s) => s.enabled !== false).length} 启用）</div>
       <div className="sched-list">
         {!loaded && <div className="empty-tip is-loading">正在加载定时任务…</div>}
         {loaded && err && <div className="empty-tip is-err">{err}　<button className="msg-op" onClick={refetch}>重试</button></div>}
@@ -401,7 +401,7 @@ function SchedulesBlock() {
                 {s.cron ? `cron ${s.cron}` : s.every ? `每 ${s.every} 分钟` : s.time}
                 {s.enabled === false ? "（已停用）" : s.next_run ? ` · 下次 ${s.next_run}` : ""}
               </span>
-              {s.off_peak && <span className="sched-badge">🌙 错峰</span>}
+              {s.off_peak && <span className="sched-badge">错峰</span>}
               <span className="sched-action">{s.action}</span>
               {s.last && <span className="sched-last" title="上次运行">上次 {s.last}</span>}
               <button className="msg-op" onClick={() => toggle(i)}>{s.enabled === false ? "启用" : "停用"}</button>
@@ -421,7 +421,7 @@ function SchedulesBlock() {
             )}
           </div>
         ))}
-        {loaded && !err && schedules.length === 0 && <EmptyState icon="⏰" title="还没有定时任务" hint="AI 用 schedule_task 工具也能创建定时任务。" compact />}
+        {loaded && !err && schedules.length === 0 && <EmptyState icon="clock" title="还没有定时任务" hint="AI 用 schedule_task 工具也能创建定时任务。" compact />}
       </div>
       <div className="sched-form">
         <input className="set-select set-combo" placeholder="名称（可选）" value={newS.name} onChange={(e) => setNewS({ ...newS, name: e.target.value })} />
@@ -443,7 +443,7 @@ function SchedulesBlock() {
         {newS.action === "command"
           ? <input className="set-select set-combo" placeholder="本机命令（如 python run_once.py --any-topic）" value={newS.command} onChange={(e) => setNewS({ ...newS, command: e.target.value })} />
           : <input className="set-select set-combo" placeholder="内容" value={newS.text} onChange={(e) => setNewS({ ...newS, text: e.target.value })} />}
-        <button className="msg-op" onClick={() => setNewS({ ...newS, off_peak: !newS.off_peak })}>{newS.off_peak ? "🌙 错峰 ✓" : "🌙 高峰错峰"}</button>
+        <button className="msg-op" onClick={() => setNewS({ ...newS, off_peak: !newS.off_peak })}>{newS.off_peak ? "错峰 ✓" : "高峰错峰"}</button>
         <button className="confirm-btn confirm-primary" onClick={add}>＋ 添加</button>
       </div>
     </div>
@@ -453,16 +453,16 @@ function SchedulesBlock() {
 // 产物文件类型图标
 function fileIcon(p) {
   const ext = String(p).split(".").pop().toLowerCase();
-  if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return "🖼";
-  if (["xlsx", "xls", "csv"].includes(ext)) return "📊";
-  if (["docx", "doc"].includes(ext)) return "📄";
-  if (["pdf"].includes(ext)) return "📕";
-  if (["pptx", "ppt"].includes(ext)) return "📽";
-  if (["py", "js", "ts", "html", "css", "json"].includes(ext)) return "🧩";
-  if (["zip", "rar", "7z", "gz"].includes(ext)) return "🗜";
-  if (["mp3", "wav", "mp4", "mov"].includes(ext)) return "🎵";
-  if (["md", "txt", "log"].includes(ext)) return "📝";
-  return "📦";
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return "image";
+  if (["xlsx", "xls", "csv"].includes(ext)) return "table";
+  if (["docx", "doc"].includes(ext)) return "file";
+  if (["pdf"].includes(ext)) return "file";
+  if (["pptx", "ppt"].includes(ext)) return "layout";
+  if (["py", "js", "ts", "html", "css", "json"].includes(ext)) return "code";
+  if (["zip", "rar", "7z", "gz"].includes(ext)) return "package";
+  if (["mp3", "wav", "mp4", "mov"].includes(ext)) return "play";
+  if (["md", "txt", "log"].includes(ext)) return "file";
+  return "package";
 }
 
 function greet() {
@@ -621,14 +621,14 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
       {/* ① 态势横幅：现在发生了什么 */}
       <div className="wb-hero">
         <div className="wb-hero-item" title="运行中的后台进程">
-          <span className="wb-hero-ic">🖥</span>
+          <span className="wb-hero-ic"><Icon name="activity" size={18} /></span>
           <div className="wb-hero-txt">
             <b className={running.length ? "ok-text" : ""}>{running.length} 运行中</b>
             <span>后台进程</span>
           </div>
         </div>
         <div className="wb-hero-item" title={budget > 0 ? `本月累计成本 · 预算 ¥${budget}（达预算可拦截发送）` : "本月累计成本"}>
-          <span className="wb-hero-ic">💰</span>
+          <span className="wb-hero-ic"><Icon name="yen" size={18} /></span>
           <div className="wb-hero-txt">
             <b>¥{status ? status.monthly_cost || 0 : "…"}</b>
             <span>本月成本{budget > 0 ? ` · 预算 ¥${budget}` : ""}</span>
@@ -640,14 +640,14 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
           </div>
         </div>
         <div className="wb-hero-item" title="累计缓存命中 token">
-          <span className="wb-hero-ic">⚡</span>
+          <span className="wb-hero-ic"><Icon name="zap" size={18} /></span>
           <div className="wb-hero-txt">
             <b className="ok-text">{(u.cache_hit || 0).toLocaleString()}</b>
             <span>缓存命中</span>
           </div>
         </div>
         <div className="wb-hero-item" title="可选依赖状态">
-          <span className="wb-hero-ic">🧩</span>
+          <span className="wb-hero-ic"><Icon name="puzzle" size={18} /></span>
           <div className="wb-hero-txt">
             <b className={missingDeps.length ? "warn-text" : "ok-text"}>
               {missingDeps.length ? `${missingDeps.length} 缺失` : "完整"}
@@ -656,7 +656,7 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
           </div>
         </div>
         <div className="wb-hero-item" title="最近备份">
-          <span className="wb-hero-ic">💾</span>
+          <span className="wb-hero-ic"><Icon name="save" size={18} /></span>
           <div className="wb-hero-txt">
             <b>{backups.length ? backups[0].mtime : "未备份"}</b>
             <span>备份</span>
@@ -668,7 +668,7 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
           </div>
         </div>
         <div className="wb-hero-item" title="当前工作模式">
-          <span className="wb-hero-ic">🚀</span>
+          <span className="wb-hero-ic"><Icon name="sparkles" size={18} /></span>
           <div className="wb-hero-txt">
             <b>{status && status.mode === "task" ? "任务" : "对话"}</b>
             <span>模式</span>
@@ -688,7 +688,7 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
                 title={p.desc || p.text}
                 onClick={() => onApply && onApply(p.text)}
               >
-                <span className="wb-act-ic">{p.icon || "⚡"}</span>
+                <span className="wb-act-ic">{p.icon || <Icon name="zap" size={18} />}</span>
                 <span className="wb-act-name">{p.name}</span>
                 <span className="wb-act-desc">{p.desc || String(p.text || "").slice(0, 18)}</span>
                 {p.use_count > 0 && <span className="wb-act-use">×{p.use_count}</span>}
@@ -701,7 +701,7 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
                 title={String(txt).slice(0, 60)}
                 onClick={() => onApply && onApply(txt)}
               >
-                <span className="wb-act-ic">🧩</span>
+                <span className="wb-act-ic"><Icon name="layers" size={18} /></span>
                 <span className="wb-act-name">{n}</span>
                 <span className="wb-act-desc">任务模板</span>
               </button>
@@ -714,7 +714,7 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
 
         <div className="wb-side">
           <div className="wb-card">
-            <div className="wb-card-title"><Icon name="list" size={14} /> ⏳ 进行中</div>
+            <div className="wb-card-title"><Icon name="list" size={14} /> 进行中</div>
             {checkpoint ? (
               <div className="wb-checkpoint">
                 <div className="wb-cp-head">
@@ -760,7 +760,7 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
           <div className="wb-sess-list">
             {sessions.map((s) => (
               <div className="wb-sess-item" key={s.id} onClick={() => onPickSession && onPickSession(s.id)}>
-                <span className="wb-sess-ic">💬</span>
+                <span className="wb-sess-ic"><Icon name="message" size={14} /></span>
                 <b>{s.name || "未命名会话"}</b>
                 <span className="wb-sess-meta">
                   {s.msg_count} 条
@@ -786,7 +786,7 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab }) {
           <div className="wb-file-list">
             {recentFiles.slice(0, 6).map((f) => (
               <div className="wb-file-item" key={f.path}>
-                <span className="wb-file-ic">{fileIcon(f.name || f.path)}</span>
+                <span className="wb-file-ic"><Icon name={fileIcon(f.name || f.path)} size={14} /></span>
                 <span className="wb-file-name" title={f.path}>{f.name}</span>
                 <div className="wb-file-ops">
                   <button className="pm-op" onClick={() => openFile(f.path)}>打开</button>

@@ -8,7 +8,7 @@ import { silentWarn } from "../quiet.js";
 const BLANK = {
   id: "",
   name: "",
-  avatar: "🎭",
+  avatar: "鲸",
   tagline: "",
   personality: "",
   speaking_style: "",
@@ -26,7 +26,7 @@ function PersonaCard({ persona, onChat, onEdit, onDuplicate, onDelete, onMemory 
   return (
     <div className="pm-card persona-card">
       <div className="persona-card-head">
-        <span className="persona-card-avatar" aria-hidden="true">{persona.avatar || "🎭"}</span>
+        <span className="persona-card-avatar" aria-hidden="true">{persona.avatar || "鲸"}</span>
         <div className="persona-card-title">
           <b>{persona.name}</b>
           {persona.builtin ? <span className="pm-badge">内置</span> : null}
@@ -70,7 +70,7 @@ function PersonaEditor({ value, onClose, onSave }) {
             <input
               className="set-select persona-avatar-input"
               value={form.avatar || ""}
-              placeholder="🐋"
+              placeholder="鲸"
               maxLength={8}
               onChange={(e) => set("avatar", e.target.value)}
             />
@@ -269,7 +269,7 @@ function PersonaMemory({ persona, onClose, onChanged }) {
   };
 
   return (
-    <Overlay title={`${persona.avatar || "🎭"} ${persona.name} 的角色记忆`} onClose={onClose} wide>
+    <Overlay title={`${persona.avatar || "鲸"} ${persona.name} 的角色记忆`} onClose={onClose} wide>
       <div className="persona-memory">
         <div className="persona-memory-note">
           这些内容只属于当前角色，与全局长期记忆/大脑隔离；角色对话会自动沉淀，也可手动清理。

@@ -1,5 +1,6 @@
 import React from "react";
 import * as api from "../api.js";
+import { Icon } from "./icons.jsx";
 
 const SEEN_KEY = "whaletalk.gettingStartedDone";
 const SENT_KEY = "whaletalk.firstMsgSent";
@@ -38,7 +39,7 @@ export default function GettingStarted({ activePersona, onGoSettings, onGoCreate
   return (
     <div className="getting-started" role="region" aria-label="快速上手">
       <div className="gs-head">
-        <b>🚀 快速上手</b>
+        <b><Icon name="sparkles" size={13} /> 快速上手</b>
         <span className="gs-sub">3 步开始使用鲸语</span>
         <button className="gs-close" aria-label="不再显示上手清单" title="不再提示" onClick={dismiss}>✕</button>
       </div>

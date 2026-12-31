@@ -1,6 +1,7 @@
 import React from "react";
 import * as api from "../api.js";
 import { usePoll } from "../usePoll.js";
+import { Icon } from "./icons.jsx";
 
 // 启动安装进度横幅：后端后台安装常规组件时，全局实时显示进度；
 // 装完短暂显示「安装完成」庆祝提示。让用户从启动那一刻起就感知系统在构建。
@@ -48,7 +49,7 @@ export default function InstallBanner() {
   const pct = st.total ? Math.min(100, Math.round((st.done / st.total) * 100)) : 0;
 
   if (phase === "done") {
-    return <div className="app-banner app-banner-done">🎉 全部依赖安装完成，鲸语已完整就绪</div>;
+    return <div className="app-banner app-banner-done"><Icon name="check" size={13} /> 全部依赖安装完成，鲸语已完整就绪</div>;
   }
 
   if (phase === "warn") {
@@ -62,7 +63,7 @@ export default function InstallBanner() {
   return (
     <div className="app-banner app-banner-install">
       <div className="app-banner-inner">
-        <span className="app-banner-title">🐋 正在初始化组件</span>
+        <span className="app-banner-title">正在初始化组件</span>
         <div className="app-banner-bar">
           <i style={{ transform: `scaleX(${(pct || 0) / 100})` }} />
         </div>

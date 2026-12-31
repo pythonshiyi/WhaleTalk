@@ -66,7 +66,6 @@
   --sp-5: 24px;
   --sp-6: 32px;
 
-  --fs-4xs: 9px;
   --fs-3xs: 10px;
   --fs-2xs: 11px;
   --fs-xs: 12px;
@@ -76,6 +75,8 @@
   --fs-xl: 20px;
   --fs-2xl: 26px;
   --fs-3xl: 30px;
+  --fs-4xl: 40px;
+  --fs-5xl: 56px;
 
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -111,9 +112,26 @@
   /* 品牌渐变与光晕（供主按钮/激活态统一取用，避免各处 var(--brand),var(--brand) 重复） */
   --grad-brand: linear-gradient(135deg, var(--brand), var(--brand-strong));
   --grad-surface: linear-gradient(180deg, rgba(var(--brand-rgb), .05), transparent);
+  --grad-panel: linear-gradient(180deg, var(--bg-1), var(--bg-0));
   --ring: 0 0 0 3px rgba(var(--brand-rgb), .14);
   --ring-strong: 0 0 0 4px rgba(var(--brand-rgb), .22);
+  --glow-accent: 0 0 6px var(--brand);
+  --glow-ok: 0 0 6px var(--ok);
+  --glow-ai: 0 0 6px var(--ai);
+  --glow-danger: 0 0 6px var(--danger);
+  --shadow-hover: 0 4px 12px rgba(var(--brand-rgb), .16);
   --inset-hi: inset 0 1px 0 rgba(255, 255, 255, .06);
+
+
+  /* 主题预览色（设置页主题卡片使用，不随当前主题变化） */
+  --swatch-auto-a: #05070e; --swatch-auto-b: #edf2f9; --swatch-auto-c: #38bdf8;
+  --swatch-paperwhite-a: #f5f6f8; --swatch-paperwhite-b: #ffffff; --swatch-paperwhite-c: #1f6feb;
+  --swatch-starfield-a: #05070e; --swatch-starfield-b: #111827; --swatch-starfield-c: #38bdf8;
+  --swatch-deepsea-a: #02101f; --swatch-deepsea-b: #082542; --swatch-deepsea-c: #22c8ff;
+  --swatch-arctic-a: #edf2f9; --swatch-arctic-b: #ffffff; --swatch-arctic-c: #0284c7;
+  --swatch-ambernight-a: #0e1014; --swatch-ambernight-b: #232833; --swatch-ambernight-c: #d79a4e;
+  --swatch-celadon-a: #eef3f0; --swatch-celadon-b: #fdfefd; --swatch-celadon-c: #2c6e5e;
+  --swatch-xuanzhi-a: #f2ece0; --swatch-xuanzhi-b: #fffdf7; --swatch-xuanzhi-c: #a83a28;
 
   /* 字体栈：西文优先（各平台最优系统字体）、中文优雅回退；全部本机字体，离线零依赖 */
   --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
@@ -152,8 +170,8 @@
   --scroll-thumb: rgba(140, 165, 255, 0.16);
   --scroll-thumb-hover: rgba(140, 165, 255, 0.30);
   --header-bg: rgba(10, 14, 24, 0.85);
-  --bubble-bg: linear-gradient(135deg, rgba(14, 165, 233, 0.20), rgba(56, 189, 248, 0.12));
-  --composer-fade: linear-gradient(180deg, transparent, rgba(10, 14, 24, 0.65) 30%);
+  --bubble-bg: var(--brand-soft);
+  --composer-fade: var(--bg-0);
   --code-inline-bg: rgba(140, 165, 255, 0.10);
   --code-inline-border: rgba(140, 165, 255, 0.12);
   --code-bg: #0d1526;
@@ -174,7 +192,6 @@
   --mask-strong: rgba(2, 4, 10, 0.78);
   --glass: rgba(10, 14, 24, 0.72);
   --selection: rgba(14, 165, 233, 0.35);
-  --grad-hero: radial-gradient(120% 140% at 85% -20%, rgba(var(--brand-rgb), .22), transparent 55%);
 }
 
 /* ── 纸白：办公室白底 + 蓝色点缀（类 txt 的纯文本阅读感，适合长时间办公）──
@@ -240,7 +257,12 @@
   --selection: rgba(31, 111, 235, 0.16);
   --grad-brand: var(--brand);
   --grad-surface: none;
-  --grad-hero: none;
+  --grad-panel: none;
+  --glow-accent: none;
+  --glow-ok: none;
+  --glow-ai: none;
+  --glow-danger: none;
+  --shadow-hover: none;
   --inset-hi: none;
 }
 
@@ -272,8 +294,8 @@
   --scroll-thumb: rgba(120, 190, 255, 0.16);
   --scroll-thumb-hover: rgba(120, 190, 255, 0.30);
   --header-bg: rgba(4, 26, 48, 0.85);
-  --bubble-bg: linear-gradient(135deg, rgba(34, 200, 255, 0.22), rgba(56, 189, 248, 0.12));
-  --composer-fade: linear-gradient(180deg, transparent, rgba(4, 26, 48, 0.65) 30%);
+  --bubble-bg: var(--brand-soft);
+  --composer-fade: var(--bg-0);
   --code-inline-bg: rgba(120, 190, 255, 0.10);
   --code-inline-border: rgba(120, 190, 255, 0.14);
   --code-bg: #05263f;
@@ -293,7 +315,6 @@
   --mask-strong: rgba(1, 6, 14, 0.78);
   --glass: rgba(4, 26, 48, 0.72);
   --selection: rgba(34, 200, 255, 0.35);
-  --grad-hero: radial-gradient(120% 140% at 85% -20%, rgba(var(--brand-rgb), .24), transparent 55%);
 }
 
 /* ── 北极冰：纯白系（中性无蓝调，适合长时间阅读） ─────────────── */
@@ -329,8 +350,8 @@
   --scroll-thumb: rgba(30, 64, 110, 0.22);
   --scroll-thumb-hover: rgba(30, 64, 110, 0.38);
   --header-bg: rgba(255, 255, 255, 0.92);
-  --bubble-bg: linear-gradient(135deg, rgba(2, 132, 199, 0.12), rgba(56, 189, 248, 0.08));
-  --composer-fade: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.8) 30%);
+  --bubble-bg: var(--brand-soft);
+  --composer-fade: var(--bg-0);
   --code-inline-bg: rgba(2, 132, 199, 0.08);
   --code-inline-border: rgba(2, 132, 199, 0.14);
   --code-bg: #0f1b30;
@@ -351,7 +372,6 @@
   --mask-strong: rgba(20, 32, 52, 0.46);
   --glass: rgba(255, 255, 255, 0.78);
   --selection: rgba(2, 132, 199, 0.22);
-  --grad-hero: radial-gradient(120% 140% at 85% -20%, rgba(var(--brand-rgb), .12), transparent 55%);
 }
 
 /* ── 琥珀夜：暖褐墨底 + 琥珀金光（夜读向，冷色三主题的暖色互补位）───── */
@@ -391,8 +411,8 @@
   --scroll-thumb: rgba(215, 154, 78, 0.18);
   --scroll-thumb-hover: rgba(215, 154, 78, 0.34);
   --header-bg: rgba(19, 22, 28, 0.86);
-  --bubble-bg: linear-gradient(135deg, rgba(215, 154, 78, 0.20), rgba(167, 139, 250, 0.14));
-  --composer-fade: linear-gradient(180deg, transparent, rgba(19, 22, 28, 0.68) 30%);
+  --bubble-bg: var(--brand-soft);
+  --composer-fade: var(--bg-0);
   --code-inline-bg: rgba(215, 154, 78, 0.10);
   --code-inline-border: rgba(215, 154, 78, 0.14);
   --code-bg: #141821;
@@ -412,7 +432,6 @@
   --mask-strong: rgba(6, 5, 3, 0.80);
   --glass: rgba(19, 22, 28, 0.74);
   --selection: rgba(215, 154, 78, 0.34);
-  --grad-hero: radial-gradient(120% 140% at 85% -20%, rgba(var(--brand-rgb), .20), transparent 55%);
 }
 
 /* ── 青瓷：雨过天青 · 浅色（浅色位第二选，绿调克制、久看不涩）───────── */
@@ -446,8 +465,8 @@
   --scroll-thumb: rgba(30, 80, 65, 0.18);
   --scroll-thumb-hover: rgba(30, 80, 65, 0.32);
   --header-bg: rgba(246, 250, 248, 0.88);
-  --bubble-bg: linear-gradient(135deg, rgba(44, 110, 94, 0.13), rgba(90, 90, 168, 0.10));
-  --composer-fade: linear-gradient(180deg, transparent, rgba(246, 250, 248, 0.72) 30%);
+  --bubble-bg: var(--brand-soft);
+  --composer-fade: var(--bg-0);
   --code-inline-bg: rgba(44, 110, 94, 0.09);
   --code-inline-border: rgba(44, 110, 94, 0.16);
   --code-bg: #101a17;
@@ -467,7 +486,6 @@
   --mask-strong: rgba(10, 26, 21, 0.52);
   --glass: rgba(253, 254, 253, 0.78);
   --selection: rgba(44, 110, 94, 0.22);
-  --grad-hero: radial-gradient(120% 140% at 85% -20%, rgba(var(--brand-rgb), .16), transparent 55%);
 }
 
 /* ── 宣纸：米纸底 · 朱砂印（东方纸质观感，暖浅色位）────────────── */
@@ -501,8 +519,8 @@
   --scroll-thumb: rgba(90, 60, 30, 0.18);
   --scroll-thumb-hover: rgba(90, 60, 30, 0.32);
   --header-bg: rgba(249, 245, 236, 0.88);
-  --bubble-bg: linear-gradient(135deg, rgba(168, 58, 40, 0.12), rgba(107, 74, 158, 0.10));
-  --composer-fade: linear-gradient(180deg, transparent, rgba(249, 245, 236, 0.74) 30%);
+  --bubble-bg: var(--brand-soft);
+  --composer-fade: var(--bg-0);
   --code-inline-bg: rgba(168, 58, 40, 0.08);
   --code-inline-border: rgba(168, 58, 40, 0.15);
   --code-bg: #1a1512;
@@ -522,7 +540,6 @@
   --mask-strong: rgba(30, 20, 12, 0.54);
   --glass: rgba(255, 253, 247, 0.80);
   --selection: rgba(168, 58, 40, 0.20);
-  --grad-hero: radial-gradient(120% 140% at 85% -20%, rgba(var(--brand-rgb), .14), transparent 55%);
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -541,7 +558,7 @@ body {
 }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 999px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: var(--r-full); border: 3px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); border: 3px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-track { background: transparent; }
 

@@ -129,14 +129,14 @@ export default function PermissionsPage({ embedded = false }) {
       )}
       <div className={`perm-mode-banner ${perms.full_auto ? "perm-mode-task" : ""}`}>
         {perms.full_auto
-          ? "🚀 任务模式已开启：零审批、零开关，AI 拥有全部工具（黑名单仍生效）"
-          : "💬 对话模式：不调用任何工具，黑名单不生效"}
+          ? "任务模式已开启：零审批、零开关，AI 拥有全部工具（黑名单仍生效）"
+          : "对话模式：不调用任何工具，黑名单不生效"}
       </div>
       {/* 谨慎模式（可选加严）：开启后即使任务模式也按 approval_actions 逐项弹审批；
           不改变默认自由模型，只是让用户一键获得「高危操作先问我」的选项 */}
       <div className="perm-group" style={{ borderColor: perms.cautious_mode ? "var(--brand)" : "var(--border-strong)" }}>
         <div className="perm-group-head">
-          <b>🛡 谨慎模式（cautious_mode）</b>
+          <b>谨慎模式（cautious_mode）</b>
           <span>
             {perms.cautious_mode
               ? "已开启：任务模式下，审批动作清单内的工具每次执行前都需你点击「允许」（黑名单仍生效）"
@@ -187,7 +187,7 @@ export default function PermissionsPage({ embedded = false }) {
           }}
           disabled={busy}
         >
-          {perms.blocklist_enabled ? "🔓 一键全放行" : "🛡 启用黑名单限制"}
+          {perms.blocklist_enabled ? "一键全放行" : "启用黑名单限制"}
         </button>
       </div>
       <div className="perm-groups">

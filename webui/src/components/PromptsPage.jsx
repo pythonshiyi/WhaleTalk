@@ -3,6 +3,7 @@ import * as api from "../api.js";
 import Overlay from "./Overlay.jsx";
 import { SkeletonList } from "./Skeleton.jsx";
 import { confirmDialog } from "../dialog.js";
+import { Icon } from "./icons.jsx";
 
 // ── 指令库：用户指令 + 内置模板的统一管理与调用入口 ──
 // 数据同源 prompts.json（老数据仅 name/text 也能正常显示），内置模板只读、可复制到我的指令。
@@ -17,7 +18,7 @@ const SOURCES = [
 const VAR_HINT = "{{TEXT}} = 当前输入/选中文本 · {{DATE}} = 今天日期 · {ASK:问题} = 调用时询问";
 
 const BLANK = {
-  id: "", name: "", icon: "⚡", category: "未分类", desc: "",
+  id: "", name: "", icon: "", category: "未分类", desc: "",
   tags: [], shortcut: "", text: "", auto_send: false, enabled: true,
 };
 
@@ -249,7 +250,7 @@ export default function PromptsPage({ onApply, embedded = false }) {
               return (
                 <div className={`pm-card ${off ? "pm-card-off" : ""}`} key={p.id}>
                   <div className="pm-card-head">
-                    <span className="pm-icon">{p.icon || "⚡"}</span>
+                    <span className="pm-icon">{p.icon || <Icon name="zap" size={16} />}</span>
                     <b className="pm-name">{p.name}</b>
                     {p.builtin && <span className="pm-badge">内置</span>}
                     {off && <span className="pm-badge pm-badge-off">已禁用</span>}
@@ -313,7 +314,7 @@ function PromptEditor({ value, onClose, onSave }) {
         <div className="pm-row">
           <div className="pm-field pm-field-sm">
             <label>图标</label>
-            <input className="set-select" value={f.icon || ""} placeholder="⚡"
+            <input className="set-select" value={f.icon || ""} placeholder="输入图标"
               onChange={(e) => set("icon", e.target.value)} />
           </div>
           <div className="pm-field">

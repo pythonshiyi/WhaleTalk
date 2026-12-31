@@ -3,6 +3,7 @@ import { getStatus, openDir } from "../api.js";
 import { usePoll } from "../usePoll.js";
 import { FlashContext } from "./FlashToast.jsx";
 import { Icon } from "./icons.jsx";
+import { fmtDur } from "../timeFmt.js";
 
 import { silentWarn } from "../quiet.js";
 
@@ -91,11 +92,15 @@ export default function StatusBar({ mode, onSwitchMode, generating, generatingTe
       return undefined;
     }
     if (!genStartRef.current) genStartRef.current = Date.now();
-    const tick = () => setGenElapsed(Math.max(0, Math.floor((Date.now() - genStartRef.current) / 1000)));
+    const tick = () => setGenElapsed(Math.max(0, Date.now() - genStartRef.current));
     tick();
     const iv = setInterval(tick, 500);
     return () => clearInterval(iv);
   }, [generating]);
+
+  const activityTitle = generating && !flashText
+    ? [genElapsed > 0 ? `已用时 ${fmtDur(genElapsed)}` : "", tps > 0 ? `${tps} tok/s` : ""].filter(Boolean).join(" · ")
+    : "";
 
   const togglePanel = (name) => setPanel((p) => (p === name ? null : name));
 
@@ -104,18 +109,18 @@ export default function StatusBar({ mode, onSwitchMode, generating, generatingTe
       {/* ── 连接 · 模式 · 目录 ── */}
       <div className="st-zone st-zone-left">
         <span
-          className={`st-live ${status ? "st-live-on" : "st-live-off"}`}
-          role="img"
-          aria-label={status ? "服务连接正常" : "正在连接服务"}
-          title={status ? "服务连接正常" : "正在连接服务"}
-        >
-          <span className="st-live-dot" />
-        </span>
-        <span
           className={`st-mode ${isTask ? "st-mode-task" : "st-mode-dialog"}`}
           title={isTask ? "任务模式（在会话顶栏切换）" : "对话模式（在会话顶栏切换）"}
           aria-label={isTask ? "当前任务模式" : "当前对话模式"}
         >
+          <span
+            className={`st-live ${status ? "st-live-on" : "st-live-off"}`}
+            role="img"
+            aria-label={status ? "服务连接正常" : "正在连接服务"}
+            title={status ? "服务连接正常" : "正在连接服务"}
+          >
+            <span className="st-live-dot" />
+          </span>
           <Icon name={isTask ? "zap" : "message"} size={11} />
           {isTask ? "任务" : "对话"}
         </span>
@@ -145,11 +150,9 @@ export default function StatusBar({ mode, onSwitchMode, generating, generatingTe
       {/* ── 计量 / 生成态 ── */}
       <div className="st-zone st-zone-mid">
         {busy ? (
-          <span className={`st-activity ${flashText ? "is-flash" : "is-live"}`} role="status" aria-live="polite">
+          <span className={`st-activity ${flashText ? "is-flash" : "is-live"}`} role="status" aria-live="polite" title={activityTitle || undefined}>
             {!flashText && <span className="st-activity-spin" aria-hidden="true" />}
             <span className="st-activity-text">{flashText || generatingText}</span>
-            {generating && !flashText && genElapsed > 0 && <span className="st-tps">· {genElapsed}s</span>}
-            {generating && !flashText && tps > 0 && <span className="st-tps">⚡ {tps} tok/s</span>}
           </span>
         ) : (
           <div className="st-metrics">
@@ -169,15 +172,10 @@ export default function StatusBar({ mode, onSwitchMode, generating, generatingTe
               className={`st-metric ${panel === "usage" ? "is-open" : ""}`}
               onClick={() => togglePanel("usage")}
               aria-expanded={panel === "usage"}
-              title="累计用量明细"
+              title={`累计用量明细${status?.peak_hour ? " · 当前为高峰时段，计费高于空闲时段" : ""}`}
             >
               <Icon name="chart" size={11} /> Σ {fmtNum(totalTokens)}
             </button>
-            {status?.peak_hour && (
-              <span className="st-chip st-chip-warn" title="当前为高峰时段，计费高于空闲时段">
-                <Icon name="clock" size={11} /> 高峰
-              </span>
-            )}
           </div>
         )}
       </div>
@@ -271,7 +269,7 @@ export default function StatusBar({ mode, onSwitchMode, generating, generatingTe
       {panel === "trust" && trustPending && (
         <div className="st-pop st-trust-pop" role="dialog" aria-label="自我完整性" ref={popRef}>
           <div className="st-pop-head">
-            <b>🛡 自我完整性</b>
+            <b><Icon name="shield" size={13} /> 自我完整性</b>
             <button className="icon-btn" onClick={() => setPanel(null)} title="关闭" aria-label="关闭">
               <Icon name="x" size={13} />
             </button>

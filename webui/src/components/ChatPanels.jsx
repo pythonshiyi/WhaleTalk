@@ -16,7 +16,7 @@ function useEsc(open, onClose) {
   }, [open, onClose]);
 }
 
-// 📦 批量任务：多文件 + 指令模板 → 组装为一条批量指令塞入输入框
+// 批量任务：多文件 + 指令模板 → 组装为一条批量指令塞入输入框
 export function BatchPanel({ open, onClose, files, onFiles, tpl, onTpl, onDo }) {
   useEsc(open, onClose);
   if (!open) return null;
@@ -24,7 +24,7 @@ export function BatchPanel({ open, onClose, files, onFiles, tpl, onTpl, onDo }) 
     <div className="overlay-mask" onClick={onClose}>
       <div className="overlay-panel" onClick={(e) => e.stopPropagation()}>
         <div className="overlay-head">
-          <b>📦 批量任务</b>
+          <b>批量任务</b>
           <button className="icon-btn" onClick={onClose} title="关闭" aria-label="关闭">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
           </button>
@@ -43,7 +43,7 @@ export function BatchPanel({ open, onClose, files, onFiles, tpl, onTpl, onDo }) 
   );
 }
 
-// ⌨ 命令面板：Ctrl+K 唤起，输入即过滤命令列表 / 回车全局搜索
+// 命令面板：Ctrl+K 唤起，输入即过滤命令列表 / 回车全局搜索
 export function CmdPanel({
   open, onClose, query, onQuery, onSearch,
   onNewChat, onOpenSearch, onGoWorkbench, onOpenTimeline, onOpenVariants, onOpenFim, onOpenStar, onExport, onGoSettings,
@@ -111,7 +111,7 @@ export function CmdPanel({
   );
 }
 
-// 🕐 会话轨迹：全部消息一览，点击跳转
+// 会话轨迹：全部消息一览，点击跳转
 export function TimelinePanel({ open, onClose, msgs, onGoto }) {
   useEsc(open, onClose);
   if (!open) return null;
@@ -119,7 +119,7 @@ export function TimelinePanel({ open, onClose, msgs, onGoto }) {
     <div className="overlay-mask" onClick={onClose}>
       <div className="overlay-panel" onClick={(e) => e.stopPropagation()}>
         <div className="overlay-head">
-          <b>🕐 会话轨迹（{msgs.length} 条）</b>
+          <b>会话轨迹（{msgs.length} 条）</b>
           <button className="icon-btn" onClick={onClose} title="关闭" aria-label="关闭">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
           </button>
@@ -128,10 +128,10 @@ export function TimelinePanel({ open, onClose, msgs, onGoto }) {
           <div className="timeline">
             {msgs.map((m, i) => (
               <div key={i} className="tl-item" onClick={() => { onClose(); onGoto(i); }}>
-                <span className="tl-icon">{m.role === "user" ? "💬" : "🤖"}</span>
+                <span className="tl-icon"><Icon name={m.role === "user" ? "message" : "cpu"} size={14} /></span>
                 <span className="tl-role">{m.role === "user" ? "我" : "助手"}</span>
                 <span className="tl-text">
-                  {String(m.text || m.think || "").slice(0, 50) || (m.tools && m.tools.length ? `🔧 ${m.tools.length} 个工具调用` : "")}
+                  {String(m.text || m.think || "").slice(0, 50) || (m.tools && m.tools.length ? `${m.tools.length} 个工具调用` : "")}
                 </span>
                 <span className="gs-time">{m.time || ""}</span>
               </div>
@@ -144,7 +144,7 @@ export function TimelinePanel({ open, onClose, msgs, onGoto }) {
   );
 }
 
-// ✂ FIM 代码补全（Beta）：前后缀 → 补全结果，可一键插入输入框
+// FIM 代码补全（Beta）：前后缀 → 补全结果，可一键插入输入框
 export function FimPanel({ open, onClose, prompt, onPrompt, suffix, onSuffix, result, busy, onDo, onInsert }) {
   useEsc(open, onClose);
   if (!open) return null;
@@ -152,7 +152,7 @@ export function FimPanel({ open, onClose, prompt, onPrompt, suffix, onSuffix, re
     <div className="overlay-mask" onClick={onClose}>
       <div className="overlay-panel" onClick={(e) => e.stopPropagation()}>
         <div className="overlay-head">
-          <b>✂ FIM 代码补全（Beta）</b>
+          <b>FIM 代码补全（Beta）</b>
           <button className="icon-btn" onClick={onClose} title="关闭" aria-label="关闭">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
           </button>
@@ -180,7 +180,7 @@ export function FimPanel({ open, onClose, prompt, onPrompt, suffix, onSuffix, re
   );
 }
 
-// 🔄 回复变体：重新生成时旧回复自动存档，可浏览/恢复
+// 回复变体：重新生成时旧回复自动存档，可浏览/恢复
 export function VariantPanel({ open, onClose, variants, onRestore }) {
   useEsc(open, onClose);
   if (!open) return null;
@@ -188,7 +188,7 @@ export function VariantPanel({ open, onClose, variants, onRestore }) {
     <div className="overlay-mask" onClick={onClose}>
       <div className="overlay-panel" onClick={(e) => e.stopPropagation()}>
         <div className="overlay-head">
-          <b>🔄 回复变体（{variants.length} 版）</b>
+          <b>回复变体（{variants.length} 版）</b>
           <button className="icon-btn" onClick={onClose} title="关闭" aria-label="关闭">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
           </button>
@@ -208,7 +208,7 @@ export function VariantPanel({ open, onClose, variants, onRestore }) {
   );
 }
 
-// 🔍 全局搜索：跨全部会话搜消息 / 跨会话搜产物路径
+// 全局搜索：跨全部会话搜消息 / 跨会话搜产物路径
 export function SearchPanel({
   open, onClose, query, onQuery, type, onType, results, onResults, busy, onBusy, onSearch, onOpen,
 }) {
@@ -218,15 +218,15 @@ export function SearchPanel({
     <div className="overlay-mask" onClick={onClose}>
       <div className="overlay-panel" onClick={(e) => e.stopPropagation()}>
         <div className="overlay-head">
-          <b>🔍 全局搜索</b>
+          <b>全局搜索</b>
           <button className="icon-btn" onClick={onClose} title="关闭" aria-label="关闭">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
           </button>
         </div>
         <div className="overlay-body">
           <div className="global-search-bar">
-            <button className={`confirm-btn ${type === "message" ? "confirm-primary" : ""}`} onClick={() => { onType("message"); onResults([]); }}>💬 消息</button>
-            <button className={`confirm-btn ${type === "artifact" ? "confirm-primary" : ""}`} onClick={() => { onType("artifact"); onResults([]); }}>📦 产物</button>
+            <button className={`confirm-btn ${type === "message" ? "confirm-primary" : ""}`} onClick={() => { onType("message"); onResults([]); }}>消息</button>
+            <button className={`confirm-btn ${type === "artifact" ? "confirm-primary" : ""}`} onClick={() => { onType("artifact"); onResults([]); }}>产物</button>
             <input
               className="set-select set-combo"
               placeholder={type === "artifact" ? "跨会话搜产物文件路径…（回车搜索）" : "跨全部会话搜索…（回车搜索）"}
@@ -258,7 +258,7 @@ export function SearchPanel({
   );
 }
 
-// ⭐ 收藏与固定：查看/取消收藏与固定消息（压缩时固定内容保留进摘要）
+// 收藏与固定：查看/取消收藏与固定消息（压缩时固定内容保留进摘要）
 export function StarPanel({ open, onClose, msgs, onStar, onPin, onGoto }) {
   useEsc(open, onClose);
   if (!open) return null;
@@ -266,14 +266,14 @@ export function StarPanel({ open, onClose, msgs, onStar, onPin, onGoto }) {
     <div className="overlay-mask" onClick={onClose}>
       <div className="overlay-panel" onClick={(e) => e.stopPropagation()}>
         <div className="overlay-head">
-          <b>⭐ 收藏与固定</b>
+          <b>收藏与固定</b>
           <button className="icon-btn" onClick={onClose} title="关闭" aria-label="关闭">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
           </button>
         </div>
         <div className="overlay-body">
-          <div className="ctx-group-title">⭐ 已收藏消息（{msgs.filter((m) => m.starred).length}）</div>
-          {msgs.filter((m) => m.starred).length === 0 && <div className="empty-tip">暂无收藏——hover 消息点 ⭐</div>}
+          <div className="ctx-group-title">已收藏消息（{msgs.filter((m) => m.starred).length}）</div>
+          {msgs.filter((m) => m.starred).length === 0 && <div className="empty-tip">暂无收藏——hover 消息点 </div>}
           {msgs.map((m, i) => m.starred && (
             <div className="star-item" key={i} onClick={() => onGoto(i)}>
               <span className="star-role">{m.role === "user" ? "我" : "助手"}</span>
@@ -281,8 +281,8 @@ export function StarPanel({ open, onClose, msgs, onStar, onPin, onGoto }) {
               <button className="msg-op" onClick={(e) => { e.stopPropagation(); onStar(i); }}>取消</button>
             </div>
           ))}
-          <div className="ctx-group-title">📌 已固定消息（{msgs.filter((m) => m.pinned).length}，压缩时保留进摘要）</div>
-          {msgs.filter((m) => m.pinned).length === 0 && <div className="empty-tip">暂无固定——hover 消息点 📌</div>}
+          <div className="ctx-group-title">已固定消息（{msgs.filter((m) => m.pinned).length}，压缩时保留进摘要）</div>
+          {msgs.filter((m) => m.pinned).length === 0 && <div className="empty-tip">暂无固定——hover 消息点 </div>}
           {msgs.map((m, i) => m.pinned && (
             <div className="star-item" key={i} onClick={() => onGoto(i)}>
               <span className="star-role">{m.role === "user" ? "我" : "助手"}</span>

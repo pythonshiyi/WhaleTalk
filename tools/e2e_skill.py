@@ -180,11 +180,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             page.on("pageerror", lambda e: page_errors.append(str(e)))
             page.goto(srv.base + "/", wait_until="domcontentloaded")
             page.wait_for_selector("textarea", state="visible", timeout=30000)
+            page.locator(".ch-mode-btn").click()
             mode_btns = page.locator(".mode-switch .mode-btn")
             for i in range(mode_btns.count()):
                 if "任务" in (mode_btns.nth(i).inner_text() or ""):
                     mode_btns.nth(i).click()
                     break
+            page.keyboard.press("Escape")
             page.wait_for_timeout(600)
 
             variants = [PROMPT, PROMPT, PROMPT, VARIANT]

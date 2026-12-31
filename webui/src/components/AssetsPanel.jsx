@@ -7,22 +7,22 @@ import { silentWarn } from "../quiet.js";
 
 function fileIcon(name = "") {
   const ext = String(name).split(".").pop().toLowerCase();
-  if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return "🖼";
-  if (["xlsx", "xls", "csv"].includes(ext)) return "📊";
-  if (["docx", "doc"].includes(ext)) return "📄";
-  if (["pdf"].includes(ext)) return "📕";
-  if (["pptx", "ppt"].includes(ext)) return "📽";
-  if (["py", "js", "ts", "html", "css", "json"].includes(ext)) return "🧩";
-  if (["zip", "rar", "7z", "gz"].includes(ext)) return "🗜";
-  if (["mp3", "wav", "mp4", "mov"].includes(ext)) return "🎵";
-  if (["md", "txt", "log"].includes(ext)) return "📝";
-  return "📦";
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return "image";
+  if (["xlsx", "xls", "csv"].includes(ext)) return "table";
+  if (["docx", "doc"].includes(ext)) return "file";
+  if (["pdf"].includes(ext)) return "file";
+  if (["pptx", "ppt"].includes(ext)) return "layout";
+  if (["py", "js", "ts", "html", "css", "json"].includes(ext)) return "code";
+  if (["zip", "rar", "7z", "gz"].includes(ext)) return "package";
+  if (["mp3", "wav", "mp4", "mov"].includes(ext)) return "play";
+  if (["md", "txt", "log"].includes(ext)) return "file";
+  return "package";
 }
 
 function FileRow({ f, onOpenDir, onOpenFile, onFav, onPreview }) {
   return (
     <div className="asset-row" onDoubleClick={() => (f.is_dir ? onOpenDir(f.path) : onOpenFile(f.path))}>
-      <span className="asset-ic">{f.is_dir ? "📁" : fileIcon(f.name)}</span>
+      <span className="asset-ic"><Icon name={f.is_dir ? "folder" : fileIcon(f.name)} size={14} /></span>
       <button className="asset-name" onClick={() => (f.is_dir ? onOpenDir(f.path) : onOpenFile(f.path))} title={f.path || f.name}>
         {f.name || String(f.path || "").split(/[\\/]/).pop()}
       </button>
@@ -135,7 +135,7 @@ export default function AssetsPanel({ initialPath = "" }) {
   return (
     <div className="asset-panel">
       <div className="asset-bar">
-        <button className="msg-op" onClick={() => { setCurrent(""); setData(null); setQ(""); setHits(null); loadRoot(); }}>⌂ 工作区</button>
+        <button className="msg-op" onClick={() => { setCurrent(""); setData(null); setQ(""); setHits(null); loadRoot(); }}>工作区</button>
         {crumbs.map((c, i) => (
           <React.Fragment key={i}>
             <span className="asset-sep">/</span>

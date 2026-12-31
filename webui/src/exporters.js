@@ -57,10 +57,10 @@ h1{color:#38bdf8;font-size:22px}</style></head><body><h1>会话记录</h1><p sty
     const cls = m.role === "user" ? "user" : "assistant";
     parts.push(`<div class="msg ${cls}">`);
     if (m.role !== "user") {
-      if (m.think) parts.push(`<div class="think">🧠 ${esc(m.think)}</div>`);
+      if (m.think) parts.push(`<div class="think">${esc(m.think)}</div>`);
       if (m.tools) {
         for (const t of m.tools) {
-          parts.push(`<div class="tool">🔧 ${esc(t.tool)} ${esc(JSON.stringify(t.args || {}))}</div>`);
+          parts.push(`<div class="tool">${esc(t.tool)} ${esc(JSON.stringify(t.args || {}))}</div>`);
           if (t.result) parts.push(`<div class="tool">${esc(String(t.result).slice(0, 800))}</div>`);
         }
       }

@@ -135,7 +135,7 @@ export default function LivePage({ embedded = false }) {
 
       {err && <div className="empty-tip is-err">{err}</div>}
       <div className="empty-tip" style={{ marginBottom: 10 }}>
-        🧪 本地模拟版：当前用模拟弹幕 / 礼物验证导演、注意力与 HUD 链路，尚未接入抖音/B 站真实平台，也不会自动推流。
+        本地模拟版：当前用模拟弹幕 / 礼物验证导演、注意力与 HUD 链路，尚未接入抖音/B 站真实平台，也不会自动推流。
       </div>
 
       {/* ── OBS 地址 ── */}
@@ -177,7 +177,7 @@ export default function LivePage({ embedded = false }) {
         </div>
 
         <div className="live-stats">
-          <Stat label="今日打赏" value={`¥${(snap?.today_yuan || 0).toFixed(1)}`} accent="#6ee7b7" />
+          <Stat label="今日打赏" value={`¥${(snap?.today_yuan || 0).toFixed(1)}`} accent="var(--ok-text)" />
           <Stat label="距离吃饱" value={`¥${(snap?.remaining_yuan || 0).toFixed(1)}`} />
           <Stat label="礼物次数" value={snap?.gift_count || 0} />
           <Stat label="投喂人数" value={snap?.unique_givers || 0} />

@@ -1,5 +1,6 @@
 import React from "react";
 import { Icon } from "./icons.jsx";
+import { fmtDur } from "../timeFmt.js";
 
 // 各阶段的展示元数据：图标 / 色调 / 标题 / 兜底说明
 const PHASES = {
@@ -19,9 +20,7 @@ const PHASES = {
 const PLAN_NODES = ["理解目标", "拆解步骤", "编排依赖", "准备执行"];
 
 function fmtSecs(n) {
-  const s = Math.max(0, Math.floor(Number(n) || 0));
-  if (s < 60) return `${s}s`;
-  return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+  return fmtDur((Number(n) || 0) * 1000);
 }
 
 export default function ActivityStage({ stage, compact = false }) {
@@ -53,7 +52,7 @@ export default function ActivityStage({ stage, compact = false }) {
         <span className="act-title">{meta.title}</span>
         {sub && <span className="act-c-sub" title={meta.hint}>{sub}</span>}
         <span className="act-dots" aria-hidden="true"><i /><i /><i /></span>
-        <span className="act-time" title="当前阶段已耗时">⏱ {fmtSecs(secs)}</span>
+        <span className="act-time" title="当前阶段已耗时">{fmtSecs(secs)}</span>
       </div>
     );
   }
@@ -78,7 +77,7 @@ export default function ActivityStage({ stage, compact = false }) {
         <div className="act-row">
           <span className="act-title">{meta.title}</span>
           <span className="act-dots" aria-hidden="true"><i /><i /><i /></span>
-          <span className="act-time" title="当前阶段已耗时">⏱ {fmtSecs(secs)}</span>
+          <span className="act-time" title="当前阶段已耗时">{fmtSecs(secs)}</span>
         </div>
         <div className="act-sub">
           {(stage && stage.text && stage.text !== meta.title) ? stage.text : ""}

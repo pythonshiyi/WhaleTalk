@@ -181,7 +181,7 @@ export default function TasksPage({ onOpenSession, onRetry, embedded = false }) 
       {!data && !err && <SkeletonList rows={5} />}
       {data && jobs.length === 0 && (
         <EmptyState
-          icon="🗂"
+          icon="archive"
           title={query || onlyFailed || status ? "没有匹配的记录" : "还没有执行记录"}
           hint={query || onlyFailed || status ? "换个筛选条件看看" : "跑一次带工具的任务，结束后这里会出现一条记录"}
         />

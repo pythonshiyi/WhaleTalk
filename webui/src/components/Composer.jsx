@@ -293,7 +293,7 @@ const ComposerInner = React.forwardRef(function Composer({ busy, onSend, onStop,
             kind: isImage ? "image" : "file",
             url: previewUrl,
           }]);
-          if (r.note) toast("🖼 " + r.note);
+          if (r.note) toast("" + r.note);
         } else {
           if (previewUrl) URL.revokeObjectURL(previewUrl);
           toast("上传失败：" + file.name);
@@ -329,7 +329,7 @@ const ComposerInner = React.forwardRef(function Composer({ busy, onSend, onStop,
       pendingQueueRef.current.push({ text: v, atts: attachments, draftKey: draftKeyRef.current });
       setText("");
       clearAttachments();
-      toast("⏳ 当前任务仍在执行，消息已加入待发队列，完成后自动发送（如需中止请点停止按钮）");
+      toast("当前任务仍在执行，消息已加入待发队列，完成后自动发送（如需中止请点停止按钮）");
       return;
     }
     setText("");
