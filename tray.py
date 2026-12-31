@@ -1,14 +1,16 @@
-"""系统托盘（任务栏图标）控制器 —— 常驻入口的原生体验层。
+"""系统托盘（任务栏通知区图标）控制器 —— 常驻入口的原生体验层。
 
 职责：
-- 菜单构建（状态区 / 打开 / 开关 / 维护 / 退出），开关用 **勾选态**（checked）；
+- 图标状态：品牌图标 + 状态角标（ok 无角标 / busy 琥珀点 / attention 红底叹号），
+  状态变化时才切换图标，避免无谓重绘；
+- 菜单构建（状态区 / 打开 / 复制地址 / 开关 / 维护 / 退出），开关用 **勾选态**（checked）；
 - 动态状态：tooltip + 只读状态区，由注入的 status provider 定时刷新（默认 5s）；
 - 托盘气泡通知（复用 notify_on_done 开关）；
 - 配置读写一律经 `config_utils.mutable_config()`（绝不改共享只读配置对象）。
 
 解耦：状态与动作通过 provider/callback 注入，本模块**不 import api_server**，
 避免与 api_server 形成导入环（api_server 在需要通知时惰性 `import tray`）。
-纯函数（status_lines / tooltip_text / fmt_tokens）不依赖 pystray，可单测。
+纯函数（status_lines / tooltip_text / fmt_tokens / icon_state）不依赖 pystray，可单测。
 """
 import os
 import threading
@@ -16,10 +18,13 @@ import threading
 APP_NAME = "鲸语 WhaleTalk"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 _REFRESH_SECONDS = 5.0
+_ICON_STATES = ("ok", "busy", "attention")
 
 _STATUS_PROVIDER = None  # () -> dict（通常注入 api_server._status）
 _ICON = None             # pystray.Icon 实例（notify 用）
 _ICON_LOCK = threading.Lock()
+_TRAY_ICON_CACHE = {}
+_TRAY_ICON_CACHE_LOCK = threading.Lock()
 
 # 菜单是否正在显示：Windows 右键弹出菜单时 pystray 在线程里阻塞于 TrackPopupMenuEx，
 # 期间**不能**重建菜单——`update_menu()` 会 DestroyMenu 正在显示的原生 HMENU，
@@ -41,6 +46,41 @@ def fmt_tokens(n):
     return str(n)
 
 
+def _int_or_zero(value):
+    try:
+        return int(value or 0)
+    except Exception:
+        return 0
+
+
+def running_jobs(st):
+    """当前正在执行的生成/任务作业数（兼容 job_running 布尔与 running_jobs 计数）。"""
+    if not st:
+        return 0
+    n = _int_or_zero(st.get("running_jobs"))
+    if n <= 0 and st.get("job_running"):
+        n = 1
+    return max(0, n)
+
+
+def icon_state(st):
+    """托盘图标状态：attention（待确认/严重降级）> busy（处理中）> ok。"""
+    if not st:
+        return "ok"
+    tr = st.get("trust") if isinstance(st.get("trust"), dict) else {}
+    dg = st.get("degrade") if isinstance(st.get("degrade"), dict) else {}
+    if tr.get("state") == "unconfirmed" or _int_or_zero(dg.get("critical")) > 0 or st.get("error"):
+        return "attention"
+    if st.get("job_running") or running_jobs(st) > 0:
+        return "busy"
+    return "ok"
+
+
+def state_label(st):
+    """图标状态的中文短标签（用于菜单首行/提示）。"""
+    return {"attention": "需要确认", "busy": "处理中"}.get(icon_state(st), "运行中")
+
+
 def status_lines(st):
     """把状态快照转成托盘只读状态区的中文文本列表（空快照返回空列表）。"""
     if not st:
@@ -48,6 +88,13 @@ def status_lines(st):
     lines = []
     lines.append(("模式", "任务模式" if st.get("full_auto") else "对话模式"))
     lines.append(("模型", str(st.get("model") or "—")))
+    n_jobs = running_jobs(st)
+    if n_jobs:
+        lines.append(("任务", f"处理中 {n_jobs} 个"))
+    if st.get("privacy"):
+        lines.append(("隐私", "已开启"))
+    if st.get("cautious_mode"):
+        lines.append(("权限", "谨慎模式"))
     cost = float(st.get("monthly_cost") or 0.0)
     budget = float(st.get("monthly_budget") or 0.0)
     lines.append(("本月", f"¥{cost:.2f}" + (f" / ¥{budget:.0f}" if budget > 0 else "")))
@@ -66,9 +113,24 @@ def status_lines(st):
 
 
 def tooltip_text(st, port=None, version=None):
-    """托盘悬停提示：应用名 [v版本] · 运行中 · 端口 · 模型。"""
+    """托盘悬停提示：应用名 [v版本] · 运行中 · 任务/提醒 · 端口 · 模型。"""
     name = APP_NAME + (f" v{version}" if version else "")
     parts = [name, "运行中"]
+    if st:
+        state = icon_state(st)
+        if state == "attention":
+            bits = []
+            tr = st.get("trust") if isinstance(st.get("trust"), dict) else {}
+            if tr.get("state") == "unconfirmed":
+                n = _int_or_zero(tr.get("pending")) + _int_or_zero(tr.get("alerts"))
+                bits.append(f"待确认 {n} 项" if n else "待确认")
+            dg = st.get("degrade") if isinstance(st.get("degrade"), dict) else {}
+            if _int_or_zero(dg.get("critical")) > 0:
+                bits.append(f"降级 {dg.get('critical')} 项")
+            parts.append(" · ".join(bits) or "需要确认")
+        elif state == "busy":
+            n_jobs = running_jobs(st)
+            parts.append(f"处理中 {n_jobs} 个任务" if n_jobs else "处理中")
     if port:
         parts.append(f"127.0.0.1:{port}")
     if st and st.get("model"):
@@ -95,7 +157,7 @@ def menu_signature(port, version, st, toggles):
     toggles 为四个开关的当前布尔值元组（autostart / completion_sound /
     notify_on_done / silent_start）——它们也参与菜单渲染（勾选态）。
     """
-    parts = [f"p={port}", f"v={version}"]
+    parts = [f"p={port}", f"v={version}", "s=" + icon_state(st)]
     for label, val in status_lines(st):
         parts.append(f"{label}={val}")
     parts.append("t=" + "".join("1" if bool(x) else "0" for x in (toggles or ())))
@@ -165,26 +227,137 @@ def _cfg_set(key, value):
         return False
 
 
-def _icon_image():
-    """托盘图标：优先品牌 app.ico；缺失时退回手绘兜底。"""
+def _load_base_icon(size=64):
+    """读取品牌 app.ico 的指定尺寸帧；缺失时退回手绘兜底。"""
     try:
         from PIL import Image
         ico = os.path.join(BASE_DIR, "app.ico")
         if os.path.isfile(ico):
             img = Image.open(ico)
-            return img.convert("RGBA")
+            try:
+                ico_obj = getattr(img, "ico", None)
+                sizes = list(ico_obj.sizes()) if ico_obj is not None else []
+                if sizes:
+                    pick = min(sizes, key=lambda s: abs(int(s[0]) - int(size)))
+                    frame = ico_obj.getimage(pick)
+                    if frame.mode != "RGBA":
+                        frame = frame.convert("RGBA")
+                    if frame.size != (size, size):
+                        frame = frame.resize((size, size), Image.LANCZOS)
+                    return frame
+            # silent-except: 多帧 ICO 读取失败时退回整图缩放，保证托盘仍可用
+            except Exception:
+                pass
+            img = img.convert("RGBA")
+            if img.size != (size, size):
+                img = img.resize((size, size), Image.LANCZOS)
+            return img
+    # silent-except: 品牌 app.ico 缺失/损坏时退回手绘兜底图标，托盘仍可显示
     except Exception:
         pass
     try:
         from PIL import Image, ImageDraw
-        img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
-        d.ellipse([6, 14, 58, 56], fill=(14, 165, 233, 255))
-        d.ellipse([12, 20, 52, 50], fill=(56, 189, 248, 255))
-        d.arc([24, 30, 40, 48], start=200, end=340, fill=(255, 255, 255, 230), width=3)
+        k = size / 64.0
+        d.rounded_rectangle([2 * k, 2 * k, 62 * k, 62 * k], radius=14 * k, fill=(10, 31, 61, 255))
+        d.ellipse([10 * k, 18 * k, 58 * k, 54 * k], fill=(14, 165, 233, 255))
+        d.ellipse([16 * k, 22 * k, 52 * k, 48 * k], fill=(56, 189, 248, 255))
         return img
     except Exception:
         return None
+
+
+def _apply_tray_badge(img, state):
+    """在图标右下角叠加状态角标：busy=琥珀圆点，attention=红底白色叹号。"""
+    if img is None or state not in ("busy", "attention"):
+        return img
+    try:
+        from PIL import ImageDraw
+        out = img.copy()
+        d = ImageDraw.Draw(out)
+        size = int(out.size[0])
+        r = max(6, int(round(size * 0.20)))
+        cx = size - r - max(1, int(round(size * 0.04)))
+        cy = size - r - max(1, int(round(size * 0.04)))
+        ring = max(2, int(round(size * 0.045)))
+        d.ellipse([cx - r - ring, cy - r - ring, cx + r + ring, cy + r + ring], fill=(6, 18, 36, 255))
+        color = (245, 158, 11, 255) if state == "busy" else (239, 68, 68, 255)
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=color)
+        if state == "attention":
+            w = max(1, int(round(r * 0.24)))
+            d.rounded_rectangle([cx - w, cy - int(r * 0.62), cx + w, cy + int(r * 0.10)], radius=w, fill=(255, 255, 255, 255))
+            dr = max(2, int(round(r * 0.24)))
+            d.ellipse([cx - dr, cy + int(r * 0.28), cx + dr, cy + int(r * 0.28) + 2 * dr], fill=(255, 255, 255, 255))
+        else:
+            rr = max(2, int(round(r * 0.34)))
+            d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=(255, 255, 255, 255))
+        return out
+    except Exception:
+        return img
+
+
+def tray_icon_image(state="ok", size=64):
+    """返回带状态角标的托盘图标（带 mtime 缓存；无 Pillow 返回 None）。"""
+    st = state if state in _ICON_STATES else "ok"
+    ico = os.path.join(BASE_DIR, "app.ico")
+    try:
+        mtime = os.path.getmtime(ico)
+    except OSError:
+        mtime = 0
+    key = (st, int(size), mtime)
+    with _TRAY_ICON_CACHE_LOCK:
+        hit = _TRAY_ICON_CACHE.get(key)
+    if hit is not None:
+        return hit
+    img = _load_base_icon(size)
+    if img is None:
+        return None
+    img = _apply_tray_badge(img, st)
+    with _TRAY_ICON_CACHE_LOCK:
+        _TRAY_ICON_CACHE.clear()
+        _TRAY_ICON_CACHE[key] = img
+    return img
+
+
+def _icon_image():
+    """兼容旧调用：返回默认状态的托盘图标。"""
+    return tray_icon_image("ok")
+
+
+def _copy_text(text):
+    """复制文本到 Windows 剪贴板（无第三方依赖；失败返回 False）。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+        kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalLock.restype = wintypes.LPVOID
+        kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        user32.OpenClipboard.argtypes = [wintypes.HWND]
+        user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        user32.SetClipboardData.restype = wintypes.HANDLE
+        data = (str(text) + "\0").encode("utf-16-le")
+        if not user32.OpenClipboard(None):
+            return False
+        try:
+            user32.EmptyClipboard()
+            handle = kernel32.GlobalAlloc(0x0002, len(data))
+            if not handle:
+                return False
+            ptr = kernel32.GlobalLock(handle)
+            if not ptr:
+                return False
+            ctypes.memmove(ptr, data, len(data))
+            kernel32.GlobalUnlock(handle)
+            return bool(user32.SetClipboardData(13, handle))
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return False
 
 
 class TrayController:
@@ -197,7 +370,7 @@ class TrayController:
 
     def __init__(self, port, *, open_ui, open_workspace, open_data, open_log,
                  cleanup=None, check_update=None, about=None, quit_cb=None,
-                 apply_autostart=None, life_action=None):
+                 apply_autostart=None, life_action=None, create_shortcut=None):
         self.port = int(port)
         self.open_ui = open_ui
         self.open_workspace = open_workspace
@@ -209,10 +382,12 @@ class TrayController:
         self.quit_cb = quit_cb
         self.apply_autostart = apply_autostart
         self.life_action = life_action
+        self.create_shortcut = create_shortcut
         self._st = None
         self._icon = None
         self._stop = threading.Event()
         self._last_trust = None
+        self._last_state = None        # 上次图标状态：仅变化时切换图标
         self._last_sig = None          # 上次菜单指纹：仅变化时重建
         self._wake = threading.Event()  # 开关变更后请求立即刷新
         self.version = _app_version()
@@ -280,6 +455,17 @@ class TrayController:
             self._icon.title = tooltip_text(st, self.port, self.version)
         except Exception:
             pass
+        # 图标状态角标：仅状态变化时替换 image（ok / busy / attention）
+        state = icon_state(st)
+        if state != self._last_state:
+            img = tray_icon_image(state)
+            if img is not None:
+                try:
+                    self._icon.icon = img
+                # silent-except: 个别托盘后端不支持热替换图标时保留原图标，不中断状态刷新
+                except Exception:
+                    pass
+            self._last_state = state
         # 菜单：① 正在显示时绝不动（DestroyMenu 卡死）；② 内容未变不重建。
         if _MENU_OPEN.is_set():
             return
@@ -320,14 +506,21 @@ class TrayController:
         from pystray import Menu, MenuItem
         st = self._st
         items = []
-        # 状态区（只读）
+        # 状态区（只读）：首行随图标状态显示 运行中 / 处理中 / 需要确认
         ver = f" · v{self.version}" if self.version else ""
-        items.append(MenuItem(f"● 运行中 · 127.0.0.1:{self.port}{ver}", None))
+        state = icon_state(st)
+        head = f"● {state_label(st)}"
+        if state == "busy":
+            n_jobs = running_jobs(st)
+            if n_jobs:
+                head += f"（{n_jobs} 个任务）"
+        items.append(MenuItem(f"{head} · 127.0.0.1:{self.port}{ver}", None))
         for label, val in status_lines(st):
             items.append(MenuItem(f"{label}：{val}", None))
         items.append(Menu.SEPARATOR)
         # 打开
         items.append(MenuItem("打开界面", self._wrap(self.open_ui), default=True))
+        items.append(MenuItem("复制访问地址", self._on_copy_address))
         items.append(MenuItem("打开工作目录", self._wrap(self.open_workspace)))
         items.append(MenuItem("打开数据目录", self._wrap(self.open_data)))
         items.append(MenuItem("查看日志", self._wrap(self.open_log)))
@@ -349,6 +542,8 @@ class TrayController:
         items.append(MenuItem("静默启动（不弹浏览器）", self._on_toggle_silent, checked=self._checked("silent_start")))
         items.append(Menu.SEPARATOR)
         # 维护
+        if callable(self.create_shortcut):
+            items.append(MenuItem("创建/修复桌面快捷方式", self._wrap(self.create_shortcut)))
         if callable(self.cleanup):
             items.append(MenuItem("清理空闲进程", self._wrap(self.cleanup)))
         if callable(self.check_update):
@@ -358,6 +553,11 @@ class TrayController:
         items.append(Menu.SEPARATOR)
         items.append(MenuItem("退出", self._on_quit))
         return Menu(*items)
+
+    def _on_copy_address(self, icon, item):
+        url = f"http://127.0.0.1:{self.port}/"
+        if _copy_text(url):
+            notify(APP_NAME, "访问地址已复制：" + url)
 
     def _wrap_life(self, action):
         def _cb(icon, item):

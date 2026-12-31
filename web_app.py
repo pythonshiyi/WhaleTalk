@@ -1,13 +1,18 @@
 """鲸语 WhaleTalk · 唯一启动入口（纯 Web + 托盘常驻）。
 
 产品形态（v3.1 定版）：
-- 浏览器是唯一界面：本地 API（127.0.0.1:8745）同源服务前端，自动打开默认浏览器。
-- 本地 API 进程常驻后台：关浏览器标签页/浏览器不关服务；系统托盘提供「显示/退出」。
+- 浏览器是唯一界面：本地 API（127.0.0.1:8745）同源服务前端，优先用 Edge/Chrome
+  应用窗口（--app）打开，任务栏显示品牌 favicon 与页面标题；找不到时退回默认浏览器。
+- 本地 API 进程常驻后台：关浏览器标签页/浏览器不关服务；系统托盘提供状态角标、
+  快捷控制菜单与「打开界面/复制地址/退出」。
 - 托盘退出 = 停止服务 + 退出进程（不再有 pywebview 原生窗口，desktop.py 已废弃）。
 
 原生软件体验：
+- 品牌图标：app.ico / favicon.svg / PWA 图标同源母版（assets/brand/ 与
+  tools/generate_brand_icons.py），桌面/任务栏/标签页/托盘视觉统一
 - 桌面图标 + 开始菜单快捷方式（首次运行自动创建，--install-shortcuts 强制重建）
-- 托盘菜单：打开界面 / 开机自启开关 / 完成提示音开关 / 桌面快捷方式 / 服务信息 / 退出
+- 托盘图标状态角标（ok / busy / attention）+ 菜单：打开界面 / 复制访问地址 /
+  开机自启 / 提示音 / 通知 / 桌面快捷方式 / 检查更新 / 退出
 - 单实例：重复启动（exe/脚本）只打开浏览器，不重复起服务
 - minimize_to_tray 开启时静默进托盘（不自动弹浏览器），托盘「打开界面」随时进入
 - 开机自启：注册 HKCU Run（源码=pythonw 无窗 / 打包=exe 自身）
@@ -215,10 +220,64 @@ def _hide_console():
         pass
 
 
+def _find_app_browser():
+    """查找支持 --app 应用窗口模式的 Chromium 浏览器（Edge 优先，其次 Chrome）。
+
+    WHALETALK_BROWSER_MODE=tab 时强制退回默认浏览器标签页。
+    """
+    try:
+        if os.environ.get("WHALETALK_BROWSER_MODE", "").strip().lower() in ("tab", "browser", "default"):
+            return ""
+        import shutil
+        candidates = []
+        if os.name == "nt":
+            pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+            pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+            local = os.environ.get("LOCALAPPDATA", "")
+            candidates += [
+                os.path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+                os.path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+                os.path.join(local, "Microsoft", "Edge", "Application", "msedge.exe"),
+                os.path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+                os.path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+                os.path.join(local, "Google", "Chrome", "Application", "chrome.exe"),
+            ]
+            for name in ("msedge", "chrome"):
+                found = shutil.which(name)
+                if found:
+                    candidates.append(found)
+        for path in candidates:
+            if path and os.path.isfile(path):
+                return path
+    # silent-except: 浏览器路径探测失败时返回空串，由 _open_browser 回退默认浏览器
+    except Exception:
+        pass
+    return ""
+
+
 def _open_browser(port):
+    """打开鲸语界面：优先 Edge/Chrome 应用窗口（独立任务栏图标），失败退回默认浏览器。"""
+    url = f"http://127.0.0.1:{port}/"
+    try:
+        exe = _find_app_browser()
+        if exe:
+            import subprocess
+            flags = 0
+            if os.name == "nt":
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen(
+                [exe, f"--app={url}", "--window-size=1440,920", "--no-first-run",
+                 "--disable-features=Translate"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=flags,
+            )
+            return
+    # silent-except: 应用窗口启动失败（路径/权限变化）时退回默认浏览器标签页
+    except Exception:
+        pass
     try:
         import webbrowser
-        webbrowser.open(f"http://127.0.0.1:{port}/")
+        webbrowser.open(url)
     except Exception:
         pass
 
@@ -369,6 +428,25 @@ def _start_tray(port, stop_cb):
         except Exception:
             pass
 
+    def _make_shortcuts():
+        if _create_shortcuts():
+            tray_mod.notify(APP_NAME, "已创建/修复桌面与开始菜单快捷方式")
+        else:
+            tray_mod.notify(APP_NAME, "快捷方式创建失败（请查看启动日志）")
+
+    def _tray_status():
+        """托盘状态源：在 _status() 基础上补充正在运行的生成/任务作业数。"""
+        st = dict(api_server._status() or {})
+        try:
+            jobs = list(api_server._CHAT_JOBS.values())
+            running = sum(1 for j in jobs if getattr(j, "status", "") == "running")
+            st["running_jobs"] = running
+            st["job_running"] = running > 0
+        # silent-except: 作业表读取失败时托盘退化为仅显示基础状态，不影响菜单
+        except Exception:
+            pass
+        return st
+
     ctl = tray_mod.TrayController(
         port,
         open_ui=lambda: _open_browser(port),
@@ -380,9 +458,11 @@ def _start_tray(port, stop_cb):
         about=_about,
         quit_cb=stop_cb,
         apply_autostart=lambda v: api_server._apply_autostart(v),
+        create_shortcut=_make_shortcuts,
     )
     try:
-        tray_mod.set_status_provider(api_server._status)
+        tray_mod.set_status_provider(_tray_status)
+    # silent-except: 状态提供器接线失败不阻断托盘启动（退化为空状态，菜单仍可用）
     except Exception:
         pass
     threading.Thread(target=ctl.run, daemon=True).start()

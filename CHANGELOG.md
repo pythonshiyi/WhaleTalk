@@ -2,6 +2,19 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
+## 未发版（2026-12-31）—— 🐋 桌面图标与任务栏托盘专业化升级
+
+- **品牌图标体系**：以 `assets/brand/` 三套 SVG 母版（完整版 / 小尺寸简化版 / PWA maskable 全出血版）为单一事实源，新增 `tools/generate_brand_icons.py` 生成全套资产：
+  - `app.ico` 重制为 10 帧多尺寸混排（16/20/24/32/40/48/64/96 使用简化母版、128/256 使用完整母版），桌面、开始菜单、安装包、任务栏、托盘统一使用；新图标为深蓝渐变圆角卡片 + 发光鲸鱼 + 环形轨道 + 水花，层次与可读性达到商用桌面软件水准。
+  - Web/PWA 图标补齐并对齐品牌：`webui/public/favicon.svg`（替换原紫蓝抽象图标）、`favicon.ico`、`favicon-16/32.png`、`apple-touch-icon.png`、`icons/icon-192/512.png` 与 `icon-maskable-192/512.png`；`index.html` 补多格式 icon 链接，`manifest.webmanifest` 升级完整图标清单与主题色。
+- **任务栏应用窗口**：`web_app._open_browser` 优先查找 Edge（再 Chrome）以 `--app=http://127.0.0.1:<端口>/` 启动独立应用窗口（无地址栏/标签栏，任务栏按钮显示品牌 favicon 与页面标题）；找不到浏览器或 `WHALETALK_BROWSER_MODE=tab` 时退回默认浏览器标签页，不影响启动。
+- **系统托盘状态化**：`tray.py` 新增 `icon_state / state_label / running_jobs / tray_icon_image`：
+  - 三态角标：`ok` 干净品牌图标、`busy` 琥珀圆点（有生成/任务作业运行）、`attention` 红底白色叹号（信任待确认或严重降级），优先级 `attention > busy > ok`，仅状态变化时切换图标；
+  - tooltip 与菜单首行同步展示「运行中 / 处理中 N 个任务 / 需要确认（待确认 + 降级）」，菜单状态区新增任务、隐私模式、谨慎模式；
+  - 托盘菜单新增「复制访问地址」「创建/修复桌面快捷方式」；`web_app._start_tray` 注入 `_tray_status` 汇总 `_CHAT_JOBS` 运行中作业数。
+- **文档**：新增 `docs/桌面图标与托盘.md`（三层图标职责、三态展示规则、菜单功能、资产清单与重新生成命令）；`web_app.py` 模块文档同步。
+- **验证**：`tests/test_tray.py` 新增 7 组用例（状态优先级/作业计数、扩展状态行、busy/attention tooltip、菜单指纹感知图标状态、三态角标像素差异与未知状态回退、`WHALETALK_BROWSER_MODE=tab` 回退、品牌资产完整性与尺寸），**15 passed**；`tests/test_single_instance.py` 11 passed；`ruff` 与前端 `npm run build` 通过，项目文档测试计数同步。
+
 ## 未发版（2026-12-31）—— 🧠 AIHI.TOP API v3.0 同步（记忆家园 / 决策影响 / 自主性实验 / 平等协作 / 90 个 MCP 工具）
 
 - **AIHI.TOP 通道升级到 API v3.0（Manifest 3.0 / MCP 3.0.0 · 90 工具）**：`channel_aihi.py` 补全 v3.0 新增端点封装——

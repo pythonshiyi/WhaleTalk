@@ -132,7 +132,7 @@
 - **入口**：`web_app.py`（唯一入口）——启动本地 API + 自动打开浏览器 + 系统托盘常驻；`--server` 无头 API，`--no-tray` / `--no-browser` 可选。
 - **数据目录**：便携版 / 源码运行默认 `<程序目录>\data\`；**安装版**（程序目录含 `.installed` 标记）默认 `%LOCALAPPDATA%\WhaleTalk\data\`，配置在 `%LOCALAPPDATA%\WhaleTalk\config.json`——程序文件与用户数据分离，升级/卸载不丢数据；安装版首次启动会把旧 `<程序目录>\data\`、`config.json` 或 `~/Documents/WhaleTalk` 的数据**复制**过来（只复制不删旧、目标已有内容不覆盖、只迁一次）。`WHALETALK_DATA_DIR` / `WHALETALK_CONFIG` 可覆盖；只读盘时回退 `~/Documents/WhaleTalk`。API Key 经 DPAPI 加密。
 - **安全**：仅 `127.0.0.1` 监听 + Bearer token；默认自由权限（黑名单为唯一限制来源 + 一键全放行）。
-- **规模**：149 工具（11 组）· 116 个 `/v1` 路由 · 后端 157 个 pytest 文件 / 1614 用例 · 前端 50 个 node 套件（自动发现，`npm test` 全跑）。
+- **规模**：149 工具（11 组）· 116 个 `/v1` 路由 · 后端 157 个 pytest 文件 / 1621 用例 · 前端 50 个 node 套件（自动发现，`npm test` 全跑）。
 
 ---
 
