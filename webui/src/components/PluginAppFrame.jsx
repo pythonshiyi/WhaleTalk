@@ -55,6 +55,58 @@ export default function PluginAppFrame({ plugin, active, onClose }) {
     return () => window.removeEventListener("whaletalk:plugin-command", onCmd);
   }, []);
 
+  // 后端 → 插件界面事件：轮询 /v1/plugins/ui-events（host.ui.emit / host.event 推送），
+  // 以 whale:event 帧转给 iframe；首次 since=-1 只对齐游标，不回放历史。
+  const cursorRef = React.useRef(null);
+  React.useEffect(() => {
+    let alive = true;
+    let timer = null;
+    const tick = async () => {
+      const cur = pluginRef.current || {};
+      const pid = String(cur.id || "");
+      if (!pid) {
+        if (alive) timer = setTimeout(tick, 1200);
+        return;
+      }
+      try {
+        const since = cursorRef.current == null ? -1 : cursorRef.current;
+        const r = await api.pluginUiEvents(pid, since);
+        if (!alive) return;
+        const w = frameRef.current && frameRef.current.contentWindow;
+        for (const ev of (r && r.events) || []) {
+          if (!ev) continue;
+          if (w) {
+            try {
+              w.postMessage({ type: "whale:event", event: String(ev.event || ""), data: ev.data ?? null }, "*");
+            } catch { /* iframe 已关闭 */ }
+          }
+        }
+        if (r && r.cursor != null && Number.isFinite(Number(r.cursor))) cursorRef.current = Number(r.cursor);
+      } catch { /* 后端暂不可用时下一轮再试 */ }
+      if (alive) timer = setTimeout(tick, 800);
+    };
+    tick();
+    return () => { alive = false; if (timer) clearTimeout(timer); };
+  }, []);
+
+  // 宿主 → 插件界面事件（window CustomEvent "whaletalk:plugin-event" {pluginId,event,data}）
+  React.useEffect(() => {
+    const onEvt = (ev) => {
+      const d = ev && ev.detail;
+      if (!d) return;
+      const cur = pluginRef.current || {};
+      const target = String(d.pluginId || "");
+      if (target && target !== String(cur.id || "")) return;
+      const w = frameRef.current && frameRef.current.contentWindow;
+      if (!w) return;
+      try {
+        w.postMessage({ type: "whale:event", event: String(d.event || ""), data: d.data ?? null }, "*");
+      } catch { /* iframe 已关闭 */ }
+    };
+    window.addEventListener("whaletalk:plugin-event", onEvt);
+    return () => window.removeEventListener("whaletalk:plugin-event", onEvt);
+  }, []);
+
   React.useEffect(() => {
     const onMessage = async (ev) => {
       const win = frameRef.current && frameRef.current.contentWindow;
@@ -104,6 +156,38 @@ export default function PluginAppFrame({ plugin, active, onClose }) {
           reply(true, String((r && r.content) || ""));
           return;
         }
+        if (method === "chat.stream") {
+          if (cur.permissions && cur.permissions.ai === false) throw new Error("插件未开启 AI/对话权限");
+          const prompt = String(params.prompt || "").trim();
+          if (!prompt) throw new Error("prompt 不能为空");
+          const opts = (params.options && typeof params.options === "object") ? params.options : {};
+          const messages = [];
+          if (opts.system) messages.push({ role: "system", content: String(opts.system) });
+          messages.push({ role: "user", content: prompt });
+          const push = (event, data) => {
+            try { win.postMessage({ type: "whale:stream", id, event, data }, "*"); } catch { /* iframe 已关闭 */ }
+          };
+          let text = "";
+          await api.streamChat({
+            messages,
+            mode: opts.mode || "task",
+            thinking: opts.thinking,
+            toolsEnabled: opts.tools_enabled,
+            web_search: opts.web_search,
+            quiet_mode: opts.quiet_mode,
+            model: opts.model,
+            maxToolRounds: opts.max_tool_rounds != null ? opts.max_tool_rounds : opts.maxToolRounds,
+          }, {
+            onReasoning: (t) => push("reasoning", String(t || "")),
+            onContent: (t) => { const s = String(t || ""); text += s; push("content", s); },
+            onTool: (ev) => push("tool", ev),
+            onStage: (ev) => push("stage", ev),
+            onNotice: (ev) => push("notice", ev),
+            onError: (msg) => push("error", String(msg || "")),
+          });
+          reply(true, text);
+          return;
+        }
         if (method === "ai.complete") {
           if (cur.permissions && cur.permissions.ai === false) throw new Error("插件未开启 AI/对话权限");
           const opts = (params.options && typeof params.options === "object") ? params.options : {};
@@ -143,6 +227,12 @@ export default function PluginAppFrame({ plugin, active, onClose }) {
           }, { timeout });
           if (r && r.ok === false) throw new Error(String(r.error || "插件调用失败"));
           reply(true, r ? (r.result === undefined ? "" : r.result) : "");
+          return;
+        }
+        if (method === "jobs.list") {
+          const r = await api.pluginAction({ plugin_id: cur.id, action: "jobs", limit: Number(params.limit) || 20 });
+          if (r && r.ok === false) throw new Error(String(r.error || "读取任务失败"));
+          reply(true, { ok: true, jobs: (r && r.jobs) || [] });
           return;
         }
         if (method === "editor.send_to_chat") {

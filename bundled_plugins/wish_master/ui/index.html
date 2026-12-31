@@ -369,8 +369,14 @@
     return lines.join("\n").trim();
   }
 
+  var jobWatchOff = [];
+  function stopJobWatch() {
+    jobWatchOff.forEach(function (off) { try { off(); } catch (e) {} });
+    jobWatchOff = [];
+  }
   function stopPolling() {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    stopJobWatch();
   }
   function releaseBusy() {
     busy = false;
@@ -414,53 +420,86 @@
 
   function pollJob(jobId, startedAt, fallbackSteps) {
     stopPolling();
-    var tick = function () {
-      if (!busy || currentJobId !== jobId) return;
-      invoke("__job_status", { job_id: jobId }).then(function (res) {
-        if (!busy || currentJobId !== jobId) return;
-        var job = res && res.job;
-        if (!job) {
-          releaseBusy();
-          currentJobId = "";
-          var lost = "任务状态丢失，请重试";
-          setStatus(lost, "err");
-          render({ ok: false, error: lost });
-          return;
-        }
-        if ((!job.steps || !job.steps.length) && fallbackSteps && fallbackSteps.length) {
-          job.steps = fallbackSteps.map(function (name, idx) {
-            var p = Number(job.progress) || 0;
-            return { name: name, status: idx < p ? "done" : (idx === p ? "running" : "pending"), detail: "" };
-          });
-        }
-        renderJob(job, Math.floor((Date.now() - startedAt) / 1000));
-        if (job.running) {
-          pollTimer = setTimeout(tick, 350);
-          return;
-        }
-        releaseBusy();
+    var settled = false;
+    var apply = function (job) {
+      if (!busy || currentJobId !== jobId || settled) return;
+      if (!job) {
+        settled = true;
         currentJobId = "";
-        if (job.error) {
-          var emsg = "生成失败：" + job.error;
-          setStatus(emsg, "err");
-          render({ ok: false, error: job.error });
-          return;
+        releaseBusy();
+        var lost = "任务状态丢失，请重试";
+        setStatus(lost, "err");
+        render({ ok: false, error: lost });
+        return;
+      }
+      if ((!job.steps || !job.steps.length) && fallbackSteps && fallbackSteps.length) {
+        job.steps = fallbackSteps.map(function (name, idx) {
+          var p = Number(job.progress) || 0;
+          return { name: name, status: idx < p ? "done" : (idx === p ? "running" : "pending"), detail: "" };
+        });
+      }
+      renderJob(job, Math.floor((Date.now() - startedAt) / 1000));
+      if (job.running) return;
+      settled = true;
+      currentJobId = "";
+      releaseBusy();
+      if (job.error) {
+        var emsg = "生成失败：" + job.error;
+        setStatus(emsg, "err");
+        render({ ok: false, error: job.error });
+        return;
+      }
+      var result = coerceObject(job.result);
+      if (!result || typeof result !== "object" || result.ok === false) {
+        var rmsg = (result && result.error) || "生成结果为空";
+        setStatus(rmsg, "err");
+        render({ ok: false, error: rmsg });
+        return;
+      }
+      var sec = Number(job.elapsed_s) > 0 ? "（" + Number(job.elapsed_s).toFixed(1) + "s）" : "";
+      setStatus(result.degraded ? "已生成（降级模式）" + sec : "已生成 ✓" + sec, result.degraded ? "" : "ok");
+      render(result);
+      loadHistory();
+    };
+    // 优先：订阅基座自动推送的 job.progress / job.done 事件（实时流式进度）
+    if (window.whale && typeof window.whale.on === "function") {
+      var lastEvent = Date.now();
+      var onEv = function (ev) {
+        lastEvent = Date.now();
+        if (ev && ev.job && ev.job.id === jobId) apply(ev.job);
+      };
+      jobWatchOff.push(window.whale.on("job.progress", onEv));
+      jobWatchOff.push(window.whale.on("job.done", onEv));
+      // 初始状态兜底（任务可能在监听前已完成）
+      invoke("__job_status", { job_id: jobId }).then(function (res) {
+        if (res && res.job) apply(res.job);
+      }).catch(function () {});
+      // 极旧宿主不发事件时的安全网：仅在超过 1.5s 无事件时补拉一次状态
+      var beat = 0;
+      var pull = function () {
+        if (!busy || currentJobId !== jobId || settled) return;
+        beat += 1;
+        if (Date.now() - lastEvent > 1500 && beat % 2 === 0) {
+          invoke("__job_status", { job_id: jobId }).then(function (res) {
+            if (res && res.job) apply(res.job);
+          }).catch(function () {});
         }
-        var result = coerceObject(job.result);
-        if (!result || typeof result !== "object" || result.ok === false) {
-          var rmsg = (result && result.error) || "生成结果为空";
-          setStatus(rmsg, "err");
-          render({ ok: false, error: rmsg });
-          return;
-        }
-        var sec = Number(job.elapsed_s) > 0 ? "（" + Number(job.elapsed_s).toFixed(1) + "s）" : "";
-        setStatus(result.degraded ? "已生成（降级模式）" + sec : "已生成 ✓" + sec, result.degraded ? "" : "ok");
-        render(result);
-        loadHistory();
+        pollTimer = setTimeout(pull, 800);
+      };
+      pollTimer = setTimeout(pull, 800);
+      return;
+    }
+    // 回退：旧宿主无事件推送时轮询
+    var tick = function () {
+      if (!busy || currentJobId !== jobId || settled) return;
+      invoke("__job_status", { job_id: jobId }).then(function (res) {
+        apply(res && res.job);
+        if (!settled && busy && currentJobId === jobId) pollTimer = setTimeout(tick, 350);
       }).catch(function (err) {
         if (!busy || currentJobId !== jobId) return;
-        releaseBusy();
+        settled = true;
         currentJobId = "";
+        releaseBusy();
         var msg = "调用失败：" + (err && err.message ? err.message : err);
         setStatus(msg, "err");
         render({ ok: false, error: msg });

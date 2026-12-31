@@ -4521,7 +4521,7 @@ def _env_int(name, default):
         return default
 
 
-MAX_TOOL_ROUNDS = _env_int("MAX_TOOL_ROUNDS", 24)          # 0 = 不限轮数；默认 24 轮防无限碎片循环
+MAX_TOOL_ROUNDS = _env_int("MAX_TOOL_ROUNDS", 0)           # 0 = 不限轮数（默认）；仅在调用方未显式传 max_tool_rounds 时生效
 TOOL_HISTORY_SOFT_CHARS = _env_int("TOOL_HISTORY_SOFT_CHARS", 0)  # 工具循环上下文压缩软阈值（字符）；0 = 不压缩（默认）
 TASK_TIME_BUDGET = _env_int("TASK_TIME_BUDGET", 0)        # 单任务墙钟软预算（秒）；0 = 关闭（默认）
 MAX_EMPTY_RETRIES = _env_int("MAX_EMPTY_RETRIES", 2)
@@ -4533,9 +4533,6 @@ MAX_SAME_TOOL_REPEATS = _env_int("MAX_SAME_TOOL_REPEATS", 3)
 MAX_LOOP_GUARD_TRIPS = _env_int("MAX_LOOP_GUARD_TRIPS", 3)
 MAX_PLAN_REJECTIONS = _env_int("MAX_PLAN_REJECTIONS", 3)      # 0 = 不限
 _RESULT_INTO_CONTEXT_MAX = _env_int("RESULT_INTO_CONTEXT_MAX", 0)  # 0 = 不落盘/不截断（默认）；>0 时超限落盘保留路径
-# 停止后等待已提交工具结果的宽限期：副作用已发生的工具（发信/写文件/启进程）
-# 要拿到真实结果写回历史，模型下轮才不会重试造成重复执行
-_STOP_TOOL_GRACE_S = 1.5
 # 工具执行总超时（秒）：0 = 不限（默认）。>0 时防止个别无内部超时的工具把整轮生成永久卡死。
 _TOOL_TOTAL_TIMEOUT = _env_int("TOOL_TOTAL_TIMEOUT", 0)
 
@@ -6090,7 +6087,7 @@ class DeepSeekClient:
                 progress_notice = progress_guard.check(tool_calls)
                 tool_notice = (loop_notice or "") + (progress_notice or "")
 
-                # 执行本轮工具（chat/tools.py：交互串行 / 其余并行 / 总超时 / 停止宽限）
+                # 执行本轮工具（chat/tools.py：交互串行 / 其余并行 / 总超时 / 停止时等已提交工具收完真实结果）
                 exec_results = run_tool_batch(
                     tool_calls, client=self, stop_event=stop_event,
                     on_tool=on_tool, on_tool_duration=on_tool_duration,

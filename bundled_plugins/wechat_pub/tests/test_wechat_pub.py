@@ -1201,3 +1201,600 @@ def test_normalize_image_for_wechat(m, tmp_path):
     assert len(big) > 1024 * 1024
     out2, name2 = m.wx_import.normalize_image_for_wechat(big, "big.png")
     assert name2.endswith(".jpg") and len(out2) <= 1024 * 1024 and out2[:3] == b"\xff\xd8\xff"
+
+
+# ── v3.7 基座适配：health / 剪贴板导入 / 发布通知 ─────────────────────
+
+def test_health_and_base_adaptation_manifest_ui(m):
+    r = m.action_health(None, {})
+    assert r["ok"] is True and r["plugin"] == "wechat_pub"
+    assert r["version"] == m.VERSION == "4.1.0"
+    for feat in ("desktop_notify", "clipboard_import", "selftest", "async_jobs", "publish_watch",
+                 "compat_preflight", "theme_editor", "component_blocks", "inline_ai_stream",
+                 "multi_account", "draft_merge", "publish_queue", "multi_platform", "metrics_dashboard"):
+        assert feat in r["features"], feat
+    import json as _json
+    man = _json.load(open(os.path.join(PLUGIN_DIR, "plugin.json"), encoding="utf-8"))
+    assert man["version"] == "4.1.0" and man["selftest"]["action"] == "health"
+    assert man["permissions"]["ai"] is True
+    assert "notify_on_publish" in man["config_schema"]["properties"]
+    ui_html = open(os.path.join(PLUGIN_DIR, "ui", "index.html"), encoding="utf-8").read()
+    ui_js = open(os.path.join(PLUGIN_DIR, "ui", "app.js"), encoding="utf-8").read()
+    for token in ("btnImportClip", "剪贴板导入"):
+        assert token in ui_html, token
+    for token in ("doImportClipboard", "import_clipboard", "btnImportClip"):
+        assert token in ui_js, token
+
+
+def test_import_clipboard_from_host_service(m):
+    class _Ctx:
+        def __init__(self, text):
+            self.text = text
+            self.logs = []
+
+        def clipboard_get(self):
+            return self.text
+
+        def log(self, msg, level="info"):
+            self.logs.append(msg)
+
+    ctx = _Ctx("# 剪贴板标题\n\n这是从系统剪贴板导入的正文内容，用于验证新宿主服务。")
+    r = m.action_import_clipboard(ctx, {"filename": "clip.md"})
+    assert r["ok"] is True and r["chars"] > 10
+    art = r["article"]
+    assert art["title"] and "剪贴板" in str(art["title"])
+    assert any(h.get("action") == "剪贴板导入" for h in art.get("history") or []), art.get("history")
+
+    assert m.action_import_clipboard(_Ctx("   "), {})["ok"] is False
+    assert m.action_import_clipboard(None, {})["ok"] is False
+
+
+def test_publish_success_sends_desktop_notify(m, monkeypatch):
+    class _Ctx:
+        def __init__(self):
+            self.notified = []
+
+        def notify(self, text, title=""):
+            self.notified.append((title, text))
+            return True
+
+        def log(self, *a, **k):
+            return None
+
+    art = m._new_article({"title": "发布通知测试", "content": "这是一段足够长的正文，用于发布通知测试。"})
+    art["media_id"] = "mid_test"
+    art["thumb_media_id"] = "tid_test"
+    art["dirty"] = False
+    monkeypatch.setattr(m, "_preflight", lambda a, s, for_publish=False: {"ok": True, "errors": [], "warnings": []})
+    calls = []
+
+    def fake_wx(path, method="POST", **kw):
+        calls.append((path, kw.get("body")))
+        if path == "/cgi-bin/freepublish/submit":
+            return {"publish_id": "pub_test_1"}
+        raise AssertionError("unexpected wx call " + str(path))
+
+    monkeypatch.setattr(m, "_wx_call", fake_wx)
+    s = m._load_settings()
+    s["notify_on_publish"] = True
+    ctx = _Ctx()
+    r = m._do_publish(ctx, art, s, confirm=True)
+    assert r["ok"] is True and r["publish_id"] == "pub_test_1"
+    assert ctx.notified and ctx.notified[-1][0] == "公众号排版与发布"
+    assert "已提交发布" in ctx.notified[-1][1]
+
+    art2 = m._new_article({"title": "不通知测试", "content": "这是一段足够长的正文，用于关闭通知测试。"})
+    art2["media_id"] = "mid_test2"
+    art2["thumb_media_id"] = "tid_test2"
+    art2["dirty"] = False
+    s2 = dict(s)
+    s2["notify_on_publish"] = False
+    ctx2 = _Ctx()
+    r2 = m._do_publish(ctx2, art2, s2, confirm=True)
+    assert r2["ok"] is True and ctx2.notified == []
+
+
+# ── v4.0：P0/P1 升级（兼容体检 / 主题编辑 / 组件块 / 异步任务 / 发布跟踪 / 多账号 / 冲突合并）──
+
+class _RecordingJob:
+    id = "job_test"
+
+    def __init__(self):
+        self.updates = []
+        self.result = None
+        self.checks = 0
+
+    def update(self, **kw):
+        self.updates.append(kw)
+
+    def check_cancelled(self):
+        self.checks += 1
+
+
+class _JobCtx:
+    plugin_id = "wechat_pub"
+
+    def __init__(self):
+        self.jobs = []
+        self.last_job = None
+        self.ui_events = []
+        self.notifications = []
+
+    def log(self, *a, **k):
+        return None
+
+    def start_job(self, kind, fn, meta=None, resume_action=None):
+        job = _RecordingJob()
+        job.kind = kind
+        job.meta = meta
+        job.resume_action = resume_action
+        self.jobs.append(job)
+        self.last_job = job
+        job.result = fn(job)
+        return job
+
+    def ui_emit(self, event, data=None):
+        self.ui_events.append((str(event), dict(data or {})))
+        return True
+
+    def notify(self, text, title=""):
+        self.notifications.append((title, str(text)))
+        return True
+
+
+def test_compat_preflight_checks_styles_compliance_and_cover_size(m, tmp_path):
+    from PIL import Image
+    s = m._load_settings()
+    img = Image.new("RGB", (300, 300), (10, 20, 30))
+    img.save(os.path.join(m._workspace_dir(), "small_cover_check.png"))
+    art = {
+        "title": "全网最低价的绝对首选产品",
+        "digest": "关注即可领取，转发抽奖",
+        "content_md": "正文 <style>p{color:red}</style>\n\n<div style=\"display:grid\">网格</div>",
+        "theme": "minimal",
+        "cover_path": "small_cover_check.png",
+    }
+    pf = m._preflight(art, s, for_publish=False)
+    checks = {c["name"]: c for c in pf["checks"]}
+    assert checks["style_compat"]["level"] == "warn" and "兼容性" in checks["style_compat"]["message"]
+    assert checks["compliance"]["level"] == "warn" and "合规提示" in checks["compliance"]["message"]
+    assert "绝对" in checks["compliance"]["message"] and "关注即可" in checks["compliance"]["message"]
+    assert checks["cover_size"]["level"] == "warn" and "900×383" in checks["cover_size"]["message"]
+    assert any("合规提示" in w for w in pf["warnings"])
+    # action 入口返回 checks
+    r = m.action_check_article(None, art)
+    assert r["ok"] and isinstance(r.get("checks"), list) and len(r["checks"]) >= 5
+    # 干净内容 → 对应检查通过
+    clean = {"title": "普通标题", "digest": "普通摘要", "content_md": "# 标题\n\n正常正文内容。", "theme": "minimal"}
+    pf2 = m._preflight(clean, s, for_publish=False)
+    c2 = {c["name"]: c for c in pf2["checks"]}
+    assert c2["style_compat"]["level"] == "ok" and c2["compliance"]["level"] == "ok"
+    try:
+        os.remove(os.path.join(m._workspace_dir(), "small_cover_check.png"))
+    except OSError:  # silent-except: 测试清理临时封面失败可忽略
+        pass
+
+
+def test_custom_theme_editor_and_component_blocks(m):
+    r = m.action_theme_save(None, {"id": "custom_demo", "name": "演示主题", "base": "minimal",
+                                   "accent": "#ff5500", "h2_size": "22px", "radius": "12px"})
+    assert r["ok"] is True and r["id"] == "custom_demo" and r["theme"]["custom"] is True
+    assert any(t["id"] == "custom_demo" for t in r["themes"])
+    rr = m.render_mod.render_markdown("# 标题\n\n正文内容\n\n![图](x.png)", "custom_demo")
+    assert rr["ok"] and rr["theme"] == "custom_demo"
+    assert "#ff5500" in rr["html"] and "22px" in rr["html"] and "12px" in rr["html"]
+    # 不能覆盖内置主题
+    bad = m.action_theme_save(None, {"id": "minimal", "name": "x"})
+    assert bad["ok"] is False and "内置主题" in bad["error"]
+    # 导出 / 删除
+    exp = m.action_theme_export(None, {"id": "custom_demo"})
+    assert exp["ok"] and exp["theme"]["accent"] == "#ff5500" and exp["theme"]["id"] == "custom_demo"
+    tl = m.action_theme_list(None, {})
+    assert "custom_demo" in tl["custom_ids"]
+    dl = m.action_theme_delete(None, {"id": "custom_demo"})
+    assert dl["ok"] and not any(t["id"] == "custom_demo" for t in dl["themes"])
+    # 组件块：目录 / 关注引导 / 文末名片 / 图组
+    md = ("# 第一节\n\n正文 A\n\n## 小节\n\n正文 B\n\n"
+          ":::gallery\n![图一](images/a.png)\n![图二](https://example.com/b.png)\n:::")
+    res = m.render_mod.render_markdown(md, "minimal", {"toc": True, "follow": "▲ 点击上方蓝字关注我们",
+                                                       "footer": "作者：鲸语 · 往期推荐见合集"})
+    assert res["ok"]
+    html = res["html"]
+    for token in ("目录", "1. 第一节", "2. 小节", "点击上方蓝字关注我们", "往期推荐见合集",
+                  "images/a.png", "example.com/b.png", "图一"):
+        assert token in html, token
+    assert "WTGALLERYTOKEN" not in html
+    # render_article 读取 article.components
+    art = {"title": "T", "content_md": "# 第一节\n\n正文", "theme": "minimal",
+           "components": {"toc": True, "toc_title": "本文目录", "follow": "关注我", "footer": "文末名片"}}
+    ra = m.render_mod.render_article(art)
+    assert ra["ok"] and "本文目录" in ra["html"] and "关注我" in ra["html"] and "文末名片" in ra["html"]
+
+
+def test_async_batch_jobs_progress_and_resume(m):
+    created = m.action_save_article(None, {"title": "异步删除 A", "content": "这是一段用于异步删除测试的正文内容。"})
+    aid = created["article"]["id"]
+    ctx = _JobCtx()
+    r = m.action_batch_delete_articles(ctx, {"ids": [aid], "async": True})
+    assert r["ok"] and r["async"] is True and r["job_id"] == "job_test"
+    job = ctx.last_job
+    assert job.kind == "batch_delete_articles" and job.resume_action == "resume_batch"
+    assert job.meta["action"] == "batch_delete_articles" and job.meta["args"]["ids"] == [aid]
+    assert job.result["deleted_count"] == 1 and job.result["ok"] is True
+    assert any(u.get("progress") == 1 for u in job.updates)
+    assert not os.path.exists(m._article_path(aid))
+
+    created2 = m.action_save_article(None, {"title": "异步删除 B", "content": "这是另一段用于恢复批量删除测试的正文内容。"})
+    aid2 = created2["article"]["id"]
+    ctx2 = _JobCtx()
+    resumed = m.action_resume_batch(ctx2, {"job_id": "old_job", "meta": {
+        "action": "batch_delete_articles", "args": {"ids": [aid2]}}})
+    assert resumed["ok"] and resumed["resumed_from"] == "old_job"
+    assert ctx2.last_job.kind == "batch_delete_articles" and ctx2.last_job.result["deleted_count"] == 1
+    assert m.action_resume_batch(_JobCtx(), {"meta": {"action": "unknown"}})["ok"] is False
+
+    # 上传图片批量任务：进度回调与结果结构（不真实上传，打桩 _upload_image）
+    old_up = m._upload_image
+    try:
+        m._upload_image = lambda full, max_mb=1: "https://mmbiz.qpic.cn/x.png"
+        tmpp = os.path.join(m._workspace_dir(), "up_a.png")
+        open(tmpp, "wb").write(b"x")
+        ctx3 = _JobCtx()
+        ru = m.action_upload_images(ctx3, {"paths": ["up_a.png"], "async": True})
+        assert ru["ok"] and ru["async"] and ctx3.last_job.result["results"][0]["ok"] is True
+        assert any(u.get("phase") == "uploading" for u in ctx3.last_job.updates)
+        os.remove(tmpp)
+    finally:
+        m._upload_image = old_up
+
+
+def test_publish_watch_job_pushes_status_events(m, monkeypatch):
+    art = m._new_article({"title": "发布跟踪测试", "content": "这是一段用于发布跟踪测试的正文内容。"})
+    art["publish_id"] = "pub_watch_1"
+    art["status"] = "publishing"
+    m._save_article(art)
+
+    calls = []
+
+    def fake_wx(path, **kw):
+        calls.append((path, kw.get("body")))
+        if path == "/cgi-bin/freepublish/get":
+            return {"publish_status": 0,
+                    "article_detail": {"item": [{"article_url": "https://mp.weixin.qq.com/s/abc",
+                                                 "article_id": "wx_art_1"}]}}
+        raise AssertionError("unexpected wx call " + str(path))
+
+    monkeypatch.setattr(m, "_wx_call", fake_wx)
+    ctx = _JobCtx()
+    r = m.action_publish_watch(ctx, {"id": art["id"], "async": True, "interval_s": 1, "timeout_s": 10})
+    assert r["ok"] and r["async"] and r["job_id"] == "job_test"
+    job = ctx.last_job
+    assert job.kind == "publish_watch" and job.resume_action == "resume_batch"
+    assert job.result["ok"] is True and job.result["status"] == "published"
+    assert any(u.get("phase") == "publishing" for u in job.updates)
+    assert any(ev == "publish.status" and d.get("status") == "published" for ev, d in ctx.ui_events)
+    assert ctx.notifications and "发布成功" in ctx.notifications[-1][1]
+    saved = m._load_article(art["id"])
+    assert saved["status"] == "published" and saved["article_url"].endswith("/s/abc")
+    assert saved["article_id"] == "wx_art_1"
+
+
+def test_multi_account_profiles_switch_and_token_cache(m, monkeypatch):
+    orig = None
+    if os.path.exists(m.SETTINGS_FILE):
+        orig = open(m.SETTINGS_FILE, "rb").read()
+    tok_orig = open(m.TOKEN_FILE, "rb").read() if os.path.exists(m.TOKEN_FILE) else None
+    try:
+        r1 = m.action_account_save(None, {"name": "账号甲", "appid": "wx_a", "appsecret": "sec_a", "author": "甲"})
+        assert r1["ok"] and r1["saved_id"]
+        id_a = r1["saved_id"]
+        r2 = m.action_account_save(None, {"name": "账号乙", "appid": "wx_b", "appsecret": "sec_b", "author": "乙"})
+        assert r2["ok"] and r2["saved_id"] != id_a
+        id_b = r2["saved_id"]
+        s = m._load_settings()
+        assert s["appid"] == "wx_b" and s["appsecret"] == "sec_b" and len(s["accounts"]) == 2
+        # 切换回甲
+        sw = m.action_account_switch(None, {"id": id_a})
+        assert sw["ok"] and sw["current"] == id_a
+        s = m._load_settings()
+        assert s["appid"] == "wx_a" and s["appsecret"] == "sec_a" and s["author"] == "甲"
+        # 更新甲但留空 secret：保留原 secret
+        up = m.action_account_save(None, {"id": id_a, "name": "账号甲改名", "appid": "wx_a2"})
+        assert up["ok"]
+        s = m._load_settings()
+        assert s["appid"] == "wx_a2" and s["appsecret"] == "sec_a"
+        # token 缓存按 appid 隔离
+        state = {"n": 0}
+
+        class _Resp:
+            encoding = "utf-8"
+
+            def __init__(self, appid):
+                self.appid = appid
+
+            def json(self):
+                return {"access_token": "tok_" + self.appid, "expires_in": 7200}
+
+        def fake_get(url, params=None, timeout=None):
+            state["n"] += 1
+            return _Resp(params["appid"])
+
+        monkeypatch.setattr(m.requests, "get", fake_get)
+        m._get_token(force=True)
+        sw2 = m.action_account_switch(None, {"id": id_b})
+        assert sw2["ok"]
+        m._get_token(force=True)
+        cache = json.load(open(m.TOKEN_FILE, encoding="utf-8"))
+        assert set(cache["accounts"].keys()) == {"wx_a2", "wx_b"}
+        n_before = state["n"]
+        sw3 = m.action_account_switch(None, {"id": id_a})
+        assert sw3["ok"]
+        assert m._get_token() == "tok_wx_a2" and state["n"] == n_before, "命中缓存不应再请求微信"
+        # 删除乙账号
+        dl = m.action_account_delete(None, {"id": id_b})
+        assert dl["ok"] and all(a["id"] != id_b for a in dl["accounts"])
+        assert len(m._load_settings()["accounts"]) == 1
+    finally:
+        if orig is not None:
+            open(m.SETTINGS_FILE, "wb").write(orig)
+        elif os.path.exists(m.SETTINGS_FILE):
+            os.remove(m.SETTINGS_FILE)
+        if tok_orig is not None:
+            open(m.TOKEN_FILE, "wb").write(tok_orig)
+        elif os.path.exists(m.TOKEN_FILE):
+            os.remove(m.TOKEN_FILE)
+        m._load_settings()
+
+
+def test_draft_diff_and_merge_fields(m, monkeypatch):
+    art = m._new_article({"title": "本地标题", "digest": "本地摘要", "content": "# 本地正文\n\n本地内容段落。"})
+    art["media_id"] = "mid_conflict_1"
+    art["draft_index"] = 0
+    m._save_article(art)
+
+    def fake_wx(path, **kw):
+        if path == "/cgi-bin/draft/get":
+            return {"update_time": 1700000000, "news_item": [{
+                "title": "后台标题", "digest": "后台摘要",
+                "content": "<p>后台正文内容段落。</p>", "update_time": 1700000000}]}
+        raise AssertionError("unexpected wx call " + str(path))
+
+    monkeypatch.setattr(m, "_wx_call", fake_wx)
+    monkeypatch.setattr(m.wx_import, "html_to_markdown", lambda html: "后台正文内容段落。")
+    d = m.action_draft_diff(None, {"id": art["id"]})
+    assert d["ok"] and d["changed"] is True
+    assert d["fields"]["title"]["changed"] and d["fields"]["title"]["remote"] == "后台标题"
+    assert d["fields"]["digest"]["local"] == "本地摘要"
+    assert d["fields"]["content"]["changed"] and d["fields"]["content"]["remote_preview"] == "后台正文内容段落。"
+    assert set(d["changed_fields"]) == {"标题", "摘要", "正文"}
+
+    merged = m.action_draft_merge(None, {"id": art["id"], "take": {
+        "title": "remote", "digest": "local", "content": "remote"}})
+    assert merged["ok"] and merged["merged"] is True
+    got = m._load_article(art["id"])
+    assert got["title"] == "后台标题"
+    assert got["digest"] == "本地摘要"
+    assert got["content_md"] == "后台正文内容段落。"
+    assert got["content"] == "后台正文内容段落。"
+    assert any(h.get("action") == "合并后台草稿修改" for h in got.get("history") or [])
+    assert merged["applied"] == {"title": "remote", "digest": "local", "content": "remote"}
+
+    # push=true 时调用 _do_create_draft(force=True) 并带回 draft 结果
+    called = {}
+
+    def fake_draft(ctx, a, s, force_new=False, force=False):
+        called.update({"force": force, "force_new": force_new, "id": a["id"]})
+        return {"ok": True, "updated": True, "article": m._article_full(a)}
+
+    monkeypatch.setattr(m, "_do_create_draft", fake_draft)
+    pushed = m.action_draft_merge(None, {"id": art["id"], "take": {
+        "title": "local", "digest": "remote", "content": "local"}, "push": True})
+    assert pushed["ok"] and pushed.get("merged") is True and called.get("force") is True
+    assert m._load_article(art["id"])["digest"] == "后台摘要"
+
+
+def test_v4_ui_tokens_and_inline_ai_bridge_wiring(m):
+    html = open(os.path.join(PLUGIN_DIR, "ui", "index.html"), encoding="utf-8").read()
+    js = open(os.path.join(PLUGIN_DIR, "ui", "app.js"), encoding="utf-8").read()
+    for token in ("btnThemeEdit", "btnInlineAi", "compToc", "compFollow", "compFooter", "btnGallery",
+                  "themeModal", "inlineAiModal", "conflictModal", "accSelect", "btnAccSave",
+                  "sNotifyPublish", "cfContent", "btnCfMergePush"):
+        assert token in html, token
+    for token in ("runJobAction", "publish.status", "whale.chat.stream", "theme_save", "theme_delete",
+                  "account_save", "account_switch", "draft_diff", "draft_merge", "openConflictModal",
+                  "applyInlineAi", "renderAccounts", "openThemeEditor", "readComponents"):
+        assert token in js, token
+    man = json.load(open(os.path.join(PLUGIN_DIR, "plugin.json"), encoding="utf-8"))
+    assert man["permissions"]["ai"] is True, "编辑器内流式 AI 需要 permissions.ai=true"
+
+
+# ── v4.1：P2（定时发布队列 / 多平台导出 / 数据复盘看板）──
+
+def test_publish_queue_add_due_cancel_and_run(m, monkeypatch):
+    import time as _time
+    if os.path.exists(m.PUBLISH_QUEUE_FILE):
+        os.remove(m.PUBLISH_QUEUE_FILE)
+    a1 = m.action_save_article(None, {"title": "队列推送 A", "content": "这是一段用于定时发布队列测试的正文内容。"})
+    aid1 = a1["article"]["id"]
+    a2 = m.action_save_article(None, {"title": "队列推送 B", "content": "这是另一段用于取消定时发布的正文内容。"})
+    aid2 = a2["article"]["id"]
+    # 时间解析
+    assert m._parse_schedule_time("2026-12-31 09:00") is not None
+    assert m._parse_schedule_time(1700000000) == 1700000000
+    assert m._parse_schedule_time("not-a-date") is None
+
+    future = _time.strftime("%Y-%m-%d %H:%M", _time.localtime(_time.time() + 3600))
+    past = _time.strftime("%Y-%m-%d %H:%M", _time.localtime(_time.time() - 3600))
+    assert m.action_publish_queue_add(None, {"article_id": "missing", "publish_at": future})["ok"] is False
+    assert m.action_publish_queue_add(None, {"article_id": aid1, "publish_at": "bad"})["ok"] is False
+    r1 = m.action_publish_queue_add(None, {"article_id": aid1, "publish_at": past})
+    assert r1["ok"] and r1["task"]["status"] == "queued" and r1["task"]["due"] is True
+    qid1 = r1["task"]["id"]
+    # 同一文章重复加入更新时间而不是新建任务
+    again = m.action_publish_queue_add(None, {"article_id": aid1, "publish_at": future})
+    assert again["ok"] and again["task"]["id"] == qid1 and len(again["tasks"]) == 1
+    r2 = m.action_publish_queue_add(None, {"article_id": aid2, "publish_at": future})
+    qid2 = r2["task"]["id"]
+    assert len(r2["tasks"]) == 2
+    # 取消 B
+    c2 = m.action_publish_queue_cancel(None, {"id": qid2})
+    assert c2["ok"] and c2["task"]["status"] == "cancelled"
+    assert m.action_publish_queue_cancel(None, {"id": "nope"})["ok"] is False
+    # 未到期不处理
+    assert m.action_publish_queue_run(_JobCtx(), {"now": _time.time() - 7200})["processed"] == 0
+
+    # 到期任务提交发布并启动跟踪（打桩 _do_publish 与跟踪启动）
+    calls = []
+    monkeypatch.setattr(m, "_do_publish", lambda ctx, art, s, confirm=False: (
+        calls.append(art["id"]) or {"ok": True, "publish_id": "pub_queue_1"}))
+
+    class _WatchObj:
+        id = "watch_job_fake"
+
+    monkeypatch.setattr(m, "_start_publish_watch_job", lambda ctx, aid, timeout_s=600, interval_s=5: (
+        _WatchObj() if aid == aid1 else None))
+    ctx = _JobCtx()
+    # 队列里只有 A 到期（把 A 改回过去，B 已取消）
+    items = m._queue_load()
+    for it in items:
+        if it["id"] == qid1:
+            it["publish_at"] = _time.time() - 10
+    m._queue_save(items)
+    run = m.action_publish_queue_run(ctx, {})
+    assert run["ok"] and run["processed"] == 1 and run["submitted"] == 1 and run["failed"] == 0
+    assert run["results"][0]["ok"] and run["results"][0]["publish_id"] == "pub_queue_1"
+    assert run["results"][0]["watch_job_id"] == "watch_job_fake"
+    assert calls == [aid1]
+    tasks = {t["id"]: t for t in run["tasks"]}
+    assert tasks[qid1]["status"] == "submitted" and tasks[qid1]["attempts"] == 1
+    assert tasks[qid2]["status"] == "cancelled"
+    # 已提交/已取消任务不能取消
+    assert m.action_publish_queue_cancel(None, {"id": qid1})["ok"] is False
+
+    # 失败分支：文章被删除
+    a3 = m.action_save_article(None, {"title": "队列推送 C", "content": "这是一段用于失败分支测试的正文内容。"})
+    aid3 = a3["article"]["id"]
+    r3 = m.action_publish_queue_add(None, {"article_id": aid3, "publish_at": past})
+    qid3 = r3["task"]["id"]
+    os.remove(m._article_path(aid3))
+    run2 = m.action_publish_queue_run(ctx, {"now": _time.time() + 10})
+    assert run2["failed"] >= 1
+    tasks2 = {t["id"]: t for t in run2["tasks"]}
+    assert tasks2[qid3]["status"] == "failed" and "文章不存在" in tasks2[qid3]["error"]
+    lst = m.action_publish_queue_list(None, {})
+    assert lst["ok"] and "status_labels" in lst
+    if os.path.exists(m.PUBLISH_QUEUE_FILE):
+        os.remove(m.PUBLISH_QUEUE_FILE)
+
+
+def test_multi_platform_export_toutiao_zhihu_juejin_xiaohongshu(m):
+    pl = m.action_platform_list(None, {})
+    assert pl["ok"] and {p["id"] for p in pl["platforms"]} == {"toutiao", "zhihu", "juejin", "xiaohongshu"}
+    art = m._new_article({
+        "title": "一个特别特别长的标题用来测试多平台适配时的标题截断逻辑是否正确工作",
+        "digest": "测试摘要",
+        "content_md": "# 开头\n\n第一段正文内容，包含 **重点**。\n\n## 第一节\n\n第一节的详细说明内容，用于切图卡。\n\n## 第二节\n\n第二节的详细说明内容，继续切图卡。\n",
+        "theme": "minimal",
+    })
+    m._save_article(art)
+    aid = art["id"]
+    td = m.action_export_platform(None, {"id": aid, "platform": "toutiao"})
+    assert td["ok"] and td["kind"] == "html" and len(td["title"]) <= 30
+    assert td["warnings"] and td["html" if "html" in td else "content"]
+    assert "<section" in td["content"] and td["path"] and os.path.exists(td["path"])
+    zh = m.action_export_platform(None, {"id": aid, "platform": "zhihu"})
+    assert zh["ok"] and zh["kind"] == "markdown" and "第一段正文内容" in zh["content"]
+    assert "## 第一节" in zh["content"]
+    jj = m.action_export_platform(None, {"id": aid, "platform": "juejin"})
+    assert jj["ok"] and jj["tags"] and "第二节" in jj["tags"]
+    xhs = m.action_export_platform(None, {"id": aid, "platform": "xiaohongshu", "max_cards": 4})
+    assert xhs["ok"] and xhs["kind"] == "cards" and len(xhs["title"]) <= 20
+    assert xhs["cards"] and len(xhs["cards"]) <= 4
+    assert xhs["images"] and all(os.path.exists(p) for p in xhs["images"])
+    from PIL import Image
+    w, h = Image.open(xhs["images"][0]).size
+    assert (w, h) == (1080, 1440)
+    assert "#" in xhs["caption"] and xhs["path"] and os.path.exists(xhs["path"])
+    # 内联内容导出（不依赖已保存文章）
+    inline = m.action_export_platform(None, {"platform": "zhihu", "title": "临时文章",
+                                             "content": "## 小标题\n\n正文段落"})
+    assert inline["ok"] and "正文段落" in inline["content"]
+    # 参数校验
+    assert m.action_export_platform(None, {"id": aid, "platform": "unknown"})["ok"] is False
+    assert m.action_export_platform(None, {"platform": "zhihu"})["ok"] is False
+    assert m.action_export_platform(None, {"id": "nope", "platform": "zhihu"})["ok"] is False
+
+
+def test_metrics_summary_dashboard_and_sync(m, monkeypatch):
+    a1 = m.action_save_article(None, {"title": "数据复盘一", "content": "用于数据复盘测试的第一篇文章正文。", "theme": "minimal"})
+    a2 = m.action_save_article(None, {"title": "数据复盘二", "content": "用于数据复盘测试的第二篇文章正文。", "theme": "warm"})
+    id1, id2 = a1["article"]["id"], a2["article"]["id"]
+    art1 = m._load_article(id1)
+    art1["theme"] = "minimal"
+    art1["published_at"] = "2026-12-28 10:00"  # 周一 10 点
+    m._save_article(art1)
+    art2 = m._load_article(id2)
+    art2["theme"] = "warm"
+    art2["published_at"] = "2026-12-29 21:00"  # 周二 21 点
+    m._save_article(art2)
+    r = m.action_record_metrics(None, {"id": id1, "reads": 1000, "likes": 50, "wow": 10, "shares": 5})
+    assert r["ok"] and r["metrics"]["reads"] == 1000
+    assert m.action_record_metrics(None, {"id": id1})["ok"] is False
+    assert m.action_record_metrics(None, {"id": id1, "reads": "abc"})["ok"] is False
+    assert m.action_record_metrics(None, {"id": "nope", "reads": 1})["ok"] is False
+    r2 = m.action_record_metrics(None, {"id": id2, "reads": 400, "likes": 20, "wow": 2, "shares": 1})
+    assert r2["ok"]
+
+    s = m.action_metrics_summary(None, {})
+    assert s["ok"] and s["count"] >= 2
+    assert s["totals"]["reads"] >= 1400 and s["totals"]["likes"] >= 70
+    ids = [it["id"] for it in s["top_articles"]]
+    assert ids.index(id1) < ids.index(id2)
+    themes = {t["theme"]: t for t in s["themes"]}
+    assert themes["minimal"]["count"] >= 1 and themes["minimal"]["avg_reads"] >= 1000
+    pt = s["publish_time"]
+    assert pt["best_weekday"] and pt["best_weekday"]["name"] in ("周一", "周二")
+    assert pt["best_hour"] is not None
+
+    # 同步公众号数据：按标题匹配并写入 metrics
+    def fake_wx(path, **kw):
+        assert path == "/datacube/getarticlesummary"
+        assert kw["body"]["begin_date"] and kw["body"]["end_date"]
+        return {"list": [
+            {"title": "数据复盘一", "int_page_read_count": 2222, "like_count": 88,
+             "wow_count": 33, "share_count": 11, "ref_date": "2026-12-28"},
+            {"title": "未匹配标题", "int_page_read_count": 1},
+        ]}
+
+    monkeypatch.setattr(m, "_wx_call", fake_wx)
+    sy = m.action_metrics_sync(_JobCtx(), {"days": 7})
+    assert sy["ok"] and sy["fetched"] == 2 and id1 in sy["updated"]
+    assert "未匹配标题" in sy["unmatched_titles"]
+    got = m._load_article(id1)
+    assert got["metrics"]["reads"] == 2222 and got["metrics"]["likes"] == 88
+    assert got["metrics"]["source"] == "datacube"
+    # 按天过滤：很旧的记录不纳入
+    art1 = m._load_article(id1)
+    art1["metrics"]["recorded_at"] = "2020-01-01 00:00:00"
+    m._save_article(art1)
+    s7 = m.action_metrics_summary(None, {"days": 7})
+    assert all(it["id"] != id1 for it in s7["records"])
+
+
+def test_p2_manifest_trigger_and_ui_tokens(m):
+    html = open(os.path.join(PLUGIN_DIR, "ui", "index.html"), encoding="utf-8").read()
+    js = open(os.path.join(PLUGIN_DIR, "ui", "app.js"), encoding="utf-8").read()
+    for token in ("btnQueue", "queueModal", "btnPlatform", "platformModal", "platformSelect",
+                  "platformPreview", "btnMetrics", "metricsModal", "metricsSummary", "mReads"):
+        assert token in html, token
+    for token in ("publish_queue_add", "publish_queue_list", "publish_queue_cancel",
+                  "export_platform", "platform_list", "metrics_summary", "metrics_sync",
+                  "record_metrics", "runPlatformExport", "loadMetricsSummary"):
+        assert token in js, token
+    man = json.load(open(os.path.join(PLUGIN_DIR, "plugin.json"), encoding="utf-8"))
+    assert man["version"] == "4.1.0"
+    trig = [t for t in man["triggers"] if t.get("type") == "schedule" and t.get("id") == "queue_tick"]
+    assert trig and trig[0]["cron"] == "* * * * *" and trig[0]["action"] == "publish_queue_run"
+    # 宿主调度器能解析该 cron
+    import shared
+    assert shared.cron_match("* * * * *", __import__("datetime").datetime(2026, 12, 31, 9, 0))

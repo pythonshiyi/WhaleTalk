@@ -1787,6 +1787,7 @@ def _plugin_summary_text(info):
                         "capabilities": {"type": "array", "description": "可选对话工具贡献（能力包 capabilities 项；exec 可用 {type:'plugin',action:'hello'} 对应 main.py 的 @plugin.action）", "items": {"type": "object"}},
                         "permissions": {"type": "object", "description": "可选权限：{tools:[...], secrets:[...], net:bool, files:[...], ai:bool}"},
                         "config_schema": {"type": "object", "description": "可选配置 JSON Schema（自动生成插件中心配置表单，ctx.cfg 可读取）"},
+                        "dependencies": {"type": "array", "items": {"type": "string"}, "description": "可选 pip 依赖列表（如 ['requests>=2.31']）：安装前自动安装缺失包并写入 plugin.json 的 dependencies"},
                         "overwrite": {"type": "boolean", "description": "同 id 已存在时是否覆盖升级（默认 true）"},
                         "enable": {"type": "boolean", "description": "是否安装后立即启用（默认 true）"},
                     },
@@ -1799,7 +1800,7 @@ def _plugin_summary_text(info):
     preactivate=(('创建插件', '做插件', '写插件', '加个插件', '做一个插件', '写个技能', '开发插件', '生成插件', '许愿', '插件生成', '做个小游戏', '做个游戏插件', '做网站插件', '做一个网站', '做一个应用插件', '做个小程序', '做一个工具应用', '做一个自动化工具', '做一个爬虫工具'),),
 )
 def create_plugin(name, id="", description="", files=None, manifest=None, ui=None, triggers=None,
-                  capabilities=None, permissions=None, config_schema=None,
+                  capabilities=None, permissions=None, config_schema=None, dependencies=None,
                   overwrite=True, enable=True):
     """许愿式创建/更新插件：写源码 → 安装到 data/plugins → 立即可在插件中心打开。
 
@@ -1873,6 +1874,10 @@ def create_plugin(name, id="", description="", files=None, manifest=None, ui=Non
             man["permissions"] = {"tools": [], "secrets": [], "net": False, "files": [], "ai": True}
         if isinstance(config_schema, dict):
             man["config_schema"] = copy.deepcopy(config_schema)
+        if isinstance(dependencies, (list, tuple)):
+            _deps = [str(x).strip() for x in dependencies if str(x or "").strip()]
+            if _deps:
+                man["dependencies"] = _deps
         if capabilities:
             man["contributes"] = {"capabilities": copy.deepcopy(capabilities)}
         if "runtime" not in man:
@@ -1899,6 +1904,10 @@ def create_plugin(name, id="", description="", files=None, manifest=None, ui=Non
             man["contributes"] = {"capabilities": copy.deepcopy(capabilities)}
         if isinstance(config_schema, dict) and "config_schema" not in man:
             man["config_schema"] = copy.deepcopy(config_schema)
+        if isinstance(dependencies, (list, tuple)) and "dependencies" not in man:
+            _deps = [str(x).strip() for x in dependencies if str(x or "").strip()]
+            if _deps:
+                man["dependencies"] = _deps
         if "runtime" not in man:
             man["runtime"] = ({"mode": "worker", "entry": "main.py", "timeout": 120}
                               if "main.py" in raw_files else {"mode": "none"})
@@ -1938,7 +1947,22 @@ def create_plugin(name, id="", description="", files=None, manifest=None, ui=Non
         return "错误：插件安装失败：" + str(res.get("error") or "未知错误")
     info = res.get("plugin") or {}
     info["_source_dir"] = src_base
-    return _plugin_summary_text(info)
+    summary = _plugin_summary_text(info)
+    try:
+        doc = ps.plugin_doctor(pid)
+        if not doc.get("ok"):
+            summary += "\n\n体检未通过：" + "；".join(str(x) for x in (doc.get("errors") or []))
+            if doc.get("missing_dependencies"):
+                summary += "\n缺少依赖：" + "、".join(doc["missing_dependencies"])
+            if doc.get("next_actions"):
+                summary += "\n建议：" + "；".join(str(x) for x in doc["next_actions"])
+            if doc.get("warnings"):
+                summary += "\n提示：" + "；".join(str(x) for x in doc.get("warnings") or [])
+        else:
+            summary += "\n体检通过（manifest/入口/依赖正常）；可用 plugin_manage(action='doctor', plugin_id='" + pid + "', args={'smoke': true}) 做动作实测"
+    except Exception as e:  # noqa: BLE001 - 体检失败不影响安装结果返回
+        summary += f"\n（体检异常：{type(e).__name__}: {e}）"
+    return summary
 
 
 @tool(
@@ -1946,11 +1970,11 @@ def create_plugin(name, id="", description="", files=None, manifest=None, ui=Non
             "type": "function",
             "function": {
                 "name": "plugin_manage",
-                "description": "管理已安装的鲸语插件：list/info/install_from_path(别名 install_path)/reload/enable/disable/start/stop/uninstall/invoke/config/export。install_from_path 是「把 path 的源码目录或 .wtp 安装进鲸语」不是取安装路径；修改源码目录后调用 reload 会自动从源码目录同步并热重载并返回新增/移除的 action 与配置变化；info 会列出已注册 actions 与配置迁移记录。调用插件动作、查看/修改配置、启停。卸载是破坏性操作：必须先用 ask_user 或向用户文字确认，再传 confirm=true；keep_data 默认 true（保留私有数据），只有用户明确要求彻底删除数据才传 keep_data=false（删除前仍会自动备份到 data/backups/plugin_data/）。",
+                "description": "管理已安装的鲸语插件：list/info/doctor/install_deps/jobs/cancel_job/resume_job/resume_unfinished/check_updates/update/install_from_path(别名 install_path)/reload/enable/disable/start/stop/uninstall/invoke/config/export。install_from_path 是「把 path 的源码目录或 .wtp 安装进鲸语」不是取安装路径；修改源码目录后调用 reload 会自动从源码目录同步并热重载并返回新增/移除的 action 与配置变化；info 会列出已注册 actions 与配置迁移记录；doctor 做 manifest/入口/依赖/状态体检（args={'smoke': true} 时实测调用 manifest.selftest 或首个动作，返回结构化错误供修复）；install_deps 安装 manifest.dependencies 中缺失的 pip 依赖并自动重载；jobs 查看宿主托管的后台任务账本（args={'limit':20}）；cancel_job 请求取消任务（args={'job_id':'...'}）；resume_job 恢复被中断/失败且声明了 resume_action 的任务（args={'job_id':'...'}）；resume_unfinished 恢复该插件所有可恢复任务；check_updates 按插件索引检查可用更新（args 可带 index_url/public_key，缺省读 config.plugin_index_url/plugin_index_public_key）；update 把指定插件更新到索引版本（校验 sha256 + 可选 Ed25519 签名）。调用插件动作、查看/修改配置、启停。卸载是破坏性操作：必须先用 ask_user 或向用户文字确认，再传 confirm=true；keep_data 默认 true（保留私有数据），只有用户明确要求彻底删除数据才传 keep_data=false（删除前仍会自动备份到 data/backups/plugin_data/）。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "description": "操作：list|info|install_from_path|install_path|reload|enable|disable|start|stop|uninstall|invoke|config|export", "enum": ["list", "info", "install_from_path", "install_path", "reload", "enable", "disable", "start", "stop", "uninstall", "invoke", "config", "export"]},
+                        "action": {"type": "string", "description": "操作：list|info|doctor|install_deps|jobs|cancel_job|resume_job|resume_unfinished|check_updates|update|install_from_path|install_path|reload|enable|disable|start|stop|uninstall|invoke|config|export", "enum": ["list", "info", "doctor", "install_deps", "jobs", "cancel_job", "resume_job", "resume_unfinished", "check_updates", "update", "install_from_path", "install_path", "reload", "enable", "disable", "start", "stop", "uninstall", "invoke", "config", "export"]},
                         "plugin_id": {"type": "string", "description": "插件 id（除 list/install_from_path/install_path 外必填）"},
                         "path": {"type": "string", "description": "install_from_path / install_path 时：插件源码目录或 .wtp 文件路径"},
                         "call_action": {"type": "string", "description": "invoke 时：插件动作名（可省略取第一个触发器）"},
@@ -1995,6 +2019,11 @@ def plugin_manage(action="list", plugin_id="", path="", call_action="", args=Non
             lines.append(f"- {p.get('id')}（{p.get('name')} v{p.get('version')}，{p.get('status')}"
                          + ("，" + "，".join(extra) if extra else "") + "）")
         return "\n".join(lines)
+    if act in ("check_updates", "check_update"):
+        _a = args if isinstance(args, dict) else {}
+        res = ps.check_plugin_updates(index_url=str(_a.get("index_url") or ""),
+                                      public_key=str(_a.get("public_key") or ""))
+        return json.dumps(res, ensure_ascii=False, indent=2)
     pid = str(plugin_id or "").strip()
     if act in ("install_path", "install_from_path"):
         if not path:
@@ -2018,7 +2047,37 @@ def plugin_manage(action="list", plugin_id="", path="", call_action="", args=Non
             return f"错误：插件不存在：{pid}"
         info = {k: v for k, v in info.items() if k != "logs"}
         return json.dumps(info, ensure_ascii=False, indent=2)
-    if act == "reload":
+    if act in ("update", "upgrade"):
+        _a = args if isinstance(args, dict) else {}
+        res = ps.update_plugin(pid, index_url=str(_a.get("index_url") or ""),
+                               public_key=str(_a.get("public_key") or ""))
+    elif act in ("doctor", "diagnose"):
+        res = ps.plugin_doctor(pid, smoke=bool(args.get("smoke")) if isinstance(args, dict) else False)
+    elif act == "install_deps":
+        res = ps.install_dependencies(pid)
+        if isinstance(res, dict) and res.get("ok"):
+            _info = ps.plugin_info(pid) or {}
+            if _info.get("enabled") and _info.get("status") != "disabled":
+                try:
+                    _rel = ps.reload_plugin(pid)
+                    res["reloaded"] = bool(isinstance(_rel, dict) and _rel.get("ok"))
+                    if not res["reloaded"] and isinstance(_rel, dict):
+                        res["reload_error"] = str(_rel.get("error") or "")
+                except Exception as e:  # noqa: BLE001 - 安装依赖成功但重载失败时如实回报
+                    res["reloaded"] = False
+                    res["reload_error"] = str(e)
+    elif act in ("jobs", "list_jobs"):
+        _lim = int(args.get("limit") or 20) if isinstance(args, dict) else 20
+        res = {"ok": True, "plugin_id": pid, "jobs": ps.plugin_jobs(pid, limit=max(1, _lim))}
+    elif act in ("cancel_job", "job_cancel"):
+        _jid = str(args.get("job_id") or "") if isinstance(args, dict) else ""
+        res = ps.cancel_plugin_job(pid, job_id=_jid or None)
+    elif act in ("resume_job", "job_resume"):
+        _jid = str(args.get("job_id") or "") if isinstance(args, dict) else ""
+        res = ps.resume_plugin_job(pid, _jid)
+    elif act in ("resume_unfinished", "resume_jobs"):
+        res = ps.resume_unfinished_jobs(pid)
+    elif act == "reload":
         res = ps.reload_plugin(pid)
     elif act == "enable":
         res = ps.enable_plugin(pid)
@@ -2062,8 +2121,8 @@ def plugin_manage(action="list", plugin_id="", path="", call_action="", args=Non
                 return f"错误：写出导出包失败：{e}"
     else:
         return (
-            f"错误：未知 action：{action}。可用 action：list / info / install_from_path(install_path) / "
-            "reload / enable / disable / start / stop / uninstall / invoke / config / export"
+            f"错误：未知 action：{action}。可用 action：list / info / doctor / install_deps / jobs / cancel_job / resume_job / resume_unfinished / check_updates / update / "
+            "install_from_path(install_path) / reload / enable / disable / start / stop / uninstall / invoke / config / export"
         )
     if not isinstance(res, dict):
         return str(res)

@@ -262,6 +262,11 @@ class TestAnalyzeHeuristicEndToEnd:
             self.config = {"detail_level": "auto", "ask_questions_max": 5,
                            "model_timeout": 90, "temperature": 0.4, "history_limit": 20}
             self.logs = []
+            self.notified = []
+
+        def notify(self, text, title=""):
+            self.notified.append((title, text))
+            return True
 
         def cfg(self, k, d=None):
             return self.config.get(k, d)
@@ -280,7 +285,7 @@ class TestAnalyzeHeuristicEndToEnd:
                 {"name": "web_crawl"}, {"name": "read_file"}, {"name": "create_plugin"},
             ]}
 
-        def start_job(self, kind, fn, meta=None):
+        def start_job(self, kind, fn, meta=None, resume_action=None):
             class _Job:
                 id = "job_test"
 
@@ -292,6 +297,7 @@ class TestAnalyzeHeuristicEndToEnd:
                     self.updates.append(kw)
 
             job = _Job()
+            job.resume_action = resume_action
             job.result = fn(job)
             self.started_job = job
             return job
@@ -452,3 +458,38 @@ class TestAnalyzeHeuristicEndToEnd:
         assert out["degraded"] is True
         assert out["degraded_reason"] == "timeout"
         assert out["model"]["timed_out"] is True
+
+    def test_health_selftest_and_base_adaptation(self):
+        h = m.health(None, {})
+        assert h["ok"] is True and h["plugin"] == "wish_master"
+        assert h["version"] == m.PLUGIN_VERSION and "resume_action" in h["features"]
+        manifest_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugin.json")
+        import json as _json
+        man = _json.load(open(manifest_path, encoding="utf-8"))
+        assert man["version"] == m.PLUGIN_VERSION
+        assert man["selftest"]["action"] == "health"
+        assert "notify_on_done" in man["config_schema"]["properties"]
+        ui = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui", "index.html"),
+                  encoding="utf-8").read()
+        for token in ("whale.on", "job.progress", "job.done"):
+            assert token in ui, token
+
+    def test_async_job_declares_resume_and_notifies(self):
+        ctx = self._Ctx(reply=self.GOOD)
+        out = m.analyze(ctx, {"requirement": SAMPLES["clear"], "async": True,
+                              "context": "补充背景", "detail_level": "standard"})
+        assert out["ok"] is True and out["job_id"] == "job_test"
+        job = ctx.started_job
+        assert job.resume_action == "resume"
+        assert ctx.notified and ctx.notified[0][0] == "许愿大师"
+        assert "提示词已生成" in ctx.notified[0][1]
+
+        ctx2 = self._Ctx(reply=self.GOOD)
+        res = m.resume(ctx2, {"job_id": "job_old", "meta": {
+            "requirement": SAMPLES["clear"], "context": "补充背景",
+            "detail_level": "standard", "clarify": True, "max_questions": 3,
+        }})
+        assert res["ok"] is True and res["async"] is True
+        assert res["resumed_from"] == "job_old"
+        assert ctx2.started_job.result["ok"] is True
+        assert m.resume(self._Ctx(), {"meta": {}})["ok"] is False

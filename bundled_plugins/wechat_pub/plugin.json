@@ -1,12 +1,15 @@
 {
   "api": "whaletalk.plugin/1",
   "name": "公众号排版与发布",
-  "version": "3.6.1",
+  "version": "4.1.0",
   "dependencies": {
-    "python": ["markdown>=3.5", "Pillow>=10"]
+    "python": [
+      "markdown>=3.5",
+      "Pillow>=10"
+    ]
   },
   "enabled": true,
-  "description": "公众号编辑器与发布助手：接收已经写好的文章（对话成稿 / 本地文件 / 粘贴 / 微信文章链接导入），以编辑器方式完成 Markdown 编辑与快捷排版（5 套主题）、375px 手机真预览（与草稿/发布同一份内联 HTML）、本地保存与版本、正文图片与 8 套封面模板/自定义封面上传、草稿箱新建/更新、发布前体检与用户确认后发布。v3.5：粘贴微信公众号文章链接直接导入正文/图片/封面/来源到本地编辑。v3.6 真正打通编辑器与鲸语主对话：编辑器「发给鲸语 AI」把当前文章+任务（再创作/润色校对/重拟标题摘要/提炼要点/自定义任务）直接发到鲸语主对话（可选「新建对话」或「当前对话」，宿主自动切到会话页并发送），主对话助手回复下方出现「📝 插入到编辑器」，点击后把回复中的 ```article JSON 写回同一篇并自动切回编辑器刷新；对话中可继续追问、联网或用工具。同时向鲸语 AI 开放 get_article / import_wechat / save_article / save_draft / publish 等能力，形成双向工作流。插件后端自身不直接调用模型（ai:false），AI 由鲸语主体提供。",
+  "description": "公众号编辑器与发布助手：接收已经写好的文章（对话成稿 / 本地文件 / 粘贴 / 微信文章链接导入 / 系统剪贴板导入），以编辑器方式完成 Markdown 编辑与快捷排版（5 套内置主题 + 自定义主题编辑器）、375px 手机真预览（与草稿/发布同一份内联 HTML）、本地保存与版本、正文图片与 8 套封面模板/自定义封面上传、草稿箱新建/更新、发布前体检（含排版兼容性/合规用语/封面规格）、用户确认后发布。支持编辑器与鲸语主对话双向工作流（发给鲸语 AI / 回复插入编辑器）、编辑器内流式 AI 选区润色、组件块（自动目录/关注引导/文末名片/两列图组）、多账号 Profile、草稿冲突逐字段对比合并、批量任务宿主托管（进度/取消/恢复）、发布状态后台跟踪自动推送、定时发布队列、多平台适配导出（头条/知乎/掘金/小红书图卡）与数据复盘看板。",
   "runtime": {
     "mode": "worker",
     "entry": "main.py",
@@ -30,6 +33,13 @@
       "command": "wechat_status",
       "action": "status_report",
       "description": "查看公众号排版与发布统计与最近日志"
+    },
+    {
+      "type": "schedule",
+      "id": "queue_tick",
+      "cron": "* * * * *",
+      "action": "publish_queue_run",
+      "description": "????????????????"
     }
   ],
   "permissions": {
@@ -39,7 +49,7 @@
     "files": [
       "workspace"
     ],
-    "ai": false
+    "ai": true
   },
   "config_schema": {
     "type": "object",
@@ -66,7 +76,13 @@
         "type": "string",
         "title": "默认排版主题",
         "description": "minimal 极简黑白 / magazine 杂志排版 / warm 暖纸 / tech 科技蓝 / green 清新绿",
-        "enum": ["minimal", "magazine", "warm", "tech", "green"],
+        "enum": [
+          "minimal",
+          "magazine",
+          "warm",
+          "tech",
+          "green"
+        ],
         "default": "minimal"
       },
       "open_comment": {
@@ -119,7 +135,16 @@
         "type": "string",
         "title": "默认封面模板",
         "description": "gradient 渐变光晕 / split 撞色分栏 / minimal 极简留白 / frame 描边杂志 / dots 点阵网格 / diagonal 斜切色块 / waves 层叠波浪 / terminal 终端窗口",
-        "enum": ["gradient", "split", "minimal", "frame", "dots", "diagonal", "waves", "terminal"],
+        "enum": [
+          "gradient",
+          "split",
+          "minimal",
+          "frame",
+          "dots",
+          "diagonal",
+          "waves",
+          "terminal"
+        ],
         "default": "gradient"
       },
       "cover_text_max": {
@@ -143,6 +168,12 @@
         "title": "导出目录",
         "description": "留空使用工作区 wechat_pub_exports/",
         "default": ""
+      },
+      "notify_on_publish": {
+        "type": "boolean",
+        "title": "?????????",
+        "description": "???????????????????",
+        "default": true
       }
     },
     "required": []
@@ -157,7 +188,19 @@
           "properties": {
             "action": {
               "type": "string",
-              "enum": ["format_preview", "save_article", "get_article", "import_wechat", "save_draft", "update_draft", "publish", "status", "list_articles", "draft_list", "publish_list"],
+              "enum": [
+                "format_preview",
+                "save_article",
+                "get_article",
+                "import_wechat",
+                "save_draft",
+                "update_draft",
+                "publish",
+                "status",
+                "list_articles",
+                "draft_list",
+                "publish_list"
+              ],
               "description": "要执行的动作；最常用：import_wechat（微信链接导入本地文章）、get_article（读文章全文便于 AI 再创作）、save_article（保存/写回同一篇）、save_draft（排版并存草稿）、publish（确认后发布）、format_preview（只预览排版）"
             },
             "article_id": {
@@ -186,7 +229,13 @@
             },
             "theme": {
               "type": "string",
-              "enum": ["minimal", "magazine", "warm", "tech", "green"],
+              "enum": [
+                "minimal",
+                "magazine",
+                "warm",
+                "tech",
+                "green"
+              ],
               "description": "排版主题；留空用文章当前主题或默认主题"
             },
             "cover_path": {
@@ -195,7 +244,16 @@
             },
             "cover_template": {
               "type": "string",
-              "enum": ["gradient", "split", "minimal", "frame", "dots", "diagonal", "waves", "terminal"],
+              "enum": [
+                "gradient",
+                "split",
+                "minimal",
+                "frame",
+                "dots",
+                "diagonal",
+                "waves",
+                "terminal"
+              ],
               "description": "模板封面样式：gradient 渐变光晕 / split 撞色分栏 / minimal 极简留白 / frame 描边杂志 / dots 点阵网格 / diagonal 斜切色块 / waves 层叠波浪 / terminal 终端窗口；默认取插件设置"
             },
             "confirm": {
@@ -235,7 +293,9 @@
               "description": "import_wechat 时是否下载正文图片到工作区（默认 true；false 只保留文字并保留外链图片）"
             }
           },
-          "required": ["action"]
+          "required": [
+            "action"
+          ]
         },
         "exec": {
           "type": "plugin",
@@ -246,7 +306,24 @@
         ],
         "phrases": "公众号排版 保存本地文章 存公众号草稿 更新草稿 发布公众号 导入微信文章 发给鲸语AI再创作",
         "preactivate": [
-          ["公众号", "排版", "公众号草稿", "草稿箱", "存草稿", "发布公众号", "微信文章", "复制 HTML", "导入微信文章", "微信文章链接", "导入公众号文章", "发给鲸语AI", "AI再创作", "AI改写", "AI润色", "重拟标题"]
+          [
+            "公众号",
+            "排版",
+            "公众号草稿",
+            "草稿箱",
+            "存草稿",
+            "发布公众号",
+            "微信文章",
+            "复制 HTML",
+            "导入微信文章",
+            "微信文章链接",
+            "导入公众号文章",
+            "发给鲸语AI",
+            "AI再创作",
+            "AI改写",
+            "AI润色",
+            "重拟标题"
+          ]
         ],
         "budget": {
           "timeout": 180
@@ -254,5 +331,9 @@
       }
     ]
   },
-  "id": "wechat_pub"
+  "id": "wechat_pub",
+  "selftest": {
+    "action": "health",
+    "args": {}
+  }
 }

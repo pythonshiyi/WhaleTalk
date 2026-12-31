@@ -18,7 +18,7 @@
 
 - **版本单一源**：`config_defaults.py` 的 `VERSION`（当前 `3.35.0`）。
 - **能力规模（`tools/check_docs.py` 实测口径）**：**149 个 Agent 工具**（11 组）、
-  **115 个 `/v1` 路由**、**155 个 pytest 文件 / 1587 用例 + 50 个前端 node 套件**、
+  **116 个 `/v1` 路由**、**157 个 pytest 文件 / 1606 用例 + 50 个前端 node 套件**、
   源码约 **8 万余行**（根目录 + `agent_tools/` + `webui/src`）。
   > 数字口径是**实测值**：`python tools/check_docs.py` 会打印当前实测并核对文档；
   > 本文档不再手工维护模块行数，**以该命令输出为准**。
@@ -46,7 +46,7 @@ python web_app.py --no-tray / --no-browser / --no-webui-build / --port X
 python mcp_server.py                     # 作 MCP stdio server（供 Claude/Cline 等外部 host 调工具）
 
 # ── 测试 ──
-python -m pytest -q                      # 后端全量（155 个文件 / 1587 用例，约 73s；CI 同款；pyproject addopts 默认带 --basetemp=.pytest_tmp，Windows teardown 不再误报退出码 1）
+python -m pytest -q                      # 后端全量（157 个文件 / 1606 用例，约 73s；CI 同款；pyproject addopts 默认带 --basetemp=.pytest_tmp，Windows teardown 不再误报退出码 1）
 python -m pytest tests/test_registry.py -q    # 只跑相关文件：日常改动的正确姿势（1–3s；同样自动继承 --basetemp）
 cd webui && npm test                     # 前端 44 个 node 套件（runner 自动发现 tests/*.test.mjs）
 cd webui && npm run test:fast            # 同上，跳过重型渲染套件（日常改前端用）
@@ -111,7 +111,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 | 层 | 模块 | 一句话职责 |
 |---|---|---|
 | **入口** | `web_app.py` | 唯一启动入口：参数解析 → 依赖自检/自动安装 → 桌面+开始菜单快捷方式 → WebUI 自动构建 → 单实例探测 → 起 API → 开浏览器 → 托盘常驻 |
-| **API 层** | `api_server.py` | 本地 HTTP API（标准库 `ThreadingHTTPServer`，**无 Flask**）：REST + SSE 流式，**115 个 `/v1` 路由**；路由表 `_GET_ROUTES`/`_POST_ROUTES`（`@_get_route`/`@_post_route` 装饰器注册）；统一错误出口 `_fail`/`_fail_soft`；审批/询问双向通道；后台调度器 + 进程看门狗 + Webhook 接收 + IM 轮询 |
+| **API 层** | `api_server.py` | 本地 HTTP API（标准库 `ThreadingHTTPServer`，**无 Flask**）：REST + SSE 流式，**116 个 `/v1` 路由**；路由表 `_GET_ROUTES`/`_POST_ROUTES`（`@_get_route`/`@_post_route` 装饰器注册）；统一错误出口 `_fail`/`_fail_soft`；审批/询问双向通道；后台调度器 + 进程看门狗 + Webhook 接收 + IM 轮询 |
 | **能力引擎** | `deepseek_client.py` | 统一模型客户端（`DeepSeekClient.chat`：thinking/多模态/流式/重试/工具循环）+ 六层工具注册表（`TOOLS`/`TOOL_CALL_MAP`）+ smart_tools 智能调取 + 上下文压缩辅助 + 自我进化验证链。**工具实现已迁出至 `agent_tools/`** |
 | **工具声明** | `toolkit.py` | **`@tool()` 装饰器 + 注册表 + 六层构建函数**——工具系统单一事实源（见 §6.1） |
 | **钩子管线** | `tool_hooks.py` | 横切关注点收口：pre/post 钩子表 + `wrap()` 包装器；在 `@tool()` **注册处**统一包装执行体，任何调用路径都逃不掉钩子（P0-1） |
@@ -205,7 +205,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
 | `tools/` | 开发门禁：`audit_tools.py`（六层一致性）、`validate_tools.py`（smart_tools 全链路）、`island_check.py`（十层孤岛）、`check_docs.py`（文档数字校验）、路由生成/校验脚本（`_gen_routes.py` / `_verify_routes.py` / `_verify_route_bodies.py`，P2-8 路由表化的一次性迁移工具，已完成使命）、`_restore_proposals.py`（从会话救回被误删提案）、`check_silent_except.py`（静默吞异常基线差分门禁 + `silent_except_baseline.txt`） |
 | `plugin_system.py` / `whale_plugin.py` | 独立插件系统（`whaletalk.plugin/1`）：manifest 校验、`.wtp` 打包安装升级（失败回滚恢复旧版）、子进程运行时、命令/定时/Webhook 触发、配置/权限/日志、CLI；宿主服务 `host.call_tool` / `host.secret` / `host.ai.complete`（`ctx.ai_complete`，受 `permissions.ai` 约束）；SDK 为 `Plugin`/`PluginContext` + `JobManager`（`ctx.start_job` + 内置 `__job_status`/`__job_cancel`）；目录/许愿安装记录 `origin` 源码目录，`reload` 自动同步并热重载；卸载强制 `confirm`、删数据前自动备份；机制见 [docs/插件系统.md](插件系统.md) |
 | `capabilities/` | 内置能力包（`*.json` manifest，可带同目录 Python 执行体；随包分发、不可卸载） |
-| `tests/` | 后端回归 155 个 pytest 文件 / 1587 用例 |
+| `tests/` | 后端回归 157 个 pytest 文件 / 1606 用例 |
 | `webui/tests/` | 前端 node 测试 22 个 `*.test.mjs` + `ssrRender.mjs`/`ssrEntry.mjs`（vite 8 SSR 渲染回归基建，非测试文件） |
 | `webui/runTests.mjs` | 前端套件跑测器：**自动发现** `tests/*.test.mjs`（`npm test`）。新增套件无需改任何配置 |
 | `trust/` / `evolutions/` | 信任内核数据 / 进化提案（均 `.gitignore`，不入库；**全新检出不存在的目录属预期**） |
@@ -246,7 +246,7 @@ python diagnostics.py --export           # 落盘到 data/diagnostics/，或在 
   `("qpath",path)`（去查询串精确）。**表顺序即匹配优先级（= 源码顺序）**。
 - 兼容 `/api/v1/...` 与 `/v1/...`（Vite 代理）。
 
-### 4.3 端点分组（共 115 个 `/v1` 路由）
+### 4.3 端点分组（共 116 个 `/v1` 路由）
 
 **会话与消息**：`GET /v1/sessions` · `/v1/sessions/<id>/messages` · `POST /v1/sessions`
 (+`delete_batch`/`delete`/`pin`/`rename`/`tags`) · `POST /v1/search`
@@ -293,7 +293,7 @@ chunked 编码，帧格式 `data: {json}\n\n`。事件类型：`reasoning`（思
 ```
 前端 Composer → POST /v1/chat/stream（或 /v1/chat）
   → _valid_messages（角色/长度/条数校验）
-  → _sync_request_full_auto（按请求同步 FULL_AUTO 权限）
+  → _request_full_auto → permissions.full_auto_scope（请求级 FULL_AUTO 快照，不改进程全局）
   → _client_from_cfg（Profile/模型/Key 解析 → DeepSeekClient）
   → _chat_kwargs（mode=task/dialog 决定 tools/pure_chat；thinking/温度/seed 透传）
   → _inject_system_messages（上下文装配，Provider 表驱动，见 §5.1）
@@ -332,12 +332,12 @@ chunked 编码，帧格式 `data: {json}\n\n`。事件类型：`reasoning`（思
 - 图片内联：统一模型 V4.1 Flash 原生多模态默认看图；仅「自定义端点 + 明确不支持图片的模型名」
   时才切 `VISION_MODEL` 兜底。
 - thinking 档位：none/low/medium/high/max/auto；none 走 temperature/top_p，其余走 `reasoning_effort`。
-- 工具轮上限 `MAX_TOOL_ROUNDS=24`（config `max_tool_rounds` 默认 24；0=不限；剩 2 轮注入收尾提示）；空响应重试 1 次；同参数连续调用 3 次触发循环防护；`ProgressGuard` 连续 5 轮仅探索/运行脚本无产物落地时附效率提醒（不拦截）；
-  计划连续拒绝 3 次终止；工具总超时 300s；停止后 1.5s 宽限期收已提交工具真实结果
+- 工具轮上限：config `max_tool_rounds` 默认 0=不限（`MAX_TOOL_ROUNDS` 环境兜底同为 0；仅显式配置正数时才注入收尾提示）；空响应重试 2 次；同参数连续 3 次触发循环提醒（不拦截）；`ProgressGuard` 连续 5 轮仅探索/运行脚本无产物落地时附效率提醒（不拦截）；
+  计划连续拒绝 3 次终止；工具总超时默认不限（`TOOL_TOTAL_TIMEOUT` 0=不限）；停止后不再发起新工具，**已提交的并行工具会全部等完并如实记录真实结果**
   （**防副作用重复执行**）。
 - 工具并行：普通池 4 worker + 长任务池 2 worker（`_LONG_TOOL_NAMES` 走独立池）；
   交互工具（ask_user/request_permission）串行。
-- 工具结果 >1.6 万字符自动落盘（`_persist_long_result`），上下文只留路径 + 摘要；工具循环超过 12 万字符时旧工具结果压成首尾摘要（`compact_tool_history`，保留最近 8 条原文）；单任务墙钟软预算 600s 到点提醒收尾。
+- 长结果落盘 / 旧工具结果压缩 / 墙钟软预算均为可选配置，默认关闭（`RESULT_INTO_CONTEXT_MAX=0`、`TOOL_HISTORY_SOFT_CHARS=0`、`TASK_TIME_BUDGET=0`）；设置正数后分别启用：超限落盘只留路径+摘要、旧结果压成首尾摘要、到点注入一次收尾提醒。
 - 工具完成后挂 `_tool_bookkeeping`（api_server）：审计 + 工具链记录 + **失败/成功模式** +
   **长任务自动断点**（G15）+ 自动断点清理。
 
@@ -530,7 +530,7 @@ def my_tool(...): ...
    兜底；bat 用 `chcp 65001`；`.ps1` 快捷方式脚本写 `utf-8-sig`。
 10. **打包路径**：PyInstaller frozen 模式 `__file__` 指向 _MEIPASS——配置/数据用 exe 所在目录
     （`_runtime_dir`），只读资源（webui/dist、capabilities）用原始模块目录（`_ORIG_DIR`）。
-11. **工具超时**：无内部超时的工具会卡死整轮 → `_TOOL_TOTAL_TIMEOUT` 300s 兜底，超时如实标记不等待。
+11. **工具超时**：`_TOOL_TOTAL_TIMEOUT` 默认 0=不限（可按需配置正数兜底），超时如实标记不等待。
 12. **停止语义**：停止后副作用已发生的工具（发信/写文件/启进程）要拿真实结果写回历史，
     写"已中断"会让模型下轮重试同参数造成重复执行。
 13. **过期记忆比没有记忆更危险**：任何注入上下文的"事实"都必须有生命周期与消解通道
@@ -686,7 +686,7 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 理由很直接——缺工具时那两层会以"跳过"形态返回，判定逻辑很容易把它们当成通过，
 那就成了「分支 + 四层假装」。宁可拒绝，也不在证明不了的环境里假装验证过。
 
-## 14. 测试资产速查（tests/，155 个 pytest 文件 / 1587 用例）
+## 14. 测试资产速查（tests/，157 个 pytest 文件 / 1606 用例）
 
 按领域分组（文件名即内容）：
 
@@ -763,5 +763,5 @@ smart_tools 模式下模型只看到 `activate_tools` + 少量预激活工具，
 
 ---
 
-*本文档由 AI 读取源码后整理，符号名与代码一致；规模数字（149 工具 / 11 组 / 109 路由 / 1587 用例 / 版本 3.35.0）
+*本文档由 AI 读取源码后整理，符号名与代码一致；规模数字（149 工具 / 11 组 / 109 路由 / 1606 用例 / 版本 3.35.0）
 由 `tools/check_docs.py` 实测口径。行号会随迭代漂移，不承诺行号准确性。*

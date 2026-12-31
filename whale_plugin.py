@@ -47,11 +47,13 @@ class JobCancelled(RuntimeError):
 class PluginJob:
     """插件后台任务句柄：任务函数通过 ``job.update(...)`` 上报阶段，UI 轮询进度。"""
 
-    def __init__(self, kind, meta=None):
+    def __init__(self, kind, meta=None, host_call=None, resume_action=None):
         self.id = uuid.uuid4().hex[:12]
         self.kind = str(kind or "task")
         self._lock = threading.Lock()
         self._cancel_ev = threading.Event()
+        self._host = host_call if callable(host_call) else None
+        self.resume_action = str(resume_action or "").strip()
         self._data = {
             "id": self.id, "kind": self.kind, "running": True, "phase": "queued",
             "message": "", "progress": None, "total": None,
@@ -60,6 +62,18 @@ class PluginJob:
             "result": None, "error": "", "cancelled": False,
             "started_at": time.time(), "finished_at": None,
         }
+        # 宿主托管：先在宿主账本登记（持久化），拿到宿主任务 id 后对前端透明
+        if self._host:
+            try:
+                hj = self._host("host.job.create", {
+                    "kind": self.kind, "meta": self._data["meta"],
+                    "resume_action": self.resume_action,
+                })
+                if isinstance(hj, dict) and hj.get("id"):
+                    self.id = str(hj["id"])
+                    self._data["id"] = self.id
+            except Exception:  # silent-except: 宿主账本不可用时退回纯本地任务
+                pass
 
     def update(self, **fields):
         """更新阶段/消息/进度/步骤/流式输出：支持 phase、message、progress、total、steps、output。线程安全。"""
@@ -72,18 +86,36 @@ class PluginJob:
                 self._data["steps"] = [dict(x) if isinstance(x, dict) else str(x) for x in (steps or [])][:50]
             if "output" in fields:
                 self._data["output"] = str(fields.get("output") or "")[-40000:]
+            host_fields = {k: self._data.get(k) for k in
+                           ("phase", "message", "progress", "total", "steps", "output") if k in fields}
+        if self._host and host_fields:
+            try:
+                self._host("host.job.update", {"job_id": self.id, "fields": host_fields})
+            except Exception:  # silent-except: 宿主账本同步失败时本地进度仍有效
+                pass
 
     @property
     def cancelled(self):
         return self._cancel_ev.is_set()
 
     def check_cancelled(self):
-        """在任务循环里调用；收到 ``__job_cancel`` 后抛出 JobCancelled 结束任务。"""
+        """在任务循环里调用；收到取消请求（本地 __job_cancel 或宿主账本标记）后抛出 JobCancelled。"""
+        if not self._cancel_ev.is_set() and self._host:
+            try:
+                if self._host("host.job.cancelled", {"job_id": self.id}):
+                    self._cancel_ev.set()
+            except Exception:  # silent-except: 取消状态查询失败时仅按本地取消标记判断
+                pass
         if self._cancel_ev.is_set():
             raise JobCancelled("任务已取消")
 
     def request_cancel(self):
         self._cancel_ev.set()
+        if self._host:
+            try:
+                self._host("host.job.cancel", {"job_id": self.id})
+            except Exception:  # silent-except: 宿主取消失败时本地取消标记仍生效
+                pass
 
     def _finish(self, *, result=None, error="", cancelled=False):
         with self._lock:
@@ -91,6 +123,15 @@ class PluginJob:
                 "running": False, "finished_at": time.time(), "result": result,
                 "error": str(error or ""), "cancelled": bool(cancelled),
             })
+        if self._host:
+            status = "cancelled" if cancelled else ("error" if error else "done")
+            try:
+                self._host("host.job.finish", {
+                    "job_id": self.id, "status": status, "result": result,
+                    "error": str(error or ""), "cancelled": bool(cancelled),
+                })
+            except Exception:  # silent-except: 宿主账本收尾失败不阻断本地任务收尾
+                pass
 
     def snapshot(self):
         with self._lock:
@@ -121,15 +162,16 @@ class JobManager:
     任务线程是 daemon：reload/stop 会随 worker 退出而中断，持久化由插件自己负责。
     """
 
-    def __init__(self, keep=30):
+    def __init__(self, keep=30, host_call=None):
         self._lock = threading.Lock()
         self._jobs = {}
         self._keep = max(1, int(keep or 30))
+        self._host_call = host_call if callable(host_call) else None
 
-    def start(self, kind, fn, meta=None):
+    def start(self, kind, fn, meta=None, resume_action=None):
         if not callable(fn):
             raise TypeError("任务函数必须可调用")
-        job = PluginJob(kind, meta=meta)
+        job = PluginJob(kind, meta=meta, host_call=self._host_call, resume_action=resume_action)
         with self._lock:
             self._jobs[job.id] = job
             if len(self._jobs) > self._keep:
@@ -219,6 +261,80 @@ class PluginContext:
         """读取宿主配置的非敏感部分（已剔除 API Key/secret/token/cookie 等字段）。"""
         return self.plugin._call_host("host.config.get", {}, timeout=15.0)
 
+    def host_services(self):
+        """发现宿主托管服务与事件主题（返回 {protocol, rpc, services:[...], events:[...]}）。"""
+        return self.plugin._call_host("host.services", {}, timeout=15.0)
+
+    def emit(self, topic, payload=None):
+        """向宿主事件总线发布事件（触发所有订阅该主题的插件事件触发器）。"""
+        return self.plugin._call_host("host.event.emit", {
+            "topic": str(topic or ""), "payload": payload if isinstance(payload, dict) else {},
+        }, timeout=30.0)
+
+    def ui_emit(self, event, data=None):
+        """向本插件界面推送事件：前端 ``whale.on(event, cb)`` 实时收到。"""
+        return self.plugin._call_host("host.ui.emit", {
+            "event": str(event or ""), "data": data if isinstance(data, dict) else {},
+        }, timeout=15.0)
+
+    def notify(self, text, title="鲸语插件通知", *, silent=False, duration="short"):
+        """发送桌面通知（走宿主 notify_desktop 能力）。"""
+        return self.plugin._call_host("host.notify", {
+            "title": str(title or "鲸语插件通知"), "text": str(text or ""),
+            "silent": bool(silent), "duration": str(duration or "short"),
+        }, timeout=30.0)
+
+    def clipboard_get(self):
+        """读取系统剪贴板文本（纯文本）。"""
+        return self.plugin._call_host("host.clipboard.get", {}, timeout=15.0)
+
+    def clipboard_set(self, text):
+        """写入系统剪贴板文本。"""
+        return self.plugin._call_host("host.clipboard.set", {"text": str(text or "")}, timeout=15.0)
+
+    def sessions_list(self, limit=20, offset=0):
+        """列出宿主会话（返回 {ok, sessions:[{id,name,saved_at,message_count,preview,...}], total}）。"""
+        return self.plugin._call_host("host.sessions.list", {
+            "limit": int(limit or 20), "offset": int(offset or 0),
+        }, timeout=30.0)
+
+    def session_get(self, session_id):
+        """读取宿主会话（含 messages 列表）。"""
+        return self.plugin._call_host("host.sessions.get", {"session_id": str(session_id or "")}, timeout=30.0)
+
+    def sessions_search(self, query, limit=20):
+        """在宿主会话消息中按关键字搜索（返回 {ok, hits:[{session_id,session_name,index,role,snippet}], count}）。"""
+        return self.plugin._call_host("host.sessions.search", {
+            "query": str(query or ""), "limit": int(limit or 20),
+        }, timeout=30.0)
+
+    def session_create(self, name="插件创建会话", messages=None, model="", persona_id=""):
+        """创建宿主会话并写入初始消息，返回 {ok, session_id, session}。"""
+        return self.plugin._call_host("host.sessions.create", {
+            "name": str(name or "插件创建会话"),
+            "messages": messages if isinstance(messages, list) else [],
+            "model": str(model or ""), "persona_id": str(persona_id or ""),
+        }, timeout=30.0)
+
+    def session_append(self, session_id, messages):
+        """向已有宿主会话追加消息（[{role,content},...]）。"""
+        return self.plugin._call_host("host.sessions.append", {
+            "session_id": str(session_id or ""),
+            "messages": messages if isinstance(messages, list) else [],
+        }, timeout=30.0)
+
+    def open_url(self, url):
+        """用系统默认浏览器打开 http(s) 链接。"""
+        return self.plugin._call_host("host.open_url", {"url": str(url or "")}, timeout=15.0)
+
+    def theme_get(self):
+        """读取宿主当前主题与自定义主题名列表（{ok, theme, custom_themes}）。"""
+        return self.plugin._call_host("host.theme.get", {}, timeout=15.0)
+
+    def theme_set(self, theme):
+        """设置宿主主题（内置 light/dark/... 或自定义主题名；写入配置）。"""
+        return self.plugin._call_host("host.theme.set", {"theme": str(theme or "")}, timeout=15.0)
+
     def call_plugin(self, plugin_id, action=None, args=None):
         """调用其他插件的动作（由宿主 plugin_system 编排，返回含 result 的字典）。"""
         return self.plugin._call_host("host.plugin.invoke", {
@@ -258,15 +374,43 @@ class PluginContext:
         except Exception:  # noqa: BLE001 - 预算辅助不可用时由插件回退默认
             return max(1024, int(chars * 1.25) + (800 if json_output else 200))
 
-    def start_job(self, kind, fn, meta=None):
-        """启动后台任务（fn(job)），返回 PluginJob；用 ``__job_status`` 轮询进度。"""
-        return self.plugin.jobs.start(kind, fn, meta=meta)
+    def start_job(self, kind, fn, meta=None, resume_action=None):
+        """启动后台任务（fn(job)），返回 PluginJob；用 ``__job_status`` 轮询进度。
+
+        resume_action：可选，宿主在任务被中断/失败后调用 ``resume_plugin_job`` 时要调的
+        插件动作名；该动作收到 {job_id, kind, meta, resume: true}，通常用 meta 重新
+        ``ctx.start_job(...)`` 并返回 {"job_id": 新任务 id}。
+        """
+        return self.plugin.jobs.start(kind, fn, meta=meta, resume_action=resume_action)
 
     def job_status(self, job_id=None, kind=None):
-        return self.plugin.jobs.status(job_id=job_id, kind=kind)
+        """查询任务：先看本 worker 内存，再回退宿主托管账本（worker 重载后仍可查）。"""
+        job = self.plugin.jobs.status(job_id=job_id, kind=kind)
+        if job is None:
+            try:
+                job = self.plugin._call_host("host.job.get",
+                                             {"job_id": job_id, "kind": kind}, timeout=10.0)
+            except Exception:  # silent-except: 宿主任务查询不可用时视为无任务
+                job = None
+        return job
 
     def cancel_job(self, job_id=None, kind=None):
-        return self.plugin.jobs.cancel(job_id=job_id, kind=kind)
+        job = self.plugin.jobs.cancel(job_id=job_id, kind=kind)
+        if job is None:
+            try:
+                job = self.plugin._call_host("host.job.cancel",
+                                             {"job_id": job_id, "kind": kind}, timeout=10.0)
+            except Exception:  # silent-except: 宿主取消失败时返回 None
+                job = None
+        return job
+
+    def list_jobs(self, limit=20):
+        """列出本插件由宿主托管的后台任务（含 worker 重载/崩溃前的历史任务）。"""
+        try:
+            res = self.plugin._call_host("host.job.list", {"limit": int(limit or 20)}, timeout=15.0)
+            return res.get("jobs", []) if isinstance(res, dict) else []
+        except Exception:  # silent-except: 宿主任务列表不可用时返回空列表
+            return []
 
     def data_path(self, *parts):
         path = os.path.join(self.data_dir, *[str(p) for p in parts])
@@ -332,7 +476,7 @@ class Plugin:
         self._seq = 0
         self.config = self._load_config()
         self._running = False
-        self.jobs = JobManager()
+        self.jobs = JobManager(host_call=self._call_host)
         # 内置任务动作：插件作者不用每次自己写 job_status / 状态字典 / 轮询协议
         self._register_action("__job_status", self._action_job_status)
         self._register_action("__job_cancel", self._action_job_cancel)
@@ -376,14 +520,14 @@ class Plugin:
 
     def _action_job_status(self, ctx, args):
         args = args if isinstance(args, dict) else {}
-        job = self.jobs.status(args.get("job_id") or None, args.get("kind") or None)
+        job = ctx.job_status(job_id=args.get("job_id") or None, kind=args.get("kind") or None)
         if job is None:
             return {"ok": False, "error": "任务不存在"}
         return {"ok": True, "job": job}
 
     def _action_job_cancel(self, ctx, args):
         args = args if isinstance(args, dict) else {}
-        job = self.jobs.cancel(args.get("job_id") or None, args.get("kind") or None)
+        job = ctx.cancel_job(job_id=args.get("job_id") or None, kind=args.get("kind") or None)
         if job is None:
             return {"ok": False, "error": "任务不存在"}
         return {"ok": True, "job": job}
@@ -434,6 +578,10 @@ class Plugin:
         return self.action(name)
 
     def schedule(self, name=None):
+        return self.action(name)
+
+    def event(self, name=None):
+        """事件处理器装饰器（与 action 等价；配合 manifest.triggers 的 type=event 路由）。"""
         return self.action(name)
 
     def on_start(self, fn=None):

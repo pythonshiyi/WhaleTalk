@@ -1,7 +1,9 @@
 # 织网者（weaver）使用说明 & 能力调用文档
 
 > 给鲸语 AI 的主人。这是一个通用采集插件：**登录态管理 + 取数阶梯 + 抗改版抽取 + 配方自愈 + 快照对比**。
-> 插件 id：`weaver`　版本：`2.4.0`　自带源码：`bundled_plugins/weaver/`（第二个默认自带插件，随版本自动同步）
+> 插件 id：`weaver`　版本：`2.5.0`　自带源码：`bundled_plugins/weaver/`（第二个默认自带插件，随版本自动同步）
+>
+> **v2.5 基座适配**：`run` 任务走宿主托管任务并声明 `resume_action="resume"`（排队/中断/失败后可在插件中心或 `plugin_manage(action="resume_job")` 恢复，配合断点续采）；任务进度由基座自动推送 `job.progress` / `job.done`（界面已改为事件订阅，旧宿主自动回退轮询）；监控检测到变化时除 Webhook 外还会发桌面通知（`notify_desktop`，默认开）并推送 `monitor.changed` 界面事件；新增 `health` 动作供 `selftest` 使用。
 
 ---
 

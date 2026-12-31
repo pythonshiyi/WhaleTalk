@@ -2,8 +2,8 @@
   "api": "whaletalk.plugin/1",
   "id": "weaver",
   "name": "织网者",
-  "version": "2.4.0",
-  "description": "通用采集插件：登录态档案（域名绑定、DPAPI 加密、Netscape/JSON cookie 导入与过期提示/使用审计）+ 取数阶梯（curl_cffi → httpx → requests，支持 GET/POST、JSON/form 请求体与配方级请求头，可选 HTTP 代理与 Playwright 渲染兜底/等待选择器/交互动作 DSL/抽取为空自动渲染重试，响应体/类型上限、总超时预算、Retry-After 退避、SSRF/重定向校验、robots 开关、域名限速）+ 抗改版抽取（语义锚点 + 多候选回退，命中率护栏自愈 + 质量评分/历史/可选自动回滚，字段校验规则与逐候选诊断，JSON-LD/嵌入 JSON 兜底）+ 字段转换管道 + JSON API 数据源（浏览器捕获 XHR/fetch 接口并生成 json_api 配方）+ 可选 LLM 兜底抽取/变化摘要 + 快照对比（新增/删除/变更、page/next/cursor 页级条件请求、忽略字段、告警规则、Webhook 通知冷却、连续失败自动暂停）+ 页面 fixture 离线回归。支持无配方启发式/表格/跨页验证发现、page/next/cursor 多种翻页、受控并发、断点续采、运行结果持久化查询/对比/删除/数据集查询、配方标签搜索/校验/导入导出、每配方写锁、schema 版本管理、结果结构化入 SQLite。",
+  "version": "2.5.0",
+  "description": "通用采集插件：登录态档案（域名绑定、DPAPI 加密、Netscape/JSON cookie 导入与过期提示/使用审计）+ 取数阶梯（curl_cffi → httpx → requests，支持 GET/POST、JSON/form 请求体与配方级请求头，可选 HTTP 代理与 Playwright 渲染兜底/等待选择器/交互动作 DSL/抽取为空自动渲染重试，响应体/类型上限、总超时预算、Retry-After 退避、SSRF/重定向校验、robots 开关、域名限速）+ 抗改版抽取（语义锚点 + 多候选回退，命中率护栏自愈 + 质量评分/历史/可选自动回滚，字段校验规则与逐候选诊断，JSON-LD/嵌入 JSON 兜底）+ 字段转换管道 + JSON API 数据源（浏览器捕获 XHR/fetch 接口并生成 json_api 配方）+ 可选 LLM 兜底抽取/变化摘要 + 快照对比（新增/删除/变更、page/next/cursor 页级条件请求、忽略字段、告警规则、Webhook 通知冷却、连续失败自动暂停）+ 页面 fixture 离线回归。支持无配方启发式/表格/跨页验证发现、page/next/cursor 多种翻页、受控并发、断点续采、运行结果持久化查询/对比/删除/数据集查询、配方标签搜索/校验/导入导出、每配方写锁、schema 版本管理、结果结构化入 SQLite。 v2.5????????run ????????? resume_action???????????????????? + whale.on ???selftest ??????",
   "runtime": {
     "mode": "worker",
     "entry": "main.py",
@@ -201,6 +201,12 @@
         "title": "监控连续失败自动暂停阈值",
         "description": "monitor 连续失败达到该次数后自动暂停（传 resume_monitor:true 可恢复）；0 表示不自动暂停",
         "default": 5
+      },
+      "notify_desktop": {
+        "type": "boolean",
+        "title": "????????",
+        "description": "??????????????????????? Webhook ??????",
+        "default": true
       }
     },
     "required": []
@@ -323,7 +329,9 @@
             },
             "fields": {
               "type": "array",
-              "items": {"type": "string"},
+              "items": {
+                "type": "string"
+              },
               "description": "只返回指定字段名列表（可选）"
             },
             "sort": {
@@ -467,5 +475,9 @@
         }
       }
     ]
+  },
+  "selftest": {
+    "action": "health",
+    "args": {}
   }
 }

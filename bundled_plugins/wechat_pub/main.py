@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""公众号编辑器与发布助手 v3.5（wechat_pub）。
+"""公众号编辑器与发布助手 v4.1.0（wechat_pub）。
 
 定位：接收已经写好的文章或导入微信公众号文章链接 → 确定性 Markdown→公众号内联样式 HTML 排版
 → 本地保存/版本 → 图片与封面 → 公众号草稿箱（新增/更新/列表/删除）→ 发布前体检 → 用户确认后发布。
@@ -8,9 +8,16 @@ v3.6：真正打通编辑器与鲸语主对话——编辑器「发给鲸语 AI�
       （界面经鲸语桥 editor.send_to_chat，由宿主切到会话页并发送），主对话助手回复下方
       「插入到编辑器」把回复中的 ```article JSON 写回同一篇（经宿主直接调用本插件
       save_article 并回推 article_updated 刷新编辑器）；插件后端不直接调用模型。
+v4.0：批量任务宿主托管（async/resume_batch）、发布状态后台跟踪（publish_watch/publish.status）、
+      兼容性+合规+封面规格体检（checks）、编辑器内流式 AI（whale.chat.stream 选区处理，permissions.ai=true）、
+      自定义主题编辑器（theme_*）、组件块（目录/关注引导/文末名片/图组）、多账号 Profile、
+      草稿冲突逐字段 diff/merge。
+v4.1：P2 定时发布队列（publish_queue_* + 每分钟 schedule 触发器）、多平台适配导出
+      （platform_list/export_platform：头条/知乎/掘金/小红书图卡）、数据复盘看板
+      （record_metrics/metrics_summary/metrics_sync）。
 
 数据：data/settings.json、data/articles/*.json、data/covers/*.png、
-      data/image_cache.json、data/run_log.json、data/token_cache.json
+      data/image_cache.json、data/run_log.json、data/token_cache.json、data/publish_queue.json
 """
 from __future__ import annotations
 
@@ -27,7 +34,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import requests
 
@@ -49,6 +56,7 @@ if _PLUGIN_DIR not in sys.path:
 import render as render_mod  # noqa: E402
 import cover as cover_mod  # noqa: E402
 import wx_import  # noqa: E402
+import platforms as platform_mod  # noqa: E402
 
 plugin = Plugin()
 
@@ -60,12 +68,13 @@ SETTINGS_BACKUP = os.path.join(DATA_DIR, "settings.v2.bak.json")
 TOKEN_FILE = os.path.join(DATA_DIR, "token_cache.json")
 LOG_FILE = os.path.join(DATA_DIR, "run_log.json")
 IMAGE_CACHE_FILE = os.path.join(DATA_DIR, "image_cache.json")
+PUBLISH_QUEUE_FILE = os.path.join(DATA_DIR, "publish_queue.json")
 
 WX_API = "https://api.weixin.qq.com"
 MAX_HTML_CHARS = 20000
 MAX_TITLE_CHARS = 64
 MAX_DIGEST_CHARS = 120
-VERSION = "3.6.1"
+VERSION = "4.1.0"
 
 _IO_LOCK = threading.RLock()
 _LOG_LOCK = threading.Lock()
@@ -89,6 +98,10 @@ DEFAULT_SETTINGS = {
     "default_cover_template": cover_mod.DEFAULT_TEMPLATE,
     "version_keep": 10,
     "export_dir": "",
+    "notify_on_publish": True,
+    "custom_themes": {},
+    "accounts": [],
+    "current_account": "",
 }
 
 _LEGACY_KEYS = {
@@ -245,6 +258,36 @@ def _migrate_settings_file():
             _save_json(SETTINGS_BACKUP, raw)
 
 
+def _normalize_accounts(raw):
+    out, seen = [], set()
+    if isinstance(raw, list):
+        for it in raw:
+            if not isinstance(it, dict):
+                continue
+            aid = re.sub(r"[^A-Za-z0-9_-]", "", str(it.get("id") or ""))[:32]
+            if not aid or aid in seen:
+                continue
+            seen.add(aid)
+            out.append({
+                "id": aid,
+                "name": str(it.get("name") or aid).strip()[:40] or aid,
+                "appid": str(it.get("appid") or "").strip()[:64],
+                "appsecret": str(it.get("appsecret") or "").strip()[:128],
+                "author": str(it.get("author") or "").strip()[:16],
+            })
+    return out[:20]
+
+
+def _normalize_components(comp):
+    c = comp if isinstance(comp, dict) else {}
+    return {
+        "toc": _bool(c.get("toc"), False),
+        "toc_title": str(c.get("toc_title") or "目录").strip()[:30] or "目录",
+        "follow": str(c.get("follow") or "").strip()[:300],
+        "footer": str(c.get("footer") or "").strip()[:300],
+    }
+
+
 def _load_settings():
     out = dict(DEFAULT_SETTINGS)
     cfg = plugin.config if isinstance(plugin.config, dict) else {}
@@ -257,6 +300,22 @@ def _load_settings():
             if k in saved and saved[k] not in (None, ""):
                 out[k] = saved[k]
     _migrate_settings_file()
+    # 自定义主题：注册到渲染引擎（须在 default_theme/文章主题校验前完成）
+    out["custom_themes"] = out.get("custom_themes") if isinstance(out.get("custom_themes"), dict) else {}
+    with contextlib.suppress(Exception):
+        render_mod.set_custom_themes(out["custom_themes"])
+    # 多账号：accounts + current_account；选中账号的凭据覆盖到顶层 appid/secret/author
+    out["accounts"] = _normalize_accounts(out.get("accounts"))
+    cur_acc = str(out.get("current_account") or "").strip()
+    out["current_account"] = cur_acc if any(a["id"] == cur_acc for a in out["accounts"]) else ""
+    if out["accounts"] and not out["current_account"]:
+        out["current_account"] = out["accounts"][0]["id"]
+    active = next((a for a in out["accounts"] if a["id"] == out["current_account"]), None)
+    if active:
+        out["appid"] = active["appid"]
+        out["appsecret"] = active["appsecret"]
+        if active.get("author"):
+            out["author"] = active["author"]
     out["appid"] = str(out.get("appid") or "").strip()
     out["appsecret"] = str(out.get("appsecret") or "").strip()
     out["author"] = str(out.get("author") or "").strip()[:16]
@@ -275,7 +334,31 @@ def _load_settings():
     out["default_cover_template"] = ct if ct in cover_mod.TEMPLATE_IDS else cover_mod.DEFAULT_TEMPLATE
     out["version_keep"] = _int_setting(out.get("version_keep"), 10, 1, 50)
     out["export_dir"] = str(out.get("export_dir") or "").strip()[:240]
+    out["notify_on_publish"] = _bool(out.get("notify_on_publish"), True)
     return out
+
+
+def _safe_notify(ctx, text, title="公众号排版与发布"):
+    """桌面通知（宿主新能力 ctx.notify）：ctx 缺失/旧宿主时静默跳过。"""
+    fn = getattr(ctx, "notify", None)
+    if not callable(fn):
+        return False
+    try:
+        fn(str(text)[:200], title=title)
+        return True
+    except Exception:  # noqa: BLE001 - 通知失败不影响业务结果
+        return False
+
+
+def _clipboard_text(ctx):
+    """读取系统剪贴板文本（宿主新能力 ctx.clipboard_get）；不可用时返回 None。"""
+    fn = getattr(ctx, "clipboard_get", None)
+    if not callable(fn):
+        return None
+    try:
+        return str(fn() or "")
+    except Exception:  # noqa: BLE001 - 剪贴板不可读时按不可用处理
+        return None
 
 
 # ───────────────────────── 文章存取 ─────────────────────────
@@ -345,6 +428,7 @@ def _normalize_article(a):
     a.setdefault("draft_snapshot", {})
     if not isinstance(a.get("draft_snapshot"), dict):
         a["draft_snapshot"] = {}
+    a["components"] = _normalize_components(a.get("components"))
     try:
         a["draft_index"] = max(0, int(a.get("draft_index") or 0))
     except (TypeError, ValueError):
@@ -681,6 +765,8 @@ def _fields_from_args(args, s):
             fields["content_md"] = stripped
     if "digest" not in fields and fields.get("content_md") is None and "content" in args:
         fields["digest"] = str(args.get("digest") or "")
+    if isinstance(args.get("components"), dict):
+        fields["components"] = _normalize_components(args.get("components"))
     if not fields.get("digest") and s.get("auto_digest") and fields.get("content_md"):
         fields["digest"] = _plain(fields["content_md"])[: int(s.get("digest_max") or MAX_DIGEST_CHARS)]
     return fields
@@ -700,6 +786,10 @@ def _apply_article_overrides(art, args, s):
             if key in ("theme", "cover_template"):
                 v = v.lower()
             out[key] = v
+    if isinstance(args.get("components"), dict):
+        merged = dict(out.get("components") or {})
+        merged.update(args.get("components") or {})
+        out["components"] = _normalize_components(merged)
     if out.get("theme") not in render_mod.THEMES:
         out["theme"] = s.get("default_theme") or render_mod.DEFAULT_THEME
     if out.get("cover_template") and out.get("cover_template") not in cover_mod.TEMPLATE_IDS:
@@ -754,11 +844,15 @@ def _get_token_locked(force=False):
     appid, secret = s["appid"], s["appsecret"]
     if not appid or not secret:
         raise WxError(-100, "尚未配置公众号 AppID / AppSecret")
-    cache = _load_json(TOKEN_FILE, {}) or {}
+    raw_cache = _load_json(TOKEN_FILE, {}) or {}
+    caches = raw_cache.get("accounts") if isinstance(raw_cache.get("accounts"), dict) else {}
+    if raw_cache.get("appid") and raw_cache.get("token") and not caches:
+        caches = {str(raw_cache.get("appid")): {"token": raw_cache.get("token"),
+                                                "expires_at": raw_cache.get("expires_at") or 0}}
+    ent = caches.get(appid) if isinstance(caches.get(appid), dict) else {}
     now = time.time()
-    if (not force and cache.get("appid") == appid and cache.get("token")
-            and float(cache.get("expires_at") or 0) - now > 300):
-        return cache["token"]
+    if not force and ent.get("token") and float(ent.get("expires_at") or 0) - now > 300:
+        return ent["token"]
     r = _request_retry(lambda: requests.get(WX_API + "/cgi-bin/token", params={
         "grant_type": "client_credential", "appid": appid, "secret": secret}, timeout=20))
     try:
@@ -772,8 +866,9 @@ def _get_token_locked(force=False):
     token = str(data.get("access_token") or "")
     if not token:
         raise WxError(-101, "未拿到 access_token")
-    _save_json(TOKEN_FILE, {"appid": appid, "token": token,
-                            "expires_at": now + int(data.get("expires_in") or 7200)})
+    caches = dict(caches)
+    caches[appid] = {"token": token, "expires_at": now + int(data.get("expires_in") or 7200)}
+    _save_json(TOKEN_FILE, {"accounts": caches})
     return token
 
 
@@ -803,8 +898,7 @@ def _wx_call(path, method="POST", params=None, body=None, files=None, timeout=40
         data = _send(_get_token())
         code = int(data.get("errcode") or 0)
         if code in (40001, 42001):
-            with contextlib.suppress(OSError):
-                os.remove(TOKEN_FILE)
+            # 仅强制刷新当前账号的 token 缓存（多账号各有条目，不删整份缓存文件）
             data = _send(_get_token(force=True))
             code = int(data.get("errcode") or 0)
         if code == -1 and attempt == 0:
@@ -1220,8 +1314,85 @@ def _preview_html_with_local_images(html, content_md, s=None):
     return out
 
 
+_EXTREME_WORDS = (
+    "国家级", "世界级", "最高级", "最佳", "第一品牌", "绝对", "首选", "顶级", "最便宜",
+    "最先进", "史上最", "万能", "100%", "百分百", "全网最低", "独一无二", "销量第一", "排名第一",
+)
+_INDUCE_WORDS = (
+    "关注即可", "关注领取", "转发抽奖", "集赞", "点赞领取", "分享给好友", "不转不是", "转发朋友圈", "关注后回复",
+)
+_UNSUPPORTED_HTML_TAGS = ("script", "style", "iframe", "form", "input", "button", "video", "audio",
+                          "canvas", "svg", "math", "link", "meta")
+
+
+def _compat_scan(art, s, content, html):
+    """公众号兼容性 + 合规性扫描：返回 {warnings:[...], checks:[{name,title,level,message}]}。"""
+    warnings, checks = [], []
+
+    def add_warn(name, title, msg):
+        warnings.append(msg)
+        checks.append({"name": name, "title": title, "level": "warn", "message": msg})
+
+    def add_ok(name, title, msg):
+        checks.append({"name": name, "title": title, "level": "ok", "message": msg})
+
+    src = str(content or "")
+    tags = sorted(set(m.group(1).lower() for m in re.finditer(
+        r"<\s*(%s)\b" % "|".join(_UNSUPPORTED_HTML_TAGS), src, re.I)))
+    risky = sorted(set(x.lower() for x in re.findall(
+        r"(?:position\s*:\s*(?:fixed|absolute|sticky)|display\s*:\s*(?:grid|flex))", src, re.I)))
+    if re.search(r"<style\b", src, re.I) or re.search(r"\sclass\s*=", src, re.I):
+        risky.append("class/style 标签")
+    if tags or risky:
+        parts = []
+        if tags:
+            parts.append("内嵌标签 <%s>" % "、<".join(tags))
+        if risky:
+            parts.append("可能被过滤的样式（%s）" % "、".join(risky[:4]))
+        add_warn("style_compat", "排版兼容性", "兼容性：%s 可能被公众号编辑器清洗，建议改用 Markdown/默认排版" % "；".join(parts))
+    else:
+        add_ok("style_compat", "排版兼容性", "未发现会被公众号过滤的标签或布局样式")
+
+    combo = "%s\n%s\n%s" % (str(art.get("title") or ""), str(art.get("digest") or ""), src)
+    extreme = [w for w in _EXTREME_WORDS if w in combo]
+    induce = [w for w in _INDUCE_WORDS if w in combo]
+    if extreme or induce:
+        parts = []
+        if extreme:
+            parts.append("广告法极限词：" + "、".join(extreme[:8]))
+        if induce:
+            parts.append("诱导关注/分享用语：" + "、".join(induce[:6]))
+        add_warn("compliance", "合规用语", "合规提示：命中%s（请确认有依据或改为客观表述）" % "；".join(parts))
+    else:
+        add_ok("compliance", "合规用语", "未命中常见广告法极限词/诱导关注用语")
+
+    # 封面尺寸/大小检查（仅本地封面文件存在时）
+    cover_path = str(art.get("cover_path") or "").strip()
+    if cover_path:
+        full = _resolve_local_image(cover_path)
+        if full and os.path.isfile(full):
+            try:
+                from PIL import Image
+                with Image.open(full) as im:
+                    w, h = im.size
+                size_kb = os.path.getsize(full) / 1024.0
+                msgs = []
+                ratio = w / float(max(1, h))
+                if w < 600 or h < 250 or abs(ratio - (900.0 / 383.0)) > 0.35:
+                    msgs.append("封面尺寸 %dx%d 不是推荐比例 900×383（2.35:1），可能被裁剪" % (w, h))
+                if size_kb > 2048:
+                    msgs.append("封面文件 %.0fKB 超过 2MB，上传可能失败" % size_kb)
+                if msgs:
+                    add_warn("cover_size", "封面规格", "；".join(msgs))
+                else:
+                    add_ok("cover_size", "封面规格", "封面 %dx%d，比例与大小符合公众号要求" % (w, h))
+            except Exception:  # noqa: BLE001 - 图片损坏/不可读留给封面生成阶段报错
+                add_warn("cover_size", "封面规格", "封面文件无法读取（将在上传/生成时报错）：%s" % os.path.basename(full))
+    return {"warnings": warnings, "checks": checks}
+
+
 def _preflight(art, s, *, for_publish=False):
-    """确定性发布前体检（不调 AI、不调微信）。"""
+    """确定性发布前体检（不调 AI、不调微信）：长度/图片/封面 + 兼容性 + 合规用语 + 封面规格。"""
     rendered = _render_article(art, s)
     if not rendered.get("ok"):
         return {"ok": False, "errors": [rendered.get("error") or "排版失败"], "warnings": [],
@@ -1275,14 +1446,49 @@ def _preflight(art, s, *, for_publish=False):
             seen_ext.add(m.group(1))
             warnings.append("外链图片可能无法在公众号显示，建议下载到工作区后使用本地图片：%s" % m.group(1)[:80])
     warnings.extend(rendered.get("warnings") or [])
+    # 升级版体检：兼容性 / 合规用语 / 封面规格
+    compat = _compat_scan(art, s, content, html)
+    for w in compat.get("warnings") or []:
+        if w not in warnings:
+            warnings.append(w)
     stats = {
         "title_len": len(title), "digest_len": len(digest),
         "chars": int(rendered.get("chars") or 0), "html_chars": len(html),
         "outline_count": len(rendered.get("outline") or []),
         "image_count": len(render_mod.local_image_srcs(content)),
     }
+    title_e = [m for m in errors if m.startswith("标题")]
+    digest_e = [m for m in errors if m.startswith("摘要超过")]
+    digest_w = [m for m in warnings if m.startswith("摘要为空")]
+    content_e = [m for m in errors if m.startswith("正文不能为空")]
+    html_e = [m for m in errors if m.startswith("正文 HTML")]
+    cover_e = [m for m in errors if "封面" in m and m not in compat.get("warnings", [])]
+    cover_w = [m for m in warnings if "封面" in m and "封面尺寸" not in m and "封面文件" not in m]
+    img_e = [m for m in errors if "图片" in m]
+    img_w = [m for m in warnings if "图片" in m and "封面" not in m]
+    checks = [
+        {"name": "title", "title": "标题",
+         "level": "error" if title_e else "ok",
+         "message": title_e[0] if title_e else "标题 %d/64 字" % len(title)},
+        {"name": "digest", "title": "摘要",
+         "level": "error" if digest_e else ("warn" if digest_w else "ok"),
+         "message": digest_e[0] if digest_e else (digest_w[0] if digest_w else "摘要 %d/120 字" % len(digest))},
+        {"name": "content", "title": "正文",
+         "level": "error" if content_e else "ok",
+         "message": content_e[0] if content_e else "正文非空（%d 字）" % int(rendered.get("chars") or 0)},
+        {"name": "html_size", "title": "HTML 长度",
+         "level": "error" if html_e else "ok",
+         "message": html_e[0] if html_e else "HTML %d/%d 字符" % (len(html), MAX_HTML_CHARS)},
+        {"name": "cover", "title": "封面",
+         "level": "error" if cover_e else ("warn" if cover_w else "ok"),
+         "message": (cover_e[0] if cover_e else (cover_w[0] if cover_w else "封面就绪"))},
+        {"name": "images", "title": "正文图片",
+         "level": "error" if img_e else ("warn" if img_w else "ok"),
+         "message": (img_e[0] if img_e else (img_w[0] if img_w else "正文图片正常（本地 %d 张）" % len(render_mod.local_image_srcs(content))))},
+    ] + list(compat.get("checks") or [])
     return {
         "ok": not errors, "errors": errors, "warnings": warnings, "stats": stats,
+        "checks": checks,
         "outline": rendered.get("outline") or [], "theme": rendered.get("theme"),
         "theme_name": rendered.get("theme_name"), "html_chars": len(html),
         "rendered": rendered,
@@ -1543,6 +1749,8 @@ def _do_publish(ctx, art, s, confirm=False):
         _add_history(art, "提交发布", "publish_id=" + art["publish_id"])
         _save_article(art, s)
         _log(ctx, "提交发布：%s → %s" % (art.get("title"), art["publish_id"]))
+        if s.get("notify_on_publish", True):
+            _safe_notify(ctx, f"已提交发布：{art.get('title') or '未命名文章'}（publish_id={art['publish_id']}）")
         return {"ok": True, "publish_id": art["publish_id"], "article": _article_full(art, s)}
     except WxError as e:
         return _wx_err_result(e)
@@ -1630,12 +1838,22 @@ def action_save_settings(ctx, args):
         if ct in cover_mod.TEMPLATE_IDS:
             cur["default_cover_template"] = ct
     for key in ("open_comment", "only_fans_can_comment", "auto_digest",
-                "auto_upload_images", "auto_cover"):
+                "auto_upload_images", "auto_cover", "notify_on_publish"):
         if key in args:
             cur[key] = _bool(args.get(key), bool(cur.get(key)))
     for key in ("digest_max", "upload_image_max_mb", "cover_text_max", "version_keep"):
         if key in args and args.get(key) not in (None, ""):
             cur[key] = args.get(key)
+    # 多账号：若当前选中了账号 Profile，把顶部凭据/作者同步回该账号
+    cur["accounts"] = _normalize_accounts(cur.get("accounts"))
+    active = next((a for a in cur["accounts"] if a["id"] == str(cur.get("current_account") or "")), None)
+    if active:
+        active["appid"] = str(cur.get("appid") or active.get("appid") or "").strip()
+        active["appsecret"] = str(cur.get("appsecret") or active.get("appsecret") or "").strip()
+        if "author" in args or cur.get("author") is not None:
+            active["author"] = str(cur.get("author") or "")[:16]
+    if isinstance(cur.get("custom_themes"), dict):
+        cur["custom_themes"] = cur["custom_themes"]
     cur = _load_settings_from_dict(cur)
     with contextlib.suppress(OSError):
         os.makedirs(DATA_DIR, exist_ok=True)
@@ -1661,9 +1879,241 @@ def _load_settings_from_dict(d):
     ct = str(out.get("default_cover_template") or cover_mod.DEFAULT_TEMPLATE).strip().lower()
     out["default_cover_template"] = ct if ct in cover_mod.TEMPLATE_IDS else cover_mod.DEFAULT_TEMPLATE
     out["version_keep"] = _int_setting(out.get("version_keep"), 10, 1, 50)
-    for k in ("open_comment", "only_fans_can_comment", "auto_digest", "auto_upload_images", "auto_cover"):
+    for k in ("open_comment", "only_fans_can_comment", "auto_digest", "auto_upload_images", "auto_cover", "notify_on_publish"):
         out[k] = bool(out.get(k))
+    out["accounts"] = _normalize_accounts(out.get("accounts"))
+    out["current_account"] = str(out.get("current_account") or "")
+    out["custom_themes"] = out.get("custom_themes") if isinstance(out.get("custom_themes"), dict) else {}
     return out
+
+
+def _read_settings_raw():
+    raw = _load_json(SETTINGS_FILE, {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def _write_settings_raw(raw):
+    with contextlib.suppress(OSError):
+        os.makedirs(DATA_DIR, exist_ok=True)
+    _save_json(SETTINGS_FILE, raw or {})
+
+
+def _save_custom_theme_spec(raw):
+    """保存一个自定义主题到 settings.json 并热注册；返回 (ok, result dict)。"""
+    raw = raw if isinstance(raw, dict) else {}
+    tid = str(raw.get("id") or "").strip().lower()
+    if not tid:
+        slug = re.sub(r"[^a-z0-9]+", "_", str(raw.get("name") or "").lower()).strip("_")[:24]
+        tid = ("custom_" + (slug or uuid.uuid4().hex[:6]))[:32]
+    if tid in render_mod._BUILTIN_THEMES:
+        return False, {"ok": False, "error": "不能覆盖内置主题：%s（请使用新的主题 id）" % tid}
+    s = _load_settings()
+    themes = dict(s.get("custom_themes") or {})
+    existing = themes.get(tid) if isinstance(themes.get(tid), dict) else None
+    if existing:
+        merged = dict(existing)
+        merged.update({k: v for k, v in raw.items() if v not in (None, "")})
+        raw = merged
+    key, norm = render_mod.normalize_custom_theme(tid, raw)
+    if not key:
+        return False, {"ok": False, "error": "主题 id 非法（需小写字母/数字/_/-，且不能与内置主题同名）"}
+    if key not in themes and len(themes) >= 20:
+        return False, {"ok": False, "error": "自定义主题数量已达上限（20 个）"}
+    themes[key] = norm
+    raw_cfg = _read_settings_raw()
+    raw_cfg["custom_themes"] = themes
+    _write_settings_raw(raw_cfg)
+    render_mod.set_custom_themes(themes)
+    meta = next((m for m in render_mod.THEME_META if m["id"] == key), None)
+    return True, {"ok": True, "id": key, "theme": meta, "themes": render_mod.THEME_META}
+
+
+@plugin.action("theme_list")
+@_guard
+def action_theme_list(ctx, args):
+    s = _load_settings()
+    return {"ok": True, "themes": render_mod.THEME_META,
+            "default": s.get("default_theme") or render_mod.DEFAULT_THEME,
+            "custom_ids": [m["id"] for m in render_mod.THEME_META if m.get("custom")]}
+
+
+@plugin.action("theme_save")
+@_guard
+def action_theme_save(ctx, args):
+    """保存/更新自定义主题（基于内置 base 主题覆盖调色板与字号）。"""
+    spec = args.get("theme") if isinstance(args.get("theme"), dict) else args
+    spec = dict(spec) if isinstance(spec, dict) else {}
+    if args.get("id") and not spec.get("id"):
+        spec["id"] = args.get("id")
+    ok, out = _save_custom_theme_spec(spec)
+    if ok:
+        _log(ctx, "保存自定义主题：%s" % out.get("id"))
+    return out
+
+
+@plugin.action("theme_delete")
+@_guard
+def action_theme_delete(ctx, args):
+    tid = str(args.get("id") or "").strip().lower()
+    s = _load_settings()
+    themes = dict(s.get("custom_themes") or {})
+    if tid not in themes:
+        return {"ok": False, "error": "自定义主题不存在：%s" % tid}
+    themes.pop(tid, None)
+    raw_cfg = _read_settings_raw()
+    raw_cfg["custom_themes"] = themes
+    if str(raw_cfg.get("default_theme") or s.get("default_theme") or "") == tid:
+        raw_cfg["default_theme"] = render_mod.DEFAULT_THEME
+    _write_settings_raw(raw_cfg)
+    render_mod.set_custom_themes(themes)
+    _log(ctx, "删除自定义主题：%s" % tid)
+    return {"ok": True, "id": tid, "themes": render_mod.THEME_META,
+            "default": _load_settings().get("default_theme") or render_mod.DEFAULT_THEME}
+
+
+@plugin.action("theme_export")
+@_guard
+def action_theme_export(ctx, args):
+    tid = str(args.get("id") or "").strip().lower()
+    th = render_mod.THEMES.get(tid)
+    if not th:
+        return {"ok": False, "error": "主题不存在：%s" % tid}
+    spec = dict(th.get("spec") or {})
+    spec.update({"id": tid, "name": th.get("name") or tid, "description": th.get("description") or "",
+                 "base": th.get("base") or tid, "custom": bool(th.get("custom"))})
+    if th.get("custom"):
+        spec.update(dict((_load_settings().get("custom_themes") or {}).get(tid) or {}))
+    return {"ok": True, "theme": spec}
+
+
+@plugin.action("theme_import")
+@_guard
+def action_theme_import(ctx, args):
+    spec = args.get("theme") if isinstance(args.get("theme"), dict) else args
+    if not isinstance(spec, dict):
+        return {"ok": False, "error": "theme 必须是对象"}
+    spec = dict(spec)
+    spec.pop("custom", None)
+    ok, out = _save_custom_theme_spec(spec)
+    if ok:
+        _log(ctx, "导入自定义主题：%s" % out.get("id"))
+    return out
+
+
+def _account_public(a):
+    return {"id": a["id"], "name": a.get("name") or a["id"], "appid": a.get("appid") or "",
+            "author": a.get("author") or "", "has_secret": bool(a.get("appsecret"))}
+
+
+def _account_list_payload(s=None):
+    s = s or _load_settings()
+    accounts = s.get("accounts") or []
+    if not accounts:
+        return {"ok": True, "accounts": [{
+            "id": "default", "name": "默认账号", "appid": s.get("appid") or "",
+            "author": s.get("author") or "", "has_secret": bool(s.get("appsecret")),
+        }], "current": "default"}
+    cur = s.get("current_account") or accounts[0]["id"]
+    return {"ok": True, "accounts": [_account_public(a) for a in accounts], "current": cur}
+
+
+@plugin.action("account_list")
+@_guard
+def action_account_list(ctx, args):
+    return _account_list_payload()
+
+
+@plugin.action("account_save")
+@_guard
+def action_account_save(ctx, args):
+    s = _load_settings()
+    accounts = [dict(a) for a in (s.get("accounts") or [])]
+    aid = re.sub(r"[^A-Za-z0-9_-]", "", str(args.get("id") or ""))[:32]
+    existing = next((a for a in accounts if a["id"] == aid), None) if aid else None
+    is_new_account = existing is None
+    if existing is None:
+        if aid == "default" and not accounts:
+            aid = "acc_" + uuid.uuid4().hex[:8]
+        if not aid:
+            aid = "acc_" + uuid.uuid4().hex[:8]
+        if len(accounts) >= 20:
+            return {"ok": False, "error": "账号数量已达上限（20 个）"}
+        existing = {"id": aid, "name": str(args.get("name") or "账号 " + str(len(accounts) + 1))[:40],
+                    "appid": "", "appsecret": "", "author": ""}
+        accounts.append(existing)
+    for key, lim in (("name", 40), ("appid", 64), ("author", 16)):
+        if key in args and args.get(key) is not None:
+            v = str(args.get(key) or "").strip()[:lim]
+            if key == "name" and not v:
+                continue
+            existing[key] = v
+    if "appsecret" in args:
+        sec = str(args.get("appsecret") or "").strip()
+        if sec and "*" not in sec:
+            existing["appsecret"] = sec[:128]
+    cur = s.get("current_account") or ""
+    ids = [a["id"] for a in accounts]
+    if is_new_account or not cur or cur not in ids:
+        cur = existing["id"]
+    raw_cfg = _read_settings_raw()
+    raw_cfg["accounts"] = accounts
+    raw_cfg["current_account"] = cur
+    if cur == existing["id"]:
+        raw_cfg["appid"] = existing["appid"]
+        raw_cfg["appsecret"] = existing["appsecret"]
+        raw_cfg["author"] = existing["author"]
+    _write_settings_raw(raw_cfg)
+    _log(ctx, "保存公众号账号：%s" % existing["id"])
+    out = _account_list_payload(_load_settings())
+    out["saved_id"] = existing["id"]
+    return out
+
+
+@plugin.action("account_switch")
+@_guard
+def action_account_switch(ctx, args):
+    s = _load_settings()
+    aid = str(args.get("id") or "").strip()
+    accounts = s.get("accounts") or []
+    if not accounts:
+        return _account_list_payload(s)
+    acc = next((a for a in accounts if a["id"] == aid), None)
+    if acc is None:
+        return {"ok": False, "error": "账号不存在：%s" % aid}
+    raw_cfg = _read_settings_raw()
+    raw_cfg["accounts"] = accounts
+    raw_cfg["current_account"] = aid
+    raw_cfg["appid"] = acc.get("appid") or ""
+    raw_cfg["appsecret"] = acc.get("appsecret") or ""
+    raw_cfg["author"] = acc.get("author") or ""
+    _write_settings_raw(raw_cfg)
+    _log(ctx, "切换公众号账号：%s" % aid)
+    return _account_list_payload(_load_settings())
+
+
+@plugin.action("account_delete")
+@_guard
+def action_account_delete(ctx, args):
+    s = _load_settings()
+    aid = str(args.get("id") or "").strip()
+    accounts = [a for a in (s.get("accounts") or []) if a["id"] != aid]
+    if len(accounts) == len(s.get("accounts") or []):
+        return {"ok": False, "error": "账号不存在：%s" % aid}
+    cur = s.get("current_account") or ""
+    if cur == aid:
+        cur = accounts[0]["id"] if accounts else ""
+    raw_cfg = _read_settings_raw()
+    raw_cfg["accounts"] = accounts
+    raw_cfg["current_account"] = cur
+    if accounts:
+        active = next((a for a in accounts if a["id"] == cur), accounts[0])
+        raw_cfg["current_account"] = active["id"]
+        raw_cfg["appid"] = active.get("appid") or ""
+        raw_cfg["appsecret"] = active.get("appsecret") or ""
+        raw_cfg["author"] = active.get("author") or ""
+    _write_settings_raw(raw_cfg)
+    _log(ctx, "删除公众号账号：%s" % aid)
+    return _account_list_payload(_load_settings())
 
 
 @plugin.action("check_connection")
@@ -1772,6 +2222,10 @@ def action_save_article(ctx, args):
             if tid and tid not in render_mod.THEMES:
                 return {"ok": False, "error": "未知主题：%s（可用：%s）" % (tid, "、".join(render_mod.THEMES))}
             art["theme"] = tid or s["default_theme"]
+        if isinstance(args.get("components"), dict):
+            merged = dict(art.get("components") or {})
+            merged.update(args.get("components") or {})
+            art["components"] = _normalize_components(merged)
     if not str(art.get("title") or "").strip():
         return {"ok": False, "error": "标题不能为空"}
     art["title"] = re.sub(r"\s+", " ", str(art.get("title") or "")).strip()[:80]
@@ -1784,6 +2238,35 @@ def action_save_article(ctx, args):
     _save_article(art, s)
     _log(ctx, ("新建" if is_new else "保存") + "文章：%s（%s）" % (art["title"], art["id"]))
     return {"ok": True, "is_new": is_new, "article": _article_full(art, s)}
+
+
+def _is_async_call(args):
+    v = (args or {}).get("async")
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return bool(v)
+
+
+def _start_host_job(ctx, kind, meta, work, resume_action="resume_batch"):
+    """启动宿主托管后台任务（旧宿主/测试 ctx 不支持 start_job 时返回 None）。"""
+    if ctx is None or not hasattr(ctx, "start_job"):
+        return None
+    try:
+        return ctx.start_job(kind, work, meta=meta or {}, resume_action=resume_action)
+    except TypeError:
+        return ctx.start_job(kind, work, meta=meta or {})
+
+
+def _safe_ui_emit(ctx, event, data=None):
+    """向本插件界面推送事件（whale.on）；宿主不支持时静默跳过。"""
+    fn = getattr(ctx, "ui_emit", None)
+    if not callable(fn):
+        return False
+    try:
+        fn(str(event), data if isinstance(data, dict) else {})
+        return True
+    except Exception:  # noqa: BLE001 - 界面事件失败不影响业务
+        return False
 
 
 def _delete_local_article_file(aid):
@@ -1811,10 +2294,31 @@ def action_delete_article(ctx, args):
     return {"ok": True}
 
 
+def _run_batch_delete_articles(ctx, ids, job=None):
+    deleted, failed = [], []
+    total = len(ids)
+    for i, aid in enumerate(ids):
+        if job is not None:
+            job.check_cancelled()
+        try:
+            _delete_local_article_file(aid)
+            deleted.append(aid)
+        except Exception as e:  # noqa: BLE001
+            failed.append({"id": aid, "error": str(e)})
+        if job is not None:
+            job.update(phase="deleting", message="正在删除本地文章 %d/%d" % (i + 1, total),
+                       progress=i + 1, total=total)
+    if deleted:
+        _log(ctx, "批量删除本地文章 %d 篇" % len(deleted))
+    return {"ok": len(deleted) > 0 or not failed, "deleted_count": len(deleted),
+            "deleted": deleted, "failed": failed,
+            "failed_count": len(failed)}
+
+
 @plugin.action("batch_delete_articles")
 @_guard
 def action_batch_delete_articles(ctx, args):
-    """批量删除本地文章（不清公众号草稿/已发布内容）。"""
+    """批量删除本地文章（不清公众号草稿/已发布内容）；async=true 走宿主托管任务。"""
     raw = args.get("ids") or args.get("id") or []
     if isinstance(raw, str):
         raw = [x.strip() for x in raw.split(",") if x.strip()]
@@ -1828,18 +2332,17 @@ def action_batch_delete_articles(ctx, args):
     if not ids:
         return {"ok": False, "error": "请选择要删除的文章"}
     ids = ids[:200]
-    deleted, failed = [], []
-    for aid in ids:
-        try:
-            _delete_local_article_file(aid)
-            deleted.append(aid)
-        except Exception as e:  # noqa: BLE001
-            failed.append({"id": aid, "error": str(e)})
-    if deleted:
-        _log(ctx, "批量删除本地文章 %d 篇" % len(deleted))
-    return {"ok": len(deleted) > 0 or not failed, "deleted_count": len(deleted),
-            "deleted": deleted, "failed": failed,
-            "failed_count": len(failed)}
+    if _is_async_call(args):
+        meta = {"action": "batch_delete_articles", "args": {"ids": ids}}
+        job = _start_host_job(
+            ctx, "batch_delete_articles", meta,
+            lambda jb: (jb.update(phase="deleting", message="准备删除本地文章…", progress=0, total=len(ids)),
+                        _run_batch_delete_articles(ctx, ids, job=jb))[1],
+        )
+        if job is None:
+            return {"ok": False, "error": "当前宿主不支持后台任务，请去掉 async 重试"}
+        return {"ok": True, "async": True, "job_id": job.id, "total": len(ids)}
+    return _run_batch_delete_articles(ctx, ids)
 
 
 @plugin.action("list_versions")
@@ -1902,6 +2405,147 @@ def action_record_metrics(ctx, args):
     art["metrics"].update({"recorded_at": _now()})
     _save_article(art)
     return {"ok": True, "metrics": art["metrics"]}
+
+
+# ── P2：数据复盘看板 ─────────────────────────────────────────────────────
+
+_METRIC_KEYS = ("reads", "likes", "wow", "shares", "follows", "opens", "finish_rate")
+_WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+@plugin.action("metrics_summary")
+@_guard
+def action_metrics_summary(ctx, args):
+    """汇总已记录的文章数据：总量/均值/互动率/阅读 Top/主题对比/发布星期与时段建议。"""
+    try:
+        days = max(0, int(args.get("days") or 0))
+    except (TypeError, ValueError):
+        days = 0
+    cutoff = time.time() - days * 86400 if days > 0 else None
+    rows = []
+    for a in _list_articles_sorted():
+        m = a.get("metrics") if isinstance(a.get("metrics"), dict) else {}
+        if not m:
+            continue
+        if cutoff is not None:
+            ts = _parse_schedule_time(m.get("recorded_at") or a.get("published_at") or a.get("updated_at"))
+            if ts is not None and ts < cutoff:
+                continue
+        rows.append((a, m))
+    totals = {k: 0.0 for k in _METRIC_KEYS}
+    per = []
+    for a, m in rows:
+        vals = {}
+        for k in _METRIC_KEYS:
+            try:
+                v = float(m.get(k) or 0)
+            except (TypeError, ValueError):
+                v = 0.0
+            vals[k] = v
+            totals[k] += v
+        per.append({
+            "id": a.get("id") or "", "title": a.get("title") or "",
+            "theme": a.get("theme") or "", "published_at": a.get("published_at") or "",
+            "article_url": a.get("article_url") or "", "metrics": vals,
+            "recorded_at": str(m.get("recorded_at") or ""),
+        })
+    count = len(per)
+    avgs = {k: round(totals[k] / count, 2) if count else 0.0 for k in _METRIC_KEYS}
+    eng = round((totals["likes"] + totals["wow"] + totals["shares"]) / totals["reads"], 4) if totals["reads"] > 0 else 0.0
+    top = sorted(per, key=lambda x: (x["metrics"].get("reads") or 0, x["metrics"].get("likes") or 0), reverse=True)[:10]
+    themes = {}
+    for it in per:
+        t = it["theme"] or "unknown"
+        g = themes.setdefault(t, {"theme": t, "count": 0, "reads": 0.0, "likes": 0.0, "shares": 0.0, "wow": 0.0})
+        g["count"] += 1
+        for k in ("reads", "likes", "shares", "wow"):
+            g[k] += it["metrics"][k]
+    theme_rows = []
+    for g in themes.values():
+        th = render_mod.THEMES.get(g["theme"]) or {}
+        theme_rows.append({
+            "theme": g["theme"], "name": th.get("name") or g["theme"], "count": g["count"],
+            "reads": round(g["reads"], 2), "likes": round(g["likes"], 2), "shares": round(g["shares"], 2),
+            "avg_reads": round(g["reads"] / g["count"], 2),
+            "engagement_rate": round((g["likes"] + g["wow"] + g["shares"]) / g["reads"], 4) if g["reads"] > 0 else 0.0,
+        })
+    theme_rows.sort(key=lambda x: x["avg_reads"], reverse=True)
+    by_weekday, by_hour = {}, {}
+    for it in per:
+        ts = _parse_schedule_time(it.get("published_at"))
+        if ts is None:
+            continue
+        dt = datetime.fromtimestamp(ts)
+        reads = it["metrics"]["reads"]
+        for bucket, key in ((by_weekday, int(dt.weekday())), (by_hour, int(dt.hour))):
+            g = bucket.setdefault(key, {"count": 0, "reads": 0.0})
+            g["count"] += 1
+            g["reads"] += reads
+    weekday_rows = [{"weekday": k, "name": _WEEKDAYS[k], "count": v["count"],
+                     "avg_reads": round(v["reads"] / v["count"], 2)} for k, v in sorted(by_weekday.items())]
+    hour_rows = [{"hour": k, "count": v["count"], "avg_reads": round(v["reads"] / v["count"], 2)}
+                 for k, v in sorted(by_hour.items())]
+    best_wd = max(weekday_rows, key=lambda x: x["avg_reads"]) if weekday_rows else None
+    best_hr = max(hour_rows, key=lambda x: x["avg_reads"]) if hour_rows else None
+    return {"ok": True, "count": count, "days": days,
+            "totals": {k: round(v, 2) for k, v in totals.items()},
+            "averages": avgs, "engagement_rate": eng,
+            "top_articles": top, "themes": theme_rows,
+            "publish_time": {"by_weekday": weekday_rows, "by_hour": hour_rows,
+                             "best_weekday": best_wd, "best_hour": best_hr},
+            "records": per}
+
+
+@plugin.action("metrics_sync")
+@_guard
+def action_metrics_sync(ctx, args):
+    """从微信公众号 datacube/getarticlesummary 拉取近期数据，按标题匹配本地文章写入 metrics。"""
+    try:
+        days = max(1, min(int(args.get("days") or 7), 30))
+    except (TypeError, ValueError):
+        days = 7
+    end = datetime.now().date()
+    begin = end - timedelta(days=days - 1)
+    data = _wx_call("/datacube/getarticlesummary", body={
+        "begin_date": begin.strftime("%Y-%m-%d"), "end_date": end.strftime("%Y-%m-%d")})
+    rows = data.get("list") if isinstance(data.get("list"), list) else []
+    by_title = {}
+    for a in _list_articles_sorted():  # 新文章优先
+        t = str(a.get("title") or "").strip()
+        if t and t not in by_title:
+            by_title[t] = a
+
+    def _num(v):
+        try:
+            return float(v or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    updated, unmatched = [], []
+    for it in rows:
+        if not isinstance(it, dict):
+            continue
+        title = str(it.get("title") or "").strip()
+        art = by_title.get(title)
+        if art is None:
+            if title and title not in unmatched:
+                unmatched.append(title)
+            continue
+        m = art.setdefault("metrics", {})
+        reads = _num(it.get("int_page_read_count") if it.get("int_page_read_count") is not None else it.get("read_count"))
+        likes = _num(it.get("like_count") if it.get("like_count") is not None else it.get("likes"))
+        wow = _num(it.get("wow_count") if it.get("wow_count") is not None else it.get("look_count"))
+        shares = _num(it.get("share_count") if it.get("share_count") is not None else it.get("shares"))
+        m.update({"reads": reads, "likes": likes, "wow": wow, "shares": shares,
+                  "recorded_at": _now(), "source": "datacube",
+                  "ref_date": str(it.get("ref_date") or "")})
+        _save_article(art)
+        if art["id"] not in updated:
+            updated.append(art["id"])
+    _log(ctx, "同步公众号数据：更新 %d 篇，未匹配 %d 条" % (len(updated), len(unmatched)))
+    return {"ok": True, "days": days,
+            "range": {"begin": begin.strftime("%Y-%m-%d"), "end": end.strftime("%Y-%m-%d")},
+            "fetched": len(rows), "updated": updated, "unmatched_titles": unmatched[:20]}
 
 
 # ───────────────────────── actions：排版 / 预览 / 体检 ─────────────────────────
@@ -2038,31 +2682,52 @@ def action_upload_image(ctx, args):
     return {"ok": True, "url": url, "markdown": "![](%s)" % url}
 
 
+def _run_upload_images(ctx, paths, job=None):
+    s = _load_settings()
+    results, failed = [], 0
+    total = len(paths)
+    for i, p in enumerate(paths):
+        if job is not None:
+            job.check_cancelled()
+        full = _safe_ws_path(str(p or "").strip())
+        if not full or not os.path.isfile(full):
+            failed += 1
+            results.append({"path": str(p), "ok": False, "error": "文件不存在或不在工作区内"})
+        else:
+            try:
+                url = _upload_image(full, max_mb=int(s.get("upload_image_max_mb") or 1))
+                results.append({"path": str(p), "ok": True, "url": url, "markdown": "![](%s)" % url})
+            except Exception as e:  # noqa: BLE001
+                failed += 1
+                results.append({"path": str(p), "ok": False, "error": getattr(e, "msg", str(e))})
+        if job is not None:
+            job.update(phase="uploading", message="正在上传图片 %d/%d（失败 %d）" % (i + 1, total, failed),
+                       progress=i + 1, total=total)
+    _log(ctx, "批量上传图片：成功 %d，失败 %d" % (len(results) - failed, failed))
+    return {"ok": failed == 0, "results": results, "failed": failed,
+            "error": ("%d 张图片上传失败" % failed) if failed else ""}
+
+
 @plugin.action("upload_images")
 @_guard
 def action_upload_images(ctx, args):
-    s = _load_settings()
     raw = args.get("paths") or args.get("path") or []
     if isinstance(raw, str):
         raw = [x.strip() for x in re.split(r"[\n,，]+", raw) if x.strip()]
     if not isinstance(raw, (list, tuple)) or not raw:
         return {"ok": False, "error": "paths 必须是非空数组"}
-    results, failed = [], 0
-    for p in raw[:50]:
-        full = _safe_ws_path(str(p or "").strip())
-        if not full or not os.path.isfile(full):
-            failed += 1
-            results.append({"path": str(p), "ok": False, "error": "文件不存在或不在工作区内"})
-            continue
-        try:
-            url = _upload_image(full, max_mb=int(s.get("upload_image_max_mb") or 1))
-            results.append({"path": str(p), "ok": True, "url": url, "markdown": "![](%s)" % url})
-        except Exception as e:  # noqa: BLE001
-            failed += 1
-            results.append({"path": str(p), "ok": False, "error": getattr(e, "msg", str(e))})
-    _log(ctx, "批量上传图片：成功 %d，失败 %d" % (len(results) - failed, failed))
-    return {"ok": failed == 0, "results": results, "failed": failed,
-            "error": ("%d 张图片上传失败" % failed) if failed else ""}
+    paths = [str(p or "").strip() for p in raw[:50]]
+    if _is_async_call(args):
+        meta = {"action": "upload_images", "args": {"paths": paths}}
+        job = _start_host_job(
+            ctx, "upload_images", meta,
+            lambda jb: (jb.update(phase="uploading", message="准备上传图片…", progress=0, total=len(paths)),
+                        _run_upload_images(ctx, paths, job=jb))[1],
+        )
+        if job is None:
+            return {"ok": False, "error": "当前宿主不支持后台任务，请去掉 async 重试"}
+        return {"ok": True, "async": True, "job_id": job.id, "total": len(paths)}
+    return _run_upload_images(ctx, paths)
 
 
 # ───────────────────────── actions：草稿 / 发布 ─────────────────────────
@@ -2097,6 +2762,131 @@ def action_update_draft(ctx, args):
                             force=_bool(args.get("force") or args.get("overwrite"), False))
 
 
+def _draft_get_full(media_id, idx=0):
+    """读取公众号草稿指定篇目的完整内容（含 HTML 与转回的 Markdown）。"""
+    data = _wx_call("/cgi-bin/draft/get", body={"media_id": media_id})
+    news = data.get("news_item") or []
+    if not news:
+        return None
+    i = idx if 0 <= idx < len(news) else 0
+    it = news[i] if isinstance(news[i], dict) else {}
+    html = str(it.get("content") or "")
+    try:
+        md = wx_import.html_to_markdown(html) if html else ""
+    except Exception:  # noqa: BLE001 - Markdown 反解失败时退回纯文本
+        md = re.sub(r"<[^>]+>", "", html)
+    return {"media_id": media_id, "index": i,
+            "title": str(it.get("title") or ""), "digest": str(it.get("digest") or ""),
+            "content_html": html, "content_md": md,
+            "update_time": data.get("update_time") or it.get("update_time") or 0,
+            "thumb_media_id": str(it.get("thumb_media_id") or "")}
+
+
+@plugin.action("draft_diff")
+@_guard
+def action_draft_diff(ctx, args):
+    """对比本地文章与公众号后台当前草稿（用于冲突弹窗：标题/摘要/正文差异）。"""
+    aid = str(args.get("id") or args.get("article_id") or "").strip()
+    art = _load_article(aid)
+    if not art:
+        return {"ok": False, "error": "文章不存在"}
+    mid = str(args.get("media_id") or art.get("media_id") or "").strip()
+    if not mid:
+        return {"ok": False, "error": "这篇文章还没有草稿"}
+    s = _load_settings()
+    try:
+        idx = max(0, int(art.get("draft_index") or 0))
+    except (TypeError, ValueError):
+        idx = 0
+    try:
+        remote = _draft_get_full(mid, idx)
+    except WxError as e:
+        return _wx_err_result(e)
+    if not remote:
+        return {"ok": False, "error": "公众号草稿为空或读取失败"}
+    rendered = _render_article(art, s)
+    local = {"title": str(art.get("title") or ""), "digest": str(art.get("digest") or ""),
+             "content_md": str(art.get("content_md") or ""),
+             "content_html": rendered.get("html") or ""}
+    fields = {}
+    for key in ("title", "digest"):
+        fields[key] = {"changed": local[key] != remote[key], "local": local[key], "remote": remote[key]}
+    lmd, rmd = local["content_md"].strip(), remote["content_md"].strip()
+    fields["content"] = {"changed": lmd != rmd, "local_chars": len(lmd), "remote_chars": len(rmd),
+                         "local_preview": lmd[:300], "remote_preview": rmd[:300]}
+    summary = [label for key, label in (("title", "标题"), ("digest", "摘要"), ("content", "正文"))
+               if fields[key]["changed"]]
+    return {"ok": True, "article_id": aid, "media_id": mid, "changed": bool(summary),
+            "changed_fields": summary, "local": local,
+            "remote": {"title": remote["title"], "digest": remote["digest"],
+                       "content_md": remote["content_md"], "content_html": remote["content_html"],
+                       "update_time": remote["update_time"]},
+            "fields": fields}
+
+
+@plugin.action("draft_merge")
+@_guard
+def action_draft_merge(ctx, args):
+    """草稿冲突合并：按 take.{title,digest,content} 选择 local/remote；可选 push=true 立即覆盖草稿。
+
+    UI 可逐字段选择采用本地还是后台版本（或传 title/digest/content_md 直接给出手工合并结果）。
+    """
+    aid = str(args.get("id") or args.get("article_id") or "").strip()
+    art = _load_article(aid)
+    if not art:
+        return {"ok": False, "error": "文章不存在"}
+    mid = str(art.get("media_id") or "").strip()
+    if not mid:
+        return {"ok": False, "error": "这篇文章还没有草稿"}
+    take = args.get("take") if isinstance(args.get("take"), dict) else {}
+    pick = {k: str(take.get(k) or "local").lower() for k in ("title", "digest", "content")}
+    need_remote = any(v == "remote" for v in pick.values())
+    remote = None
+    if need_remote:
+        try:
+            idx = max(0, int(art.get("draft_index") or 0))
+        except (TypeError, ValueError):
+            idx = 0
+        try:
+            remote = _draft_get_full(mid, idx)
+        except WxError as e:
+            return _wx_err_result(e)
+        if not remote:
+            return {"ok": False, "error": "读取公众号草稿失败，无法合并后台内容"}
+    applied = {}
+    for key in ("title", "digest"):
+        if pick[key] == "remote":
+            art[key] = remote[key]
+        applied[key] = pick[key]
+    if pick["content"] == "remote":
+        art["content_md"] = remote["content_md"]
+        art["content"] = remote["content_md"]
+    applied["content"] = pick["content"]
+    if isinstance(args.get("title"), str):
+        art["title"] = args["title"].strip()[:80]
+        applied["title"] = "edited"
+    if isinstance(args.get("digest"), str):
+        art["digest"] = args["digest"].strip()[:MAX_DIGEST_CHARS]
+        applied["digest"] = "edited"
+    if isinstance(args.get("content_md"), str):
+        art["content_md"] = args["content_md"]
+        art["content"] = args["content_md"]
+        applied["content"] = "edited"
+    remote_fields = [k for k, v in applied.items() if v == "remote"]
+    _add_history(art, "合并后台草稿修改",
+                 "取后台字段：%s" % ("、".join(remote_fields) if remote_fields else "无（以本地为准）"))
+    _save_article(art)
+    if _bool(args.get("push"), False):
+        s = _load_settings()
+        res = _do_create_draft(ctx, art, s, force=True)
+        if isinstance(res, dict):
+            res = dict(res)
+            res["merged"] = True
+            res["applied"] = applied
+        return res
+    return {"ok": True, "merged": True, "applied": applied, "article": _article_full(art)}
+
+
 @plugin.action("publish")
 @_guard
 def action_publish(ctx, args):
@@ -2114,7 +2904,52 @@ def action_publish(ctx, args):
         art = _resolve_article_args(args, s)
         _save_article(art, s)
     confirm = args.get("confirm") is True or str(args.get("confirm") or "").strip().lower() in ("1", "true", "yes")
-    return _do_publish(ctx, art, s, confirm=confirm)
+    res = _do_publish(ctx, art, s, confirm=confirm)
+    if res.get("ok") and _bool(args.get("watch"), True) and ctx is not None and hasattr(ctx, "start_job"):
+        timeout_s = args.get("timeout_s") or 600
+        interval_s = args.get("interval_s") or 5
+        meta = {"action": "publish_watch",
+                "args": {"id": aid, "timeout_s": timeout_s, "interval_s": interval_s}}
+        with contextlib.suppress(Exception):
+            job = _start_host_job(ctx, "publish_watch", meta,
+                                  _make_publish_watch_work(ctx, aid, timeout_s, interval_s))
+            if job is not None:
+                res = dict(res)
+                res["watch_job_id"] = job.id
+    return res
+
+
+def _fetch_and_apply_publish_status(ctx, art):
+    """查询 freepublish/get 并回写文章发布状态；返回与 publish_status 相同结构。"""
+    if not art.get("publish_id"):
+        return {"ok": True, "article": _article_full(art), "note": "尚未提交发布"}
+    try:
+        data = _wx_call("/cgi-bin/freepublish/get", body={"publish_id": art["publish_id"]})
+    except WxError as e:
+        return _wx_err_result(e)
+    try:
+        st = int(data.get("publish_status"))
+    except (TypeError, ValueError):
+        st = -1
+    status, msg = PUB_STATUS.get(st, ("publishing", "发布状态 %s" % st))
+    art["status"] = status
+    art["publish_message"] = msg
+    detail = data.get("article_detail") or {}
+    items = detail.get("item") if isinstance(detail, dict) else None
+    if isinstance(items, list) and items:
+        url = items[0].get("article_url") or ""
+        if url:
+            art["article_url"] = url
+        aid = items[0].get("article_id") or ""
+        if aid:
+            art["article_id"] = str(aid)
+    if status == "published" and not art.get("published_at"):
+        art["published_at"] = _now()
+    art["publish_checked_at"] = _now()
+    _add_history(art, "刷新发布状态", "%s %s" % (st, msg))
+    _save_article(art)
+    return {"ok": True, "status": status, "status_label": STATUS_LABEL.get(status, status),
+            "message": msg, "article": _article_full(art), "publish_status": st}
 
 
 @plugin.action("publish_status")
@@ -2123,34 +2958,323 @@ def action_publish_status(ctx, args):
     art = _load_article(args.get("id"))
     if not art:
         return {"ok": False, "error": "文章不存在"}
-    if not art.get("publish_id"):
-        return {"ok": True, "article": _article_full(art), "note": "尚未提交发布"}
-    try:
-        data = _wx_call("/cgi-bin/freepublish/get", body={"publish_id": art["publish_id"]})
+    return _fetch_and_apply_publish_status(ctx, art)
+
+
+def _make_publish_watch_work(ctx, article_id, timeout_s=600, interval_s=5):
+    """构造发布状态跟踪任务体：轮询 freepublish/get 直到终态/超时，推送界面事件与通知。"""
+    def work(job):
+        s = _load_settings()
         try:
-            st = int(data.get("publish_status"))
+            timeout_f = max(10.0, min(float(timeout_s or 600), 3600.0))
         except (TypeError, ValueError):
-            st = -1
-        status, msg = PUB_STATUS.get(st, ("publishing", "发布状态 %s" % st))
-        art["status"] = status
-        art["publish_message"] = msg
-        detail = data.get("article_detail") or {}
-        items = detail.get("item") if isinstance(detail, dict) else None
-        if isinstance(items, list) and items:
-            url = items[0].get("article_url") or ""
-            if url:
-                art["article_url"] = url
-            aid = items[0].get("article_id") or ""
-            if aid:
-                art["article_id"] = str(aid)
-        if status == "published" and not art.get("published_at"):
-            art["published_at"] = _now()
-        _add_history(art, "刷新发布状态", "%s %s" % (st, msg))
-        _save_article(art)
-        return {"ok": True, "status": status, "status_label": STATUS_LABEL.get(status, status),
-                "message": msg, "article": _article_full(art)}
-    except WxError as e:
-        return _wx_err_result(e)
+            timeout_f = 600.0
+        try:
+            interval = max(1.0, min(float(interval_s or 5), 60.0))
+        except (TypeError, ValueError):
+            interval = 5.0
+        t0 = time.time()
+        last = {}
+        while True:
+            job.check_cancelled()
+            art = _load_article(article_id)
+            if not art:
+                raise ValueError("文章不存在：%s" % article_id)
+            res = _fetch_and_apply_publish_status(ctx, art)
+            if not res.get("ok"):
+                last = res
+                job.update(phase="publishing",
+                           message="查询发布状态失败（将自动重试）：%s" % (res.get("error") or ""),
+                           progress=int(time.time() - t0), total=int(timeout_f))
+            else:
+                st = str(res.get("status") or "")
+                msg = str(res.get("message") or "")
+                last = res
+                art_now = res.get("article") or {}
+                job.update(phase="publishing", message="%s（%s）" % (msg, st),
+                           progress=int(time.time() - t0), total=int(timeout_f),
+                           output=json.dumps({"status": st, "message": msg,
+                                              "article_url": art_now.get("article_url") or ""},
+                                             ensure_ascii=False))
+                if st in ("published", "failed", "removed"):
+                    _safe_ui_emit(ctx, "publish.status", {
+                        "article_id": article_id, "status": st, "message": msg,
+                        "article_url": art_now.get("article_url") or "",
+                        "publish_id": art_now.get("publish_id") or "",
+                    })
+                    if _bool(s.get("notify_on_publish"), True):
+                        label = "发布成功" if st == "published" else ("发布结束（%s）" % st)
+                        _safe_notify(ctx, "%s：%s" % (label, art_now.get("title") or article_id))
+                    return {"ok": st == "published", "status": st, "message": msg,
+                            "article_id": article_id, "article_url": art_now.get("article_url") or ""}
+            if time.time() - t0 >= timeout_f:
+                break
+            time.sleep(min(interval, max(0.2, timeout_f - (time.time() - t0))))
+        final = last if isinstance(last, dict) else {}
+        st = str(final.get("status") or "publishing")
+        msg = "跟踪超时，当前状态：%s（可稍后手动刷新状态）" % (final.get("message") or st)
+        _safe_ui_emit(ctx, "publish.status", {
+            "article_id": article_id, "status": st, "message": msg, "timeout": True,
+            "article_url": ((final.get("article") or {}).get("article_url") or ""),
+        })
+        return {"ok": False, "status": st, "message": msg, "article_id": article_id, "timeout": True}
+    return work
+
+
+@plugin.action("publish_watch")
+@_guard
+def action_publish_watch(ctx, args):
+    """跟踪已提交发布的文章状态（async=true 走宿主托管任务；同步调用只查一次）。"""
+    aid = str(args.get("id") or args.get("article_id") or "").strip()
+    art = _load_article(aid)
+    if not art:
+        return {"ok": False, "error": "文章不存在"}
+    if not art.get("publish_id"):
+        return {"ok": False, "error": "尚未提交发布"}
+    timeout_s = args.get("timeout_s") or 600
+    interval_s = args.get("interval_s") or 5
+    if _is_async_call(args):
+        meta = {"action": "publish_watch",
+                "args": {"id": aid, "timeout_s": timeout_s, "interval_s": interval_s}}
+        job = _start_host_job(ctx, "publish_watch", meta,
+                              _make_publish_watch_work(ctx, aid, timeout_s, interval_s))
+        if job is None:
+            return {"ok": False, "error": "当前宿主不支持后台任务"}
+        return {"ok": True, "async": True, "job_id": job.id}
+    return _fetch_and_apply_publish_status(ctx, art)
+
+
+def _start_publish_watch_job(ctx, article_id, timeout_s=600, interval_s=5):
+    """启动发布状态后台跟踪任务（宿主不支持 start_job 时返回 None）。"""
+    if ctx is None or not hasattr(ctx, "start_job"):
+        return None
+    meta = {"action": "publish_watch",
+            "args": {"id": article_id, "timeout_s": timeout_s, "interval_s": interval_s}}
+    try:
+        return _start_host_job(ctx, "publish_watch", meta,
+                               _make_publish_watch_work(ctx, article_id, timeout_s, interval_s))
+    except Exception as e:  # noqa: BLE001 - 启动跟踪失败不影响发布本身
+        with contextlib.suppress(Exception):
+            _log(ctx, "启动发布状态跟踪失败：%s" % e, "warn")
+        return None
+
+
+@plugin.action("resume_batch")
+@_guard
+def action_resume_batch(ctx, args):
+    """宿主恢复被中断的批量任务/发布跟踪：按账本 meta 重新发起。"""
+    meta = args.get("meta") if isinstance(args.get("meta"), dict) else {}
+    action = str(meta.get("action") or "")
+    call_args = dict(meta.get("args") or {})
+    call_args["async"] = True
+    fn = {
+        "batch_delete_articles": action_batch_delete_articles,
+        "batch_delete_drafts": action_batch_delete_drafts,
+        "batch_delete_published": action_batch_delete_published,
+        "upload_images": action_upload_images,
+        "publish_watch": action_publish_watch,
+    }.get(action)
+    if fn is None:
+        return {"ok": False, "error": "未知可恢复任务类型：%s" % action}
+    out = fn(ctx, call_args)
+    if isinstance(out, dict):
+        out = dict(out)
+        out["resumed_from"] = str(args.get("job_id") or "")
+    return out
+
+
+# ── P2：定时发布队列 ─────────────────────────────────────────────────────
+
+_QUEUE_STATUS_LABEL = {
+    "queued": "排队中", "running": "提交中", "submitted": "已提交发布",
+    "failed": "提交失败", "cancelled": "已取消",
+}
+
+
+def _parse_schedule_time(value):
+    """解析定时/时间：epoch 秒/毫秒、'YYYY-MM-DD HH:MM[:SS]'、ISO 字符串。失败返回 None。"""
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        x = float(value)
+        return x / 1000.0 if x > 1e11 else x
+    s = str(value).strip()
+    if re.match(r"^\d+(\.\d+)?$", s):
+        x = float(s)
+        return x / 1000.0 if x > 1e11 else x
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M"):
+        try:
+            return time.mktime(time.strptime(s, fmt))
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _queue_load():
+    raw = _load_json(PUBLISH_QUEUE_FILE, [])
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for it in raw:
+        if not isinstance(it, dict) or not it.get("id"):
+            continue
+        item = dict(it)
+        item.setdefault("status", "queued")
+        item.setdefault("publish_id", "")
+        item.setdefault("error", "")
+        item.setdefault("attempts", 0)
+        out.append(item)
+    return out
+
+
+def _queue_save(items):
+    with contextlib.suppress(OSError):
+        os.makedirs(DATA_DIR, exist_ok=True)
+    _save_json(PUBLISH_QUEUE_FILE, list(items or [])[-100:])
+
+
+def _queue_public(it, now=None):
+    now = time.time() if now is None else now
+    out = dict(it)
+    try:
+        ts = float(out.get("publish_at") or 0)
+    except (TypeError, ValueError):
+        ts = 0.0
+    out["publish_at_text"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else ""
+    out["status_label"] = _QUEUE_STATUS_LABEL.get(str(out.get("status") or "queued"), str(out.get("status") or ""))
+    out["due"] = bool(out.get("status") == "queued" and ts and ts <= now)
+    return out
+
+
+def _queue_list_payload(items=None, now=None):
+    items = _queue_load() if items is None else items
+    ordered = sorted(items, key=lambda x: (float(x.get("publish_at") or 0), str(x.get("created_at") or "")))
+    return [_queue_public(it, now=now) for it in ordered]
+
+
+@plugin.action("publish_queue_list")
+@_guard
+def action_publish_queue_list(ctx, args):
+    return {"ok": True, "tasks": _queue_list_payload(), "now": time.time(),
+            "status_labels": dict(_QUEUE_STATUS_LABEL)}
+
+
+@plugin.action("publish_queue_add")
+@_guard
+def action_publish_queue_add(ctx, args):
+    """加入定时发布队列：article_id + publish_at（日期时间/ISO/时间戳）。"""
+    aid = str(args.get("article_id") or args.get("id") or "").strip()
+    if not aid:
+        return {"ok": False, "error": "缺少 article_id"}
+    art = _load_article(aid)
+    if not art:
+        return {"ok": False, "error": "文章不存在：%s" % aid}
+    ts = _parse_schedule_time(args.get("publish_at") if args.get("publish_at") is not None else args.get("at"))
+    if ts is None:
+        return {"ok": False, "error": "publish_at 无法解析（示例：2026-12-31 09:00 或 ISO 时间）"}
+    items = _queue_load()
+    existing = next((it for it in items if it.get("article_id") == aid and it.get("status") == "queued"), None)
+    if existing is not None:
+        existing["publish_at"] = ts
+        existing["title"] = str(art.get("title") or "")
+        task = existing
+    else:
+        task = {
+            "id": "q_" + uuid.uuid4().hex[:10],
+            "article_id": aid,
+            "title": str(art.get("title") or ""),
+            "publish_at": ts,
+            "created_at": _now(),
+            "status": "queued",
+            "publish_id": "",
+            "error": "",
+            "attempts": 0,
+            "last_attempt_at": 0,
+            "submitted_at": 0,
+        }
+        items.append(task)
+    _queue_save(items)
+    _log(ctx, "加入定时发布队列：%s @ %s" % (aid, time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))))
+    return {"ok": True, "task": _queue_public(task), "tasks": _queue_list_payload(items)}
+
+
+@plugin.action("publish_queue_cancel")
+@_guard
+def action_publish_queue_cancel(ctx, args):
+    qid = str(args.get("id") or args.get("task_id") or "").strip()
+    if not qid:
+        return {"ok": False, "error": "缺少队列任务 id"}
+    items = _queue_load()
+    task = next((it for it in items if str(it.get("id")) == qid), None)
+    if task is None:
+        return {"ok": False, "error": "队列任务不存在：%s" % qid}
+    if task.get("status") in ("running", "submitted"):
+        return {"ok": False, "error": "任务已提交发布，无法取消"}
+    if task.get("status") == "cancelled":
+        return {"ok": True, "task": _queue_public(task), "tasks": _queue_list_payload(items)}
+    task["status"] = "cancelled"
+    task["cancelled_at"] = _now()
+    _queue_save(items)
+    _log(ctx, "取消定时发布任务：%s" % qid)
+    return {"ok": True, "task": _queue_public(task), "tasks": _queue_list_payload(items)}
+
+
+@plugin.action("publish_queue_run")
+@_guard
+def action_publish_queue_run(ctx, args):
+    """处理到期任务（宿主 schedule 每分钟触发；也可手动调用）。成功提交后自动启动发布状态跟踪。"""
+    now = _parse_schedule_time(args.get("now")) if args.get("now") is not None else None
+    now = time.time() if now is None else now
+    s = _load_settings()
+    items = _queue_load()
+    results = []
+    changed = False
+    for task in items:
+        if task.get("status") != "queued":
+            continue
+        try:
+            due_ts = float(task.get("publish_at") or 0)
+        except (TypeError, ValueError):
+            due_ts = 0.0
+        if due_ts and due_ts > now:
+            continue
+        aid = str(task.get("article_id") or "")
+        task["status"] = "running"
+        task["last_attempt_at"] = _now()
+        task["attempts"] = int(task.get("attempts") or 0) + 1
+        changed = True
+        art = _load_article(aid)
+        if not art:
+            task["status"] = "failed"
+            task["error"] = "文章不存在：%s" % aid
+            results.append({"id": task["id"], "article_id": aid, "ok": False, "error": task["error"]})
+            _queue_save(items)
+            continue
+        res = _do_publish(ctx, art, s, confirm=True)
+        if res.get("ok"):
+            task["status"] = "submitted"
+            task["publish_id"] = str(res.get("publish_id") or "")
+            task["submitted_at"] = _now()
+            task["error"] = ""
+            watch = _start_publish_watch_job(ctx, aid, timeout_s=args.get("timeout_s") or 600,
+                                             interval_s=args.get("interval_s") or 5)
+            item_out = {"id": task["id"], "article_id": aid, "ok": True,
+                        "publish_id": task["publish_id"], "watch_job_id": getattr(watch, "id", "")}
+        else:
+            task["status"] = "failed"
+            task["error"] = str(res.get("error") or "发布失败")[:400]
+            item_out = {"id": task["id"], "article_id": aid, "ok": False, "error": task["error"]}
+        results.append(item_out)
+        _queue_save(items)
+    if changed:
+        _queue_save(items)
+    return {"ok": True, "now": now, "processed": len(results),
+            "submitted": sum(1 for r in results if r.get("ok")),
+            "failed": sum(1 for r in results if not r.get("ok")),
+            "results": results, "tasks": _queue_list_payload(items, now=now)}
 
 
 @plugin.action("draft_list")
@@ -2193,10 +3317,35 @@ def action_draft_delete(ctx, args):
     return {"ok": True}
 
 
+def _run_batch_delete_drafts(ctx, mids, job=None):
+    deleted, failed = [], []
+    total = len(mids)
+    for i, mid in enumerate(mids):
+        if job is not None:
+            job.check_cancelled()
+        try:
+            _wx_call("/cgi-bin/draft/delete", body={"media_id": mid})
+            deleted.append(mid)
+            _unlink_local_draft(mid)
+        except WxError as e:
+            failed.append({"media_id": mid, "code": int(getattr(e, "code", -1)),
+                           "error": "%s：%s" % (getattr(e, "code", "?"), getattr(e, "msg", str(e)))})
+        except Exception as e:  # noqa: BLE001
+            failed.append({"media_id": mid, "error": "%s: %s" % (type(e).__name__, e)})
+        if job is not None:
+            job.update(phase="deleting", message="正在删除草稿 %d/%d（失败 %d）" % (i + 1, total, len(failed)),
+                       progress=i + 1, total=total)
+    if deleted:
+        _log(ctx, "批量删除草稿 %d 篇（失败 %d 篇）" % (len(deleted), len(failed)))
+    return {"ok": len(failed) == 0, "deleted_count": len(deleted), "deleted": deleted,
+            "failed": failed, "failed_count": len(failed),
+            "error": ("有 %d 篇草稿删除失败：%s" % (len(failed), failed[0]["error"])) if failed else ""}
+
+
 @plugin.action("batch_delete_drafts")
 @_guard
 def action_batch_delete_drafts(ctx, args):
-    """批量删除公众号草稿（逐条调用 draft/delete，单个失败不影响其余，返回汇总）。"""
+    """批量删除公众号草稿（逐条调用 draft/delete，单个失败不影响其余，返回汇总）；async=true 走宿主托管任务。"""
     raw = args.get("media_ids") or args.get("media_id") or []
     if isinstance(raw, str):
         raw = [x.strip() for x in re.split(r"[,，\s]+", raw) if x.strip()]
@@ -2210,22 +3359,17 @@ def action_batch_delete_drafts(ctx, args):
     if not mids:
         return {"ok": False, "error": "请选择要删除的草稿"}
     mids = mids[:50]
-    deleted, failed = [], []
-    for mid in mids:
-        try:
-            _wx_call("/cgi-bin/draft/delete", body={"media_id": mid})
-            deleted.append(mid)
-            _unlink_local_draft(mid)
-        except WxError as e:
-            failed.append({"media_id": mid, "code": int(getattr(e, "code", -1)),
-                           "error": "%s：%s" % (getattr(e, "code", "?"), getattr(e, "msg", str(e)))})
-        except Exception as e:  # noqa: BLE001
-            failed.append({"media_id": mid, "error": "%s: %s" % (type(e).__name__, e)})
-    if deleted:
-        _log(ctx, "批量删除草稿 %d 篇（失败 %d 篇）" % (len(deleted), len(failed)))
-    return {"ok": len(failed) == 0, "deleted_count": len(deleted), "deleted": deleted,
-            "failed": failed, "failed_count": len(failed),
-            "error": ("有 %d 篇草稿删除失败：%s" % (len(failed), failed[0]["error"])) if failed else ""}
+    if _is_async_call(args):
+        meta = {"action": "batch_delete_drafts", "args": {"media_ids": mids}}
+        job = _start_host_job(
+            ctx, "batch_delete_drafts", meta,
+            lambda jb: (jb.update(phase="deleting", message="准备删除草稿…", progress=0, total=len(mids)),
+                        _run_batch_delete_drafts(ctx, mids, job=jb))[1],
+        )
+        if job is None:
+            return {"ok": False, "error": "当前宿主不支持后台任务，请去掉 async 重试"}
+        return {"ok": True, "async": True, "job_id": job.id, "total": len(mids)}
+    return _run_batch_delete_drafts(ctx, mids)
 
 
 @plugin.action("publish_list")
@@ -2258,10 +3402,37 @@ def action_publish_delete(ctx, args):
     return {"ok": True}
 
 
+def _run_batch_delete_published(ctx, targets, job=None):
+    deleted, failed = [], []
+    total = len(targets)
+    for i, t in enumerate(targets):
+        if job is not None:
+            job.check_cancelled()
+        try:
+            _wx_call("/cgi-bin/freepublish/delete",
+                     body={"article_id": t["article_id"], "index": t["index"]})
+            deleted.append(t)
+        except WxError as e:
+            failed.append({"article_id": t["article_id"], "index": t["index"],
+                           "code": int(getattr(e, "code", -1)),
+                           "error": "%s：%s" % (getattr(e, "code", "?"), getattr(e, "msg", str(e)))})
+        except Exception as e:  # noqa: BLE001
+            failed.append({"article_id": t["article_id"], "index": t["index"],
+                           "error": "%s: %s" % (type(e).__name__, e)})
+        if job is not None:
+            job.update(phase="deleting", message="正在删除已发布 %d/%d（失败 %d）" % (i + 1, total, len(failed)),
+                       progress=i + 1, total=total)
+    if deleted:
+        _log(ctx, "批量删除已发布文章 %d 篇（失败 %d 篇）" % (len(deleted), len(failed)))
+    return {"ok": len(failed) == 0, "deleted_count": len(deleted), "deleted": deleted,
+            "failed": failed, "failed_count": len(failed),
+            "error": ("有 %d 篇删除失败：%s" % (len(failed), failed[0]["error"])) if failed else ""}
+
+
 @plugin.action("batch_delete_published")
 @_guard
 def action_batch_delete_published(ctx, args):
-    """批量删除已发布文章（逐条 freepublish/delete，返回汇总）。"""
+    """批量删除已发布文章（逐条 freepublish/delete，返回汇总）；async=true 走宿主托管任务。"""
     raw = args.get("items")
     if raw is None and args.get("article_ids"):
         raw = [{"article_id": x, "index": 1} for x in (
@@ -2284,24 +3455,17 @@ def action_batch_delete_published(ctx, args):
         targets.append({"article_id": aid, "index": idx})
     if not targets:
         return {"ok": False, "error": "请选择要删除的已发布文章"}
-    deleted, failed = [], []
-    for t in targets:
-        try:
-            _wx_call("/cgi-bin/freepublish/delete",
-                     body={"article_id": t["article_id"], "index": t["index"]})
-            deleted.append(t)
-        except WxError as e:
-            failed.append({"article_id": t["article_id"], "index": t["index"],
-                           "code": int(getattr(e, "code", -1)),
-                           "error": "%s：%s" % (getattr(e, "code", "?"), getattr(e, "msg", str(e)))})
-        except Exception as e:  # noqa: BLE001
-            failed.append({"article_id": t["article_id"], "index": t["index"],
-                           "error": "%s: %s" % (type(e).__name__, e)})
-    if deleted:
-        _log(ctx, "批量删除已发布文章 %d 篇（失败 %d 篇）" % (len(deleted), len(failed)))
-    return {"ok": len(failed) == 0, "deleted_count": len(deleted), "deleted": deleted,
-            "failed": failed, "failed_count": len(failed),
-            "error": ("有 %d 篇删除失败：%s" % (len(failed), failed[0]["error"])) if failed else ""}
+    if _is_async_call(args):
+        meta = {"action": "batch_delete_published", "args": {"items": targets}}
+        job = _start_host_job(
+            ctx, "batch_delete_published", meta,
+            lambda jb: (jb.update(phase="deleting", message="准备删除已发布文章…", progress=0, total=len(targets)),
+                        _run_batch_delete_published(ctx, targets, job=jb))[1],
+        )
+        if job is None:
+            return {"ok": False, "error": "当前宿主不支持后台任务，请去掉 async 重试"}
+        return {"ok": True, "async": True, "job_id": job.id, "total": len(targets)}
+    return _run_batch_delete_published(ctx, targets)
 
 
 @plugin.action("material_count")
@@ -2355,6 +3519,55 @@ def action_export_article(ctx, args):
     _save_json(json_path, art)
     _log(ctx, "导出文章：%s" % md_path)
     return {"ok": True, "md_path": md_path, "html_path": html_path, "json_path": json_path}
+
+
+@plugin.action("platform_list")
+@_guard
+def action_platform_list(ctx, args):
+    """列出多平台适配导出目标（头条/知乎/掘金/小红书）。"""
+    return platform_mod.list_platforms()
+
+
+@plugin.action("export_platform")
+@_guard
+def action_export_platform(ctx, args):
+    """把文章适配导出到其他平台：toutiao(HTML) / zhihu·juejin(Markdown) / xiaohongshu(图卡+配文)。"""
+    s = _load_settings()
+    platform = str(args.get("platform") or "zhihu").strip().lower()
+    if platform not in platform_mod.PLATFORM_IDS:
+        return {"ok": False, "error": "未知平台：%s（可用：%s）" % (platform, "、".join(platform_mod.PLATFORM_IDS))}
+    has_inline = args.get("content") is not None or args.get("content_md") is not None or args.get("path")
+    if not (args.get("id") or args.get("article_id") or has_inline):
+        return {"ok": False, "error": "缺少文章 id 或正文内容"}
+    try:
+        art = _resolve_article_args(args, s)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    theme = str(args.get("theme") or art.get("theme") or s.get("default_theme") or render_mod.DEFAULT_THEME).strip().lower()
+    if theme not in render_mod.THEMES:
+        theme = s.get("default_theme") or render_mod.DEFAULT_THEME
+    rendered_html = ""
+    if platform == "toutiao":
+        rr = _render_article(art, s, theme=theme)
+        if not rr.get("ok"):
+            return {"ok": False, "error": rr.get("error") or "排版失败"}
+        rendered_html = rr.get("html") or ""
+    out_dir = _export_dir(s)
+    with contextlib.suppress(OSError):
+        os.makedirs(out_dir, exist_ok=True)
+    try:
+        max_cards = max(1, min(int(args.get("max_cards") or 9), 18))
+        max_chars = max(80, min(int(args.get("max_chars") or 360), 2000))
+    except (TypeError, ValueError):
+        max_cards, max_chars = 9, 360
+    res = platform_mod.adapt(art, platform, theme_id=theme, theme_data=render_mod.get_theme(theme),
+                             rendered_html=rendered_html, out_dir=out_dir,
+                             max_cards=max_cards, max_chars=max_chars)
+    if res.get("ok"):
+        res["article_id"] = str(art.get("id") or "")
+        res["ok"] = True
+        _log(ctx, "多平台适配导出：%s（%s）" % (platform, res.get("article_id")))
+    return res
 
 
 def _article_from_import(raw, ext, filename, s):
@@ -2422,6 +3635,33 @@ def action_import_article(ctx, args):
     _save_article(art, s)
     _log(ctx, "导入文章：%s" % os.path.basename(full))
     return {"ok": True, "article": _article_full(art, s)}
+
+
+@plugin.action("import_clipboard")
+@_guard
+def action_import_clipboard(ctx, args):
+    """从系统剪贴板导入 Markdown/文本为新文章（依赖宿主 ctx.clipboard_get）。"""
+    raw = _clipboard_text(ctx)
+    if raw is None:
+        return {"ok": False, "error": "当前宿主不支持读取剪贴板（需要插件基座提供 ctx.clipboard_get）"}
+    text = raw.strip()
+    if len(text) < 2:
+        return {"ok": False, "error": "剪贴板为空或内容过短"}
+    s = _load_settings()
+    filename = _safe_asset_name(args.get("filename") or "clipboard.md")
+    ext = os.path.splitext(filename)[1].lower() or ".md"
+    if ext not in (".md", ".markdown", ".txt", ".html", ".htm", ".json"):
+        ext = ".md"
+    try:
+        art = _article_from_import(text, ext, filename, s)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    if args.get("title"):
+        art["title"] = str(args.get("title")).strip()[:MAX_TITLE_CHARS]
+    _add_history(art, "剪贴板导入", f"{len(text)} 字符")
+    _save_article(art, s)
+    _log(ctx, "从剪贴板导入文章：%d 字符" % len(text))
+    return {"ok": True, "article": _article_full(art, s), "chars": len(text)}
 
 
 @plugin.action("import_wechat_article")
@@ -2586,6 +3826,19 @@ def action_logs(ctx, args):
         n = 100
     n = max(1, min(_RUN_LOG_MAX, n))
     return {"ok": True, "logs": list(_RUN_LOG[-n:])}
+
+
+@plugin.action("health")
+@_guard
+def action_health(ctx, args):
+    """轻量自检/版本探针（manifest.selftest 使用）。"""
+    s = _load_settings()
+    return {"ok": True, "plugin": "wechat_pub", "version": VERSION,
+            "configured": bool(s.get("appid") and s.get("appsecret")),
+            "features": ["desktop_notify", "clipboard_import", "selftest", "host_bridge",
+                         "async_jobs", "publish_watch", "compat_preflight", "theme_editor",
+                         "component_blocks", "inline_ai_stream", "multi_account", "draft_merge",
+                         "publish_queue", "multi_platform", "metrics_dashboard"]}
 
 
 @plugin.action("overview")

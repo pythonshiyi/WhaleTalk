@@ -30,6 +30,7 @@
         <div class="side-tools">
           <input id="searchInput" class="input search" placeholder="搜索标题/摘要…">
           <button id="btnImportUrl" class="btn tiny" type="button" title="粘贴微信公众号文章链接，导入正文/图片到本地编辑">导入链接</button>
+          <button id="btnImportClip" class="btn tiny" type="button" title="从系统剪贴板导入 Markdown/文本为新文章">剪贴板导入</button>
           <button id="btnImport" class="btn tiny" type="button" title="导入本地 .md / .txt / .html / .json 文件">导入文件</button>
           <button id="btnLocalBatch" class="btn tiny" type="button" title="批量删除本地文章">批量</button>
           <input id="importFile" type="file" class="hidden" accept=".md,.markdown,.txt,.html,.htm,.json">
@@ -94,12 +95,14 @@
         <div class="toolbar">
           <label class="field-inline">作者 <input id="authorInput" class="input sm" placeholder="作者"></label>
           <label class="field-inline">主题 <select id="themeSelect" class="input sm"></select></label>
+          <button id="btnThemeEdit" class="btn tiny" type="button" title="编辑/创建自定义主题（颜色、字号、圆角），支持导入导出">🎨 主题编辑</button>
           <span class="sep"></span>
           <button id="btnSave" class="btn" type="button">💾 保存</button>
           <button id="btnPreview" class="btn" type="button">⟳ 刷新预览</button>
           <button id="btnCopy" class="btn" type="button">📋 复制 HTML</button>
           <button id="btnCover" class="btn" type="button">🖼 封面</button>
           <button id="btnCheck" class="btn" type="button">✅ 体检</button>
+          <button id="btnInlineAi" class="btn ai-btn" type="button" title="选中正文后调用鲸语 AI 流式润色/扩写/缩写/改写/翻译，结果可一键替换选区或插入">✨ AI 润色</button>
           <button id="btnAi" class="btn ai-btn" type="button" title="把当前文章发给鲸语 AI：再创作 / 润色校对 / 重拟标题摘要 / 提炼要点 / 自定义任务，结果可一键应用回编辑器">🤖 发给鲸语 AI</button>
           <span class="sep"></span>
           <button id="viewSplit" class="btn tiny view-btn active" type="button">分栏</button>
@@ -108,7 +111,18 @@
           <span class="sep"></span>
           <button id="btnDraft" class="btn primary" type="button">📥 存草稿</button>
           <button id="btnPublish" class="btn warn" type="button">🚀 发布</button>
+          <button id="btnQueue" class="btn" type="button" title="加入定时发布队列，到点自动提交发布并跟踪状态">⏰ 定时发布</button>
           <button id="btnExport" class="btn" type="button">导出</button>
+          <button id="btnPlatform" class="btn" type="button" title="把当前文章适配导出到头条/知乎/掘金/小红书图卡">📤 多平台</button>
+          <button id="btnMetrics" class="btn" type="button" title="文章数据总览、主题对比、发布时段建议与同步公众号数据">📊 数据复盘</button>
+        </div>
+
+        <div class="toolbar comp-bar" id="componentBar">
+          <label class="chk"><input id="compToc" type="checkbox"> 自动目录</label>
+          <label class="field-inline">目录标题 <input id="compTocTitle" class="input sm" placeholder="目录" style="width:90px"></label>
+          <label class="field-inline">关注引导 <input id="compFollow" class="input sm" placeholder="▲ 点击上方蓝字关注我们" style="width:200px"></label>
+          <label class="field-inline">文末名片 <input id="compFooter" class="input sm" placeholder="作者 / 公众号 / 往期推荐说明" style="width:230px"></label>
+          <button id="btnGallery" class="btn tiny" type="button" title="在光标处插入两列图组（:::gallery ... :::）">🖼 插入图组</button>
         </div>
 
         <div class="work" id="workArea">
@@ -172,6 +186,19 @@
       <label>AppID<input id="sAppid" class="input" autocomplete="off"></label>
       <label>AppSecret<input id="sSecret" class="input" type="password" autocomplete="off" placeholder="已保存（留空不修改）"></label>
       <label>默认作者<input id="sAuthor" class="input"></label>
+      <div class="section-title">多账号（可选：切换后上方凭据同步为选中账号）</div>
+      <label>当前账号<select id="accSelect" class="input"></select></label>
+      <div class="row2">
+        <label>账号名称<input id="accName" class="input" placeholder="例如：主号"></label>
+        <label>账号作者<input id="accAuthor" class="input"></label>
+      </div>
+      <label>账号 AppID<input id="accAppid" class="input" autocomplete="off"></label>
+      <label>账号 AppSecret<input id="accSecret" class="input" type="password" autocomplete="off" placeholder="留空不修改"></label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <button id="btnAccNew" class="btn tiny" type="button">新建账号</button>
+        <button id="btnAccSave" class="btn tiny" type="button">保存账号</button>
+        <button id="btnAccDelete" class="btn tiny danger" type="button">删除账号</button>
+      </div>
       <div class="section-title">排版与保存</div>
       <label>默认主题<select id="sTheme" class="input"></select></label>
       <div class="row2">
@@ -188,6 +215,7 @@
         <label>封面短句上限（超出截断）<input id="sCoverMax" class="input" type="number" min="2" max="40"></label>
       </div>
       <label class="chk"><input id="sAutoCover" type="checkbox"> 没有封面时自动生成 900×383 模板封面</label>
+      <label class="chk"><input id="sNotifyPublish" type="checkbox"> 提交发布 / 发布完成时发送桌面通知</label>
       <label>默认封面模板<select id="sCoverTemplate" class="input"></select></label>
       <label>导出目录（留空 = 工作区 wechat_pub_exports/）<input id="sExportDir" class="input" placeholder="wechat_pub_exports"></label>
       <div id="connResult" class="conn"></div>
@@ -250,6 +278,201 @@
     <div class="modal-foot">
       <button class="btn" data-close="aiModal" type="button">取消</button>
       <button id="btnAiRun" class="btn primary" type="button">发送到鲸语对话</button>
+    </div>
+  </div>
+</div>
+
+<!-- 主题编辑：基于内置主题覆盖调色板/字号，支持导入导出 -->
+<div id="themeModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head"><h2>🎨 主题编辑</h2><button class="x" data-close="themeModal" type="button">✕</button></div>
+    <div class="modal-body">
+      <div class="row2">
+        <label>主题 ID（小写字母/数字/_/-，留空自动生成）<input id="tmId" class="input" placeholder="custom_my_theme"></label>
+        <label>主题名称<input id="tmName" class="input" placeholder="我的主题"></label>
+      </div>
+      <div class="row2">
+        <label>基于内置主题<select id="tmBase" class="input"></select></label>
+        <label>说明<input id="tmDesc" class="input" placeholder="可选"></label>
+      </div>
+      <div class="row2">
+        <label>强调色<input id="tmAccent" class="input" placeholder="#2f6fed"></label>
+        <label>标题色<input id="tmHeading" class="input" placeholder="#111827"></label>
+      </div>
+      <div class="row2">
+        <label>正文色<input id="tmText" class="input" placeholder="#2c3038"></label>
+        <label>次要文字色<input id="tmMuted" class="input" placeholder="#55606e"></label>
+      </div>
+      <div class="row2">
+        <label>页面背景色<input id="tmBg" class="input" placeholder="#ffffff"></label>
+        <label>引用背景色<input id="tmQuoteBg" class="input" placeholder="#f7f8fa"></label>
+      </div>
+      <div class="row2">
+        <label>引用边框色<input id="tmQuoteBorder" class="input" placeholder="#c7ced8"></label>
+        <label>代码块背景色<input id="tmPreBg" class="input" placeholder="#1f2430"></label>
+      </div>
+      <div class="row2">
+        <label>二级标题字号<input id="tmH2" class="input" placeholder="20px"></label>
+        <label>正文字号<input id="tmBody" class="input" placeholder="16px"></label>
+      </div>
+      <label>图片圆角<input id="tmRadius" class="input" placeholder="8px"></label>
+      <div class="hint">颜色用 #RRGGBB；基于内置主题时其余未填项自动继承。保存后立即在主题下拉框可选并应用到当前文章。</div>
+      <div id="tmStatus" class="ai-status hidden"></div>
+    </div>
+    <div class="modal-foot" style="flex-wrap:wrap">
+      <button id="btnThemeSave" class="btn primary" type="button">保存主题</button>
+      <button id="btnThemeDelete" class="btn danger" type="button">删除自定义主题</button>
+      <button id="btnThemeExport" class="btn" type="button">导出 JSON</button>
+      <button id="btnThemeImport" class="btn" type="button">导入 JSON</button>
+      <input id="themeImportFile" type="file" class="hidden" accept=".json,application/json">
+    </div>
+  </div>
+</div>
+
+<!-- 编辑器内流式 AI：选区润色/扩写/缩写/改写/翻译/自定义 -->
+<div id="inlineAiModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head"><h2>✨ AI 润色（流式）</h2><button class="x" data-close="inlineAiModal" type="button">✕</button></div>
+    <div class="modal-body">
+      <div class="row2">
+        <label>任务
+          <select id="inlineAiTask" class="input">
+            <option value="polish">润色校对（字词/语病/标点，不改原意）</option>
+            <option value="expand">扩写（补充细节与过渡，保留事实）</option>
+            <option value="shorten">缩写精简（保留关键信息）</option>
+            <option value="rewrite">改写重述（换表达方式与结构）</option>
+            <option value="translate">翻译成英文</option>
+            <option value="custom">自定义指令…</option>
+          </select>
+        </label>
+        <label>处理范围
+          <select id="inlineAiTarget" class="input">
+            <option value="selection">当前选中文本</option>
+            <option value="full">整篇正文</option>
+          </select>
+        </label>
+      </div>
+      <label>补充要求（自定义任务时必填）<input id="inlineAiInstruction" class="input" placeholder="例如：更口语化、适合大学生读者；或：译成英文"></label>
+      <div class="hint" id="inlineAiScopeHint"></div>
+      <label>AI 输出（流式）<textarea id="inlineAiResult" class="input" rows="7" readonly></textarea></label>
+      <div id="inlineAiStatus" class="ai-status hidden"></div>
+    </div>
+    <div class="modal-foot" style="flex-wrap:wrap">
+      <button id="btnInlineAiRun" class="btn primary" type="button">生成</button>
+      <button id="btnInlineAiReplaceSel" class="btn" type="button">替换选区</button>
+      <button id="btnInlineAiInsert" class="btn" type="button">插入光标处</button>
+      <button id="btnInlineAiReplaceAll" class="btn" type="button">替换全文</button>
+      <button id="btnInlineAiCopy" class="btn" type="button">复制结果</button>
+      <button class="btn" data-close="inlineAiModal" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 草稿冲突对比与合并 -->
+<div id="conflictModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head"><h2>草稿冲突：公众号后台已被修改</h2><button class="x" data-close="conflictModal" type="button">✕</button></div>
+    <div class="modal-body">
+      <div class="hint">公众号后台草稿与上次同步基线不一致（可能有人在后台改过）。可逐字段选择保留本地版本还是采用后台版本，然后合并并覆盖草稿。</div>
+      <div class="row2">
+        <label>标题
+          <select id="cfTitle" class="input"></select>
+        </label>
+        <label>摘要
+          <select id="cfDigest" class="input"></select>
+        </label>
+      </div>
+      <div class="hint" id="cfTitlePreview"></div>
+      <div class="hint" id="cfDigestPreview"></div>
+      <label>正文
+        <select id="cfContent" class="input"></select>
+      </label>
+      <div class="row2">
+        <label>本地正文预览<textarea id="cfLocalContent" class="input" rows="5" readonly></textarea></label>
+        <label>后台正文预览<textarea id="cfRemoteContent" class="input" rows="5" readonly></textarea></label>
+      </div>
+      <div id="cfStatus" class="ai-status hidden"></div>
+    </div>
+    <div class="modal-foot" style="flex-wrap:wrap">
+      <button id="btnCfMergePush" class="btn primary" type="button">合并并覆盖草稿</button>
+      <button id="btnCfForceLocal" class="btn danger" type="button">用本地覆盖草稿</button>
+      <button id="btnCfMergeLocal" class="btn" type="button">仅合并到本地</button>
+      <button id="btnCfMergeNew" class="btn" type="button">另存为新草稿</button>
+      <button class="btn" data-close="conflictModal" type="button">取消</button>
+    </div>
+  </div>
+</div>
+
+<!-- 定时发布队列（P2） -->
+<div id="queueModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head"><h2>⏰ 定时发布队列</h2><button class="x" data-close="queueModal" type="button">✕</button></div>
+    <div class="modal-body">
+      <div class="hint">到点后由插件后台任务自动提交发布（等同于已确认发布，仍会先做发布前体检），提交成功后自动跟踪发布状态并通知。调度每分钟检查一次，可能需要宿主的 schedule 触发器处于启用状态。</div>
+      <div class="row2">
+        <label>发布时间<input id="queueAt" class="input" type="datetime-local"></label>
+        <label style="display:flex;align-items:flex-end"><button id="btnQueueAdd" class="btn primary" type="button">把当前文章加入队列</button></label>
+      </div>
+      <div class="section-title">队列任务</div>
+      <div id="queueList" class="hint">加载中…</div>
+    </div>
+    <div class="modal-foot">
+      <button id="btnQueueRefresh" class="btn" type="button">刷新</button>
+      <button class="btn" data-close="queueModal" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 多平台适配导出（P2） -->
+<div id="platformModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head"><h2>📤 多平台适配导出</h2><button class="x" data-close="platformModal" type="button">✕</button></div>
+    <div class="modal-body">
+      <div class="row2">
+        <label>目标平台<select id="platformSelect" class="input"></select></label>
+        <label style="display:flex;align-items:flex-end"><button id="btnPlatformRun" class="btn primary" type="button">生成适配内容</button></label>
+      </div>
+      <div id="platformInfo" class="hint">选择平台后点击「生成适配内容」。头条输出内联 HTML；知乎/掘金输出 Markdown；小红书自动切图卡 PNG 并生成配文。</div>
+      <label>适配结果<textarea id="platformPreview" class="input" rows="12" readonly placeholder="适配结果会显示在这里"></textarea></label>
+    </div>
+    <div class="modal-foot" style="flex-wrap:wrap">
+      <button id="btnPlatformCopy" class="btn" type="button">复制结果</button>
+      <button id="btnPlatformDownload" class="btn" type="button">下载文件</button>
+      <button class="btn" data-close="platformModal" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 数据复盘看板（P2） -->
+<div id="metricsModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-head"><h2>📊 数据复盘看板</h2><button class="x" data-close="metricsModal" type="button">✕</button></div>
+    <div class="modal-body">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+        <select id="metricsDays" class="input sm">
+          <option value="0">全部时间</option>
+          <option value="7">近 7 天</option>
+          <option value="30">近 30 天</option>
+          <option value="90">近 90 天</option>
+        </select>
+        <button id="btnMetricsRefresh" class="btn tiny" type="button">刷新汇总</button>
+        <button id="btnMetricsSync" class="btn tiny" type="button" title="调用公众号 datacube 接口拉取近期文章数据（需接口权限）">同步公众号数据（近7天）</button>
+      </div>
+      <div id="metricsSummary" class="hint">加载中…</div>
+      <div id="metricsBody"></div>
+      <div class="section-title">当前文章指标（手动录入）</div>
+      <div class="row2">
+        <label>阅读<input id="mReads" class="input" type="number" min="0" step="1"></label>
+        <label>点赞<input id="mLikes" class="input" type="number" min="0" step="1"></label>
+      </div>
+      <div class="row2">
+        <label>在看<input id="mWow" class="input" type="number" min="0" step="1"></label>
+        <label>分享<input id="mShares" class="input" type="number" min="0" step="1"></label>
+      </div>
+      <button id="btnMetricsSave" class="btn" type="button">保存当前文章指标</button>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" data-close="metricsModal" type="button">关闭</button>
     </div>
   </div>
 </div>

@@ -13,6 +13,7 @@
 「模型可自主抓取任意 URL + 抓取内容回灌上下文」构成 prompt injection 面，
 仅靠用户黑名单无法覆盖。其余限制全部来自用户配置。
 """
+import contextlib
 import json
 import logging
 import os
@@ -26,7 +27,8 @@ PERMISSIONS_PATH = None
 WORKSPACE_DIR = None
 AUDIT_LOG_DIR = None
 AUDIT_ENABLED = True
-FULL_AUTO = False  # 完全智能模式：零审批、零开关；黑名单仍生效
+FULL_AUTO = False  # 完全智能模式：零审批、零开关；黑名单仍生效（进程级默认）
+_REQUEST_FULL_AUTO = threading.local()  # 请求/线程级覆盖：并发会话各自独立，互不翻转
 
 _lock = threading.Lock()
 _data = None
@@ -158,13 +160,37 @@ def cautious_mode():
 
 
 def set_full_auto(enabled):
-    """完全智能模式：零审批、零开关；黑名单仍生效。"""
+    """完全智能模式：零审批、零开关；黑名单仍生效。
+
+    只改进程级默认（配置同步/状态展示用）。单次请求不要调用本函数，
+    改用 full_auto_scope()，否则并发会话（task/dialog 交错）会互相翻转。
+    """
     global FULL_AUTO
     FULL_AUTO = bool(enabled)
 
 
 def is_full_auto():
-    return FULL_AUTO
+    """当前上下文的 FULL_AUTO：请求/线程级覆盖优先，否则取进程级默认。"""
+    override = getattr(_REQUEST_FULL_AUTO, "value", None)
+    return FULL_AUTO if override is None else bool(override)
+
+
+@contextlib.contextmanager
+def full_auto_scope(enabled):
+    """请求级 FULL_AUTO 作用域：只在当前线程生效，退出时恢复原值。
+
+    作业线程进入时按本次请求 mode/配置设定；工具工作线程在执行前用同一值
+    重新进入，保证同一次请求内所有权限判定看到同一份 FULL_AUTO。
+    """
+    prev = getattr(_REQUEST_FULL_AUTO, "value", None)
+    _REQUEST_FULL_AUTO.value = bool(enabled)
+    try:
+        yield bool(enabled)
+    finally:
+        if prev is None:
+            _REQUEST_FULL_AUTO.__dict__.pop("value", None)
+        else:
+            _REQUEST_FULL_AUTO.value = prev
 
 
 def security_mode():
@@ -332,7 +358,7 @@ def check_filesystem(path, write=False):
     if security_mode() == "blacklist":
         return True, ""
     # ---- 旧 whitelist 模式 ----
-    if write and not _data["filesystem"].get("allow_write", False) and not FULL_AUTO:
+    if write and not _data["filesystem"].get("allow_write", False) and not is_full_auto():
         return (
             False,
             "权限拒绝：写文件未开启（🛠 工具中心 → 权限 → filesystem.allow_write）。"
@@ -505,7 +531,7 @@ def check_shell(command):
     if security_mode() == "blacklist":
         return True, "", argv
     # ---- 旧 whitelist 模式 ----
-    if not _data["shell"].get("allow_run_command", False) and not FULL_AUTO:
+    if not _data["shell"].get("allow_run_command", False) and not is_full_auto():
         return (
             False,
             "权限拒绝：终端执行未开启（🛠 工具中心 → 权限 → shell.allow_run_command）。"
@@ -655,7 +681,7 @@ def add_to_whitelist(action_type, value):
 
 def request_whitelist(action_type, value):
     """request_permission 工具入口：blacklist 模式直接提示无需授权。"""
-    if FULL_AUTO or security_mode() == "blacklist":
+    if is_full_auto() or security_mode() == "blacklist":
         if security_mode() == "blacklist":
             return False, "黑名单模式默认全部放行，无需授权；如要禁止操作请添加黑名单。"
         return add_to_whitelist(action_type, value)
@@ -676,7 +702,7 @@ def request_approval(name, args, full_auto=None):
     完全智能模式：直接放行（黑名单仍生效）。
     full_auto：请求级覆盖（None=按进程全局）——并发会话下按本次请求判定，避免全局竞态。
     """
-    fa = FULL_AUTO if full_auto is None else bool(full_auto)
+    fa = is_full_auto() if full_auto is None else bool(full_auto)
     if fa:
         return True, ""
     if security_mode() == "blacklist":

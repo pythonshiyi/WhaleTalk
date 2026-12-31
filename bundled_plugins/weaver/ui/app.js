@@ -321,14 +321,45 @@
   }
 
   function pollJob(jobId) {
-    return invoke("__job_status", { job_id: jobId }).then(function (r) {
-      var job = r && r.job ? r.job : r;
-      if (!job) return Promise.reject(new Error("任务不存在"));
-      if (job.running) {
-        setStatus("采集中… " + (job.message || job.phase || "") + " (" + (job.progress || 0) + "/" + (job.total || "?") + ")");
-        return new Promise(function (res) { setTimeout(res, 700); }).then(function () { return pollJob(jobId); });
+    return new Promise(function (resolve, reject) {
+      var settled = false;
+      var offs = [];
+      var cleanup = function () {
+        offs.forEach(function (off) { try { off(); } catch (e) {} });
+        offs = [];
+      };
+      var finish = function (job) {
+        if (settled) return;
+        if (!job) { settled = true; cleanup(); reject(new Error("任务不存在")); return; }
+        if (job.running) {
+          setStatus("采集中… " + (job.message || job.phase || "") + " (" + (job.progress || 0) + "/" + (job.total || "?") + ")");
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve(job);
+      };
+      // 优先：订阅基座自动推送的任务事件（实时进度，无需轮询）
+      if (window.whale && typeof window.whale.on === "function") {
+        var onEv = function (ev) { if (ev && ev.job && ev.job.id === jobId) finish(ev.job); };
+        offs.push(window.whale.on("job.progress", onEv));
+        offs.push(window.whale.on("job.done", onEv));
+        invoke("__job_status", { job_id: jobId }).then(function (r) {
+          finish(r && r.job ? r.job : r);
+        }).catch(function () {});
+        return;
       }
-      return job;
+      // 旧宿主回退：轮询
+      var tick = function () {
+        if (settled) return;
+        invoke("__job_status", { job_id: jobId }).then(function (r) {
+          var job = r && r.job ? r.job : r;
+          if (!job) { finish(null); return; }
+          if (job.running) { finish(job); setTimeout(tick, 700); return; }
+          finish(job);
+        }).catch(function (e) { if (!settled) { settled = true; reject(e); } });
+      };
+      tick();
     });
   }
 
@@ -350,6 +381,9 @@
     }).then(function (job) {
       busy(false);
       setJob("");
+      if (job.status === "interrupted" && job.resumable) {
+        toast("任务已中断，可在插件中心任务列表点「恢复」继续");
+      }
       if (job.error && !job.result) { setStatus("采集失败：" + job.error, "err"); return; }
       var res = job.result || {};
       renderTable(res.items || []);
@@ -784,6 +818,13 @@
 
   document.addEventListener("DOMContentLoaded", function () {
     bind();
+    if (window.whale && typeof window.whale.on === "function") {
+      window.whale.on("monitor.changed", function (data) {
+        if (!data) return;
+        toast("监控有变化：" + (data.recipe_name || data.recipe_id || data.url || ""));
+        refreshHistory();
+      });
+    }
     refreshRecipes();
     refreshAuth().catch(function () {});
     refreshHistory();

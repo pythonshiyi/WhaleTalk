@@ -31,6 +31,8 @@ from whale_plugin import JobCancelled, Plugin  # noqa: E402
 
 plugin = Plugin()
 
+PLUGIN_VERSION = "2.5.0"
+
 _STORES = {}
 _RECIPE_LOCKS = {}
 _RECIPE_LOCKS_GUARD = threading.Lock()
@@ -93,6 +95,30 @@ def _as_bool(value, default=True):
     if s in ("0", "false", "no", "off", ""):
         return False
     return default
+
+
+def _safe_notify(ctx, text, title="织网者"):
+    """桌面通知（宿主新能力 ctx.notify）：旧宿主/测试假 ctx 缺失时静默跳过。"""
+    fn = getattr(ctx, "notify", None)
+    if not callable(fn):
+        return False
+    try:
+        fn(str(text)[:200], title=title)
+        return True
+    except Exception:  # noqa: BLE001 - 通知失败不影响监控结果
+        return False
+
+
+def _safe_ui_emit(ctx, event, data=None):
+    """向本插件界面推送事件（whale.on 订阅）：旧宿主/测试假 ctx 缺失时静默跳过。"""
+    fn = getattr(ctx, "ui_emit", None)
+    if not callable(fn):
+        return False
+    try:
+        fn(str(event), data if isinstance(data, dict) else {})
+        return True
+    except Exception:  # noqa: BLE001 - 界面事件失败不影响主流程
+        return False
 
 
 def _resolve_profile(ctx, name, url):
@@ -467,13 +493,22 @@ def _llm_diff_summary(ctx, recipe, diff):
 def _notify_monitor(ctx, recipe, rid, key, url, mode, diff, first_run, count,
                     summary="", alert_info=None):
     notify_url = str(ctx.cfg("notify_url", "") or "").strip()
-    if not notify_url or first_run or not diff.get("changed_any"):
+    desktop_enabled = bool(ctx.cfg("notify_desktop", True)) and callable(getattr(ctx, "notify", None))
+    if first_run or not diff.get("changed_any"):
         return None
     if alert_info is not None and not alert_info.get("trigger"):
         return {"ok": False, "skipped": True, "reason": "未满足告警条件"}
     st = _store(ctx)
     cooldown = _clamp_int(ctx.cfg("notify_cooldown_s", 300), 300, 0, 86400)
     now = time.time()
+    if not notify_url and not desktop_enabled:
+        # 没有通知渠道时仍给界面发事件（界面可实时刷新监控状态）
+        _safe_ui_emit(ctx, "monitor.changed", {
+            "event": "monitor.changed", "recipe_id": rid,
+            "recipe_name": str((recipe or {}).get("name") or ""), "url": url,
+            "key": key, "count": count, "counts": diff.get("counts") or {}, "ts": now,
+        })
+        return None
     if cooldown > 0:
         state = st.get_state("notify", key) or {}
         try:
@@ -498,29 +533,49 @@ def _notify_monitor(ctx, recipe, rid, key, url, mode, diff, first_run, count,
         payload["summary"] = str(summary)[:400]
     if isinstance(alert_info, dict) and alert_info.get("reasons"):
         payload["alert_reasons"] = list(alert_info.get("reasons") or [])[:10]
-    headers = {"Content-Type": "application/json", "User-Agent": "WhaleTalk-Weaver"}
-    timeout = _clamp_int(ctx.cfg("notify_timeout_s", 10), 10, 1, 60)
-    try:
-        res = core.fetch(
-            notify_url, method="POST", body=payload, headers=headers,
-            timeout=timeout, engine="auto", retry=0, render_fallback=False,
-            allow_private=bool(ctx.cfg("allow_private_hosts", False)),
-            respect_robots=False)
-    # silent-except: 通知异常不影响监控结果返回
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
-    if res.get("ok"):
+    _safe_ui_emit(ctx, "monitor.changed", payload)
+    counts = diff.get("counts") or {}
+    desktop_ok = False
+    if desktop_enabled:
+        brief = (str(summary or "").strip()[:80]
+                 or f"新增 {counts.get('added', 0)} / 删除 {counts.get('removed', 0)} / 变更 {counts.get('changed', 0)}")
+        desktop_ok = _safe_notify(
+            ctx, f"{str((recipe or {}).get('name') or rid or url)[:40]}：{brief}", title="织网者 · 监控有变化")
+    if notify_url:
+        headers = {"Content-Type": "application/json", "User-Agent": "WhaleTalk-Weaver"}
+        timeout = _clamp_int(ctx.cfg("notify_timeout_s", 10), 10, 1, 60)
+        try:
+            res = core.fetch(
+                notify_url, method="POST", body=payload, headers=headers,
+                timeout=timeout, engine="auto", retry=0, render_fallback=False,
+                allow_private=bool(ctx.cfg("allow_private_hosts", False)),
+                respect_robots=False)
+        # silent-except: 通知异常不影响监控结果返回
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(e).__name__}: {e}", "desktop": desktop_ok}
+        if res.get("ok"):
+            try:
+                st.set_state("notify", key, {
+                    "last_sent": time.time(), "counts": counts,
+                    "summary": str(summary or "")[:200],
+                })
+            # silent-except: 冷却状态写入失败不影响通知结果
+            except Exception:  # noqa: BLE001
+                pass
+            return {"ok": True, "status": res.get("status"), "desktop": desktop_ok}
+        return {"ok": False, "status": res.get("status"), "desktop": desktop_ok,
+                "error": res.get("error") or res.get("block_reason") or "通知发送失败"}
+    if desktop_ok:
         try:
             st.set_state("notify", key, {
-                "last_sent": time.time(), "counts": diff.get("counts") or {},
+                "last_sent": time.time(), "counts": counts,
                 "summary": str(summary or "")[:200],
             })
         # silent-except: 冷却状态写入失败不影响通知结果
         except Exception:  # noqa: BLE001
             pass
-        return {"ok": True, "status": res.get("status")}
-    return {"ok": False, "status": res.get("status"),
-            "error": res.get("error") or res.get("block_reason") or "通知发送失败"}
+        return {"ok": True, "desktop": True}
+    return None
 
 
 def _draft_recipe(url, auth_name, selector, fields):
@@ -753,6 +808,35 @@ def action_overview(ctx, args):
         "config": {"engine": ctx.cfg("engine", "auto"), "default_auth": ctx.cfg("default_auth", "")},
         "ts": time.time(),
     }
+
+
+@plugin.action("health")
+def action_health(ctx, args):
+    """轻量自检/版本探针（manifest.selftest 使用）。"""
+    return {
+        "ok": True, "plugin": "weaver", "version": PLUGIN_VERSION,
+        "features": ["host_managed_job", "resume_action", "job_ui_events",
+                     "desktop_notify", "ui_emit", "selftest"],
+        "resume_action": "resume",
+    }
+
+
+@plugin.action("resume")
+def action_resume(ctx, args):
+    """宿主恢复被中断/失败的 run 任务：按账本 meta 重新发起采集（续采 checkpoint）。"""
+    args = args if isinstance(args, dict) else {}
+    meta = args.get("meta") if isinstance(args.get("meta"), dict) else {}
+    run_args = dict(meta.get("args") or {})
+    if not run_args.get("recipe_id") and meta.get("recipe_id"):
+        run_args["recipe_id"] = meta.get("recipe_id")
+    if not run_args.get("recipe") and isinstance(meta.get("recipe"), dict):
+        run_args["recipe"] = meta.get("recipe")
+    run_args["resume"] = True
+    out = action_run(ctx, run_args)
+    if isinstance(out, dict):
+        out = dict(out)
+        out["resumed_from"] = str(args.get("job_id") or "")
+    return out
 
 
 # ── 探测 / 发现 / 抽取 ─────────────────────────────────────────────────────
@@ -1334,7 +1418,18 @@ def action_run(ctx, args):
             "duration_ms": int((time.time() - t0) * 1000),
         }
 
-    job = ctx.start_job("run", work, meta={"recipe_id": recipe.get("id") or ""})
+    job_args = {
+        "recipe_id": recipe.get("id") or rid,
+        "pages": args.get("pages") or recipe.get("pages") or "1",
+        "auth": args.get("auth") or recipe.get("auth") or "",
+        "engine": args.get("engine") or "",
+        "limit": args.get("limit") if args.get("limit") is not None else None,
+    }
+    job_args = {k: v for k, v in job_args.items() if v not in (None, "")}
+    job_meta = {"recipe_id": recipe.get("id") or rid, "args": job_args}
+    if isinstance(args.get("recipe"), dict) and not (recipe.get("id") or rid):
+        job_meta["recipe"] = recipe
+    job = ctx.start_job("run", work, meta=job_meta, resume_action="resume")
     return {"ok": True, "job_id": job.id, "async": True}
 
 

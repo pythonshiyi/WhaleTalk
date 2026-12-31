@@ -1,8 +1,19 @@
-# 公众号排版与发布（wechat_pub）v3.6.1 · 鲸语自带插件
+# 公众号排版与发布（wechat_pub）v4.1.0 · 鲸语自带插件
 
 鲸语内置插件（`bundled_plugins/wechat_pub`，随主仓库分发，只可停用不可卸载）的公众号编辑器：接收**已经写好的文章**或**导入微信公众号文章链接**，以编辑器方式完成 Markdown 编辑 → 确定性排版 → 本地保存/版本 → 图片与封面 → 公众号草稿箱 → 发布前体检 → 用户确认后发布；并可与鲸语 AI 双向互动（编辑器一键发给主体 AI 再创作/润色并应用回编辑器；主体 AI 也可通过能力导入微信文章、读取正文、写回文章）。
 
-> 插件后端自身不直接调用模型（`main.py` 无 `ai_complete` 调用，`permissions.ai=false`）；「发给鲸语 AI」是经宿主鲸语桥 `editor.send_to_chat` 把文章与任务真正发到**鲸语主对话**，由鲸语主体 AI 在会话里处理，回复可直接「插入到编辑器」写回同一篇。
+> 插件后端自身不直接调用模型（`main.py` 无 `ai_complete` 调用）；「发给鲸语 AI」是经宿主鲸语桥 `editor.send_to_chat` 把文章与任务真正发到**鲸语主对话**，由鲸语主体 AI 在会话里处理，回复可直接「插入到编辑器」写回同一篇。v4.0 起 `permissions.ai=true` 仅用于编辑器内「✨ AI 润色」经宿主 `whale.chat.stream` 流式调用鲸语对话模型（提示词与结果流均由宿主处理，插件后端不保存模型密钥）。
+
+## v4.0 / v4.1 新增能力（P0 + P1 + P2）
+
+- **P0 批量任务宿主托管 + 发布状态后台跟踪**：批量删除本地/草稿/已发布与批量上传图片支持 `async=true` 走宿主 Job（`job.progress / job.done` 实时进度、可取消、`resume_batch` 恢复）；`publish` 成功后自动启动 `publish_watch` 后台跟踪任务，状态变化经 `ui_emit("publish.status")` 推送界面并桌面通知。
+- **P0 兼容体检**：`_preflight` 输出结构化 `checks`（ok/warn/error），新增排版兼容性（script/style/iframe/class/grid/flex 等）、合规用语（广告法极限词、诱导关注/分享）、封面规格（900×383、≤2MB）三类检查；界面体检按 ✓/⚠/⛔ 分级展示。
+- **P1 编辑器内流式 AI**：工具栏「✨ AI 润色」弹窗，支持润色校对/扩写/缩写/改写/翻译/自定义，处理选中文本或整篇正文，经 `whale.chat.stream` 流式输出，可替换选区/插入光标处/替换全文/复制。
+- **P1 自定义主题编辑器 + 组件块**：`theme_list / theme_save / theme_delete / theme_export / theme_import`（基于内置主题覆盖调色板/字号/圆角，最多 20 个，可导出 `.wxtheme.json`）；文章 `components` 支持自动目录（`toc/toc_title`）、关注引导（`follow`）、文末名片（`footer`）；Markdown 支持 `:::toc` 与 `:::gallery ... :::` 两列图组。
+- **P1 多账号 Profile + 草稿冲突合并**：`account_list / account_save / account_switch / account_delete`，切换账号自动切换 AppID/AppSecret/作者，token 缓存按 AppID 隔离；`draft_diff` 逐字段对比本地与公众号后台草稿，`draft_merge` 按字段选本地/后台或合并并覆盖推送，界面冲突弹窗可逐字段合并、强制覆盖、仅合并到本地或另存为新草稿。
+- **P2 定时发布队列**：`publish_queue_list / publish_queue_add / publish_queue_cancel / publish_queue_run` + 每分钟 `schedule` 触发器 `queue_tick`；到点自动执行发布前体检并提交发布，成功后自动启动发布状态跟踪。
+- **P2 多平台适配导出**：`platform_list / export_platform`，支持今日头条（标题 ≤30 字，内联 HTML）、知乎（Markdown）、掘金（Markdown + 推荐标签）、小红书（按段落切 3:4 图卡 PNG 1080×1440 最多 9 张 + 配文与标签）。
+- **P2 数据复盘看板**：`record_metrics / metrics_summary / metrics_sync`，汇总总阅读/点赞/在看/分享/互动率、阅读 Top 10、主题表现对比、发布星期与时段建议；`metrics_sync` 调公众号 `datacube/getarticlesummary` 按标题匹配回写指标。
 
 ## 功能
 
@@ -52,8 +63,9 @@ v2 旧配置键（字数/受众/文风/风格卡/审稿/调研/定时写作等�
 | command | `wechat_pub` | `overview` | 状态摘要 |
 | command | `wechat_status` | `status_report` | 统计 + 最近日志 |
 | capability | `p_wechat_pub` | `capability_pub` | 对话入口：已写好的文章 → 排版/保存/草稿/发布 |
+| schedule | `queue_tick` | `publish_queue_run` | 每分钟检查并提交到期的定时发布队列任务（cron `* * * * *`） |
 
-> v3.0 移除定时写作（`scheduled_write`）与 Webhook 写作（`webhook_write`）触发器。旧动作 `start_write / research_topic / ai_titles / ai_digest / ai_polish / ai_rewrite / ai_continue / scheduled_write / webhook_write / capability_write / import_topics` 仍注册但只返回明确的废弃提示。
+> v3.0 移除定时写作（`scheduled_write`）与 Webhook 写作（`webhook_write`）触发器。旧动作 `start_write / research_topic / ai_titles / ai_digest / ai_polish / ai_rewrite / ai_continue / scheduled_write / webhook_write / capability_write / import_topics` 仍注册但只返回明确的废弃提示。v4.1 新增的 `schedule` 触发器仅用于提交用户在界面显式加入队列的文章（不生成内容）。
 
 ## 对话能力 `p_wechat_pub`
 

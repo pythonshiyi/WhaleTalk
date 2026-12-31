@@ -259,7 +259,8 @@ CODING_TOOLS = (
     "project_map", "find_symbol", "code_lookup", "run_tests", "run_lint",
     "verify", "run_python", "run_command", "git", "process",
 )
-# 编码任务默认工具轮次上限（非编码仍用 max_tool_rounds=24）。
+# 编码任务轮次上限的兜底提升值（仅在旧配置「未显式设置过轮数上限」时用于提升；
+# 当前默认 max_tool_rounds=0 不限且 explicit=True，不会触发提升）。
 CODING_MAX_TOOL_ROUNDS = 64
 
 
@@ -451,6 +452,8 @@ DEFAULT_CONFIG = {
     "min_kept_turns": 8,
     "timeout": 0,  # 请求超时（秒）：0 = 不限（默认不限）
     "theme": "paperwhite",
+    "plugin_index_url": "",            # 插件更新索引地址（空=用内置默认索引 URL）
+    "plugin_index_public_key": "",     # 插件索引/包验签 Ed25519 公钥（base64 或 PEM）
     "custom_temperature": 1.0,
     "custom_top_p": 1.0,
     "privacy_mode": False,

@@ -18,6 +18,8 @@ import prompts as prompts_mod
 
 plugin = Plugin()
 
+PLUGIN_VERSION = "1.3.0"
+
 # ── 常量 ──────────────────────────────────────────────────────────────────
 
 _KIND_RULES = [
@@ -837,11 +839,88 @@ def _job_update(job, *, steps=None, phase=None, message=None, progress=None, out
         pass
 
 
+def _safe_notify(ctx, text, title="许愿大师"):
+    """桌面通知（宿主新能力 ctx.notify）：旧宿主/测试假 ctx 没有该方法时静默跳过。"""
+    fn = getattr(ctx, "notify", None)
+    if not callable(fn):
+        return False
+    try:
+        fn(str(text)[:200], title=title)
+        return True
+    except Exception as e:  # noqa: BLE001 - 通知失败不影响主流程
+        try:
+            ctx.log(f"notify failed: {e}", level="warning")
+        except Exception:  # noqa: BLE001 - 日志也不可用时放弃
+            return False
+        return False
+
+
+def _job_meta(req_args):
+    """把本次分析的完整输入存入宿主任务账本，供宿主 resume_plugin_job 恢复。"""
+    return {
+        "requirement": str(req_args.get("requirement") or ""),
+        "context": str(req_args.get("context") or "")[:8000],
+        "detail_level": str(req_args.get("detail_level") or "auto"),
+        "clarify": req_args.get("clarify", True),
+        "max_questions": req_args.get("max_questions"),
+        "extra": str(req_args.get("extra") or "")[:600],
+        "notify": bool(req_args.get("notify", True)),
+    }
+
+
+def _start_async(ctx, req_args):
+    """启动宿主托管的后台分析任务（带 resume_action，可在中断/失败后由宿主恢复）。"""
+    meta = _job_meta(req_args)
+
+    def _work(job):
+        data = _analyze_impl(ctx, req_args, job=job)
+        if meta.get("notify") and ctx.cfg("notify_on_done", True):
+            title = str((data or {}).get("title") or meta["requirement"][:24] or "需求")
+            if _safe_notify(ctx, f"提示词已生成：{title}", title="许愿大师"):
+                try:
+                    ctx.log("completion notified")
+                except Exception:  # silent-except: 日志失败不影响任务结果
+                    pass
+        return data
+
+    job = ctx.start_job("analyze", _work, meta=meta, resume_action="resume")
+    return {"ok": True, "async": True, "job_id": job.id, "steps": list(_PIPELINE_STEPS)}
+
+
+@plugin.action("health")
+def health(ctx, args):
+    """轻量自检/版本探针（manifest.selftest 使用）。"""
+    return {
+        "ok": True, "plugin": "wish_master", "version": PLUGIN_VERSION,
+        "features": ["async_job", "resume_action", "job_ui_events", "desktop_notify"],
+        "resume_action": "resume",
+    }
+
+
+@plugin.action("resume")
+def resume(ctx, args):
+    """宿主恢复被中断/失败的 async analyze 任务：用账本 meta 重新发起分析。"""
+    args = args if isinstance(args, dict) else {}
+    meta = args.get("meta") if isinstance(args.get("meta"), dict) else {}
+    req_args = {k: meta.get(k) for k in (
+        "requirement", "context", "detail_level", "clarify", "max_questions", "extra", "notify",
+    ) if meta.get(k) is not None}
+    req_args["async"] = True
+    if not _norm_space(req_args.get("requirement") or ""):
+        return {"ok": False, "error": "原任务缺少需求内容，无法恢复"}
+    out = _start_async(ctx, req_args)
+    if isinstance(out, dict):
+        out = dict(out)
+        out["resumed_from"] = str(args.get("job_id") or "")
+    return out
+
+
 @plugin.action("analyze")
 def analyze(ctx, args):
     """需求解析 → 澄清要点 → 生成鲸语提示词（核心动作，UI/命令/工具共用）。
 
-    `args.async=true` 时立即返回 job_id，后台分步执行并支持流式输出（UI 用）。
+    `args.async=true` 时立即返回 job_id，后台分步执行并支持流式输出（UI 用）；
+    任务由宿主账本托管，可被宿主 resume_plugin_job 恢复。
     """
     args = args if isinstance(args, dict) else dict(args or {})
     requirement = _norm_space(args.get("requirement") or args.get("text") or args.get("query") or "")
@@ -855,14 +934,7 @@ def analyze(ctx, args):
     if isinstance(async_flag, str):
         async_flag = async_flag.strip().lower() in ("1", "true", "yes", "on")
     if async_flag:
-        def _work(job):
-            return _analyze_impl(ctx, req_args, job=job)
-
-        job = ctx.start_job("analyze", _work, meta={
-            "requirement": requirement[:120],
-            "detail_level": str(req_args.get("detail_level") or ctx.cfg("detail_level", "auto") or "auto"),
-        })
-        return {"ok": True, "async": True, "job_id": job.id, "steps": list(_PIPELINE_STEPS)}
+        return _start_async(ctx, req_args)
     return _analyze_impl(ctx, req_args, job=None)
 
 

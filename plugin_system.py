@@ -61,7 +61,13 @@ _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,47}$")
 _ACTION_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
 _COMMAND_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _RUNTIME_MODES = ("worker", "oneshot", "none")
-_TRIGGER_TYPES = ("command", "schedule", "webhook")
+_TRIGGER_TYPES = ("command", "schedule", "webhook", "event")
+# 事件触发器主题：支持通配 `*` / `chat.*` / `*.message`（fnmatch 语义）
+_EVENT_TOPIC_RE = re.compile(r"^[a-z0-9_*][a-z0-9_.*-]{0,79}$")
+# 插件依赖声明：pip 需求规格（如 "requests>=2.31"、"beautifulsoup4"）
+_DEP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\[\]<>!=~,+\- ]{0,159}$")
+# 宿主会发布的事件主题（供插件发现；`*` 可订阅全部）
+HOST_EVENT_TOPICS = ("chat.message", "tool.after", "plugin.event")
 
 def _env_int(name, default):
     try:
@@ -86,9 +92,6 @@ _LOCK = threading.RLock()
 _RUNTIMES = {}        # plugin_id -> PluginProcess（worker 常驻进程）
 _CONTRIB = {}         # plugin_id -> [registered tool names]
 _RECENT = {}          # plugin_id -> deque[invocation records]
-_LAST_FIRE = {}       # (plugin_id, trigger_id, minute_key) -> True
-_SCHED_STOP = threading.Event()
-_SCHED_THREAD = None
 
 
 # ── 路径与状态 ────────────────────────────────────────────────────────────
@@ -252,43 +255,59 @@ def runtime_spec(manifest):
     }
 
 
-def manifest_triggers(manifest):
-    """规范化触发器列表：每项至少含 type/id/action (+ command/cron/path)。"""
-    out = []
-    raw = manifest.get("triggers")
-    if not isinstance(raw, list):
-        return out
-    for i, t in enumerate(raw):
-        if not isinstance(t, dict):
-            continue
-        typ = str(t.get("type") or "").strip().lower()
-        item = dict(t)
-        item["type"] = typ
-        if typ == "command":
-            cmd = str(t.get("command") or t.get("id") or "").strip().lower()
-            item["command"] = cmd
-            item["id"] = str(t.get("id") or cmd).strip()
-            item["action"] = str(t.get("action") or cmd).strip()
-        elif typ in ("schedule", "webhook"):
-            tid = str(t.get("id") or t.get("action") or f"{typ}_{i}").strip()
-            item["id"] = tid
-            item["action"] = str(t.get("action") or tid).strip()
-            if typ == "webhook":
-                item["path"] = str(t.get("path") or tid).strip().strip("/")
-        out.append(item)
-    return out
+# ?????????? plugins.manifest??? re-export ??????? ps.manifest_triggers ??
+from plugins.manifest import (  # noqa: E402
+    manifest_dependencies,
+    manifest_permissions,
+    manifest_triggers,
+    missing_dependencies,
+)
 
 
-def manifest_permissions(manifest):
-    p = manifest.get("permissions") if isinstance(manifest.get("permissions"), dict) else {}
-    return {
-        "tools": [str(x) for x in (p.get("tools") or []) if str(x).strip()],
-        "secrets": [str(x) for x in (p.get("secrets") or []) if str(x).strip()],
-        "net": bool(p.get("net")),
-        "files": [str(x) for x in (p.get("files") or []) if str(x).strip()],
-        # 插件 UI / 后端调用鲸语对话与 AI：默认允许，显式 false 才拒绝
-        "ai": bool(p.get("ai", True)),
-    }
+def install_manifest_dependencies(manifest, *, on_line=None):
+    """安装 manifest 声明且缺失的依赖；返回 {ok, installed, failed, missing, skipped}。"""
+    specs = manifest_dependencies(manifest)
+    if not specs:
+        return {"ok": True, "installed": [], "failed": [], "missing": [], "skipped": []}
+    missing = missing_dependencies(manifest)
+    skipped = [s for s in specs if s not in missing]
+    installed, failed = [], []
+    if missing:
+        try:
+            import deps
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "installed": [], "failed": list(missing),
+                    "missing": list(missing), "skipped": skipped,
+                    "error": f"依赖安装器不可用：{e}"}
+        for spec in missing:
+            try:
+                ok = bool(deps.pip_install(spec, on_line=on_line))
+            except Exception as e:  # noqa: BLE001 - 单个依赖异常不阻断其余依赖尝试
+                logger.warning("安装插件依赖 %s 异常：%s", spec, e)
+                ok = False
+            (installed if ok else failed).append(spec)
+    still_missing = missing_dependencies(manifest)
+    return {"ok": not failed and not still_missing, "installed": installed,
+            "failed": failed, "missing": still_missing, "skipped": skipped}
+
+
+def install_dependencies(plugin_id):
+    """为已安装插件安装 manifest.dependencies 中缺失的依赖。"""
+    try:
+        pid = _safe_id(plugin_id)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    p = plugin_dir(pid)
+    if not os.path.isdir(p):
+        return {"ok": False, "plugin_id": pid, "error": f"插件不存在：{pid}"}
+    try:
+        manifest = _read_manifest(p)
+    except (OSError, ValueError) as e:
+        return {"ok": False, "plugin_id": pid, "error": f"manifest 读取失败：{e}"}
+    res = install_manifest_dependencies(manifest)
+    res["plugin_id"] = pid
+    res["dependencies"] = manifest_dependencies(manifest)
+    return res
 
 
 def ui_spec(manifest):
@@ -383,8 +402,10 @@ def validate_manifest(manifest):
             seen_commands.add(cmd)
         else:
             tid = str(t.get("id") or "")
-            if not _COMMAND_RE.match(tid):
-                errs.append(f"{tag}.id 必须是小写字母/数字/下划线/短横")
+            _id_re = _EVENT_TOPIC_RE if typ == "event" else _COMMAND_RE
+            if not _id_re.match(tid):
+                errs.append(f"{tag}.id 必须是小写字母/数字/下划线/短横"
+                            + ("（事件触发器可用 . 与 * 通配）" if typ == "event" else ""))
             elif (typ, tid) in seen_ids:
                 errs.append(f"{tag}.id 重复：{tid}")
             seen_ids.add((typ, tid))
@@ -405,6 +426,10 @@ def validate_manifest(manifest):
             path = _safe_rel_path(t.get("path") or t.get("id") or "")
             if not path:
                 errs.append(f"{tag}.path 非法")
+        if typ == "event":
+            topic = str(t.get("topic") or "").strip()
+            if not topic or not _EVENT_TOPIC_RE.match(topic):
+                errs.append(f"{tag}.topic 缺失或非法（小写字母/数字/下划线/点/短横，支持 * 通配）")
     if triggers and spec["mode"] == "none":
         errs.append("声明了 triggers 时 runtime.mode 不能是 none（需要可执行入口）")
 
@@ -453,6 +478,37 @@ def validate_manifest(manifest):
             errs.append("permissions.net 必须是布尔值")
         if "ai" in perms and not isinstance(perms["ai"], bool):
             errs.append("permissions.ai 必须是布尔值")
+
+    # 依赖声明（pip 需求规格数组，或 {"python": [...]} 对象写法；安装/doctor 时自动检查并安装缺失项）
+    deps = manifest.get("dependencies")
+    if deps is not None:
+        if isinstance(deps, dict):
+            py = deps.get("python")
+            if py is not None and not isinstance(py, list):
+                errs.append("dependencies.python 必须是数组（pip 需求规格字符串）")
+                deps_list = []
+            else:
+                deps_list = py if isinstance(py, list) else []
+        elif isinstance(deps, list):
+            deps_list = deps
+        else:
+            errs.append("dependencies 必须是数组或 {\"python\": [...]} 对象（pip 需求规格字符串）")
+            deps_list = []
+        for i, d in enumerate(deps_list):
+            if not isinstance(d, str) or not _DEP_RE.match(d.strip()):
+                errs.append(f"dependencies[{i}] 非法：{d!r}（应形如 'requests>=2.31'）")
+
+    # 可选自测声明：{"action": "ping", "args": {...}}，供 doctor(smoke=True) 调用
+    selftest = manifest.get("selftest")
+    if selftest is not None:
+        if not isinstance(selftest, dict):
+            errs.append("selftest 必须是对象")
+        else:
+            sa = str(selftest.get("action") or "").strip()
+            if sa and not _ACTION_RE.match(sa):
+                errs.append(f"selftest.action 非法：{sa}")
+            if "args" in selftest and not isinstance(selftest.get("args"), dict):
+                errs.append("selftest.args 必须是对象")
 
     # 可选工具贡献：归一后交给 capability 同一套规则校验
     contrib = manifest.get("contributes")
@@ -629,8 +685,21 @@ def validate_plugin_dir(path):
     return ok, errs, manifest
 
 
-def install_archive(archive_bytes, *, overwrite=False, enable=True, source="archive", origin=""):
-    """安装/升级 .wtp 包。返回 {ok, plugin?, errors?}。"""
+def install_archive(archive_bytes, *, overwrite=False, enable=True, source="archive", origin="",
+                    expected_sha256="", signature="", public_key=""):
+    """安装/升级 .wtp 包。返回 {ok, plugin?, errors?}。
+
+    可选校验：expected_sha256（包字节 SHA-256）与 public_key+signature（Ed25519 签名）；
+    任一声明校验不通过即拒绝安装（供索引/更新通道使用）。
+    """
+    if expected_sha256 or public_key:
+        from plugins import distribution as _dist
+        ok_v, reason_v = _dist.verify_package(
+            archive_bytes, sha256=str(expected_sha256 or ""),
+            signature=str(signature or ""), public_key=str(public_key or ""))
+        if not ok_v:
+            err = f"插件包校验失败：{reason_v}"
+            return {"ok": False, "error": err, "errors": [err]}
     tmp_root = plugins_root()
     os.makedirs(tmp_root, exist_ok=True)
     tmp_dir = tempfile.mkdtemp(prefix=".tmp-", dir=tmp_root)
@@ -642,6 +711,12 @@ def install_archive(archive_bytes, *, overwrite=False, enable=True, source="arch
         ok, errs, manifest = validate_plugin_dir(tmp_dir)
         if not ok:
             return {"ok": False, "error": "；".join(errs), "errors": errs}
+        # 依赖前置：manifest.dependencies 中缺失的包先装上，否则 worker 顶层 import 会直接启动失败
+        dep_res = install_manifest_dependencies(manifest)
+        if not dep_res.get("ok"):
+            _failed = dep_res.get("failed") or dep_res.get("missing") or []
+            _err = "依赖安装失败：" + "、".join(str(x) for x in _failed)
+            return {"ok": False, "error": _err, "errors": [_err], "dependencies": dep_res}
         pid = str(manifest.get("id") or "").strip()
         with _LOCK:
             final_dir = plugin_dir(pid)
@@ -712,7 +787,9 @@ def install_archive(archive_bytes, *, overwrite=False, enable=True, source="arch
             if backup_dir:
                 shutil.rmtree(backup_dir, ignore_errors=True)
                 backup_dir = ""
-            return {"ok": True, "plugin": plugin_info(pid), "warnings": activation.get("warnings") or []}
+            return {"ok": True, "plugin": plugin_info(pid),
+                    "warnings": activation.get("warnings") or [],
+                    "dependencies": dep_res}
     except Exception as e:  # noqa: BLE001
         logger.exception("安装插件失败")
         return {"ok": False, "error": str(e), "errors": [str(e)]}
@@ -770,9 +847,19 @@ def install_from_payload(body):
     enable = body.get("enable", True)
     enable = bool(enable) if not isinstance(enable, str) else enable.lower() not in ("0", "false", "no", "off")
     try:
+        _sha = str(body.get("sha256") or "")
+        _sig = str(body.get("signature") or "")
+        _pub = str(body.get("public_key") or "")
+        if body.get("url"):
+            from plugins import distribution
+            return distribution.install_from_url(
+                str(body.get("url")), sha256=_sha, signature=_sig, public_key=_pub,
+                overwrite=overwrite, enable=enable, source="url",
+            )
         if body.get("package_base64"):
             raw = base64.b64decode(str(body.get("package_base64")), validate=False)
-            return install_archive(raw, overwrite=overwrite, enable=enable, source="upload")
+            return install_archive(raw, overwrite=overwrite, enable=enable, source="upload",
+                                   expected_sha256=_sha, signature=_sig, public_key=_pub)
         if body.get("path"):
             path = os.path.abspath(os.path.expanduser(str(body.get("path"))))
             if os.path.isdir(path):
@@ -782,7 +869,8 @@ def install_from_payload(body):
                     return {"ok": False, "error": f"插件包超过大小上限 {_MAX_PACKAGE_BYTES // (1024 * 1024)}MB"}
                 with open(path, "rb") as f:
                     raw = f.read()
-                return install_archive(raw, overwrite=overwrite, enable=enable, source="path")
+                return install_archive(raw, overwrite=overwrite, enable=enable, source="path",
+                                       expected_sha256=_sha, signature=_sig, public_key=_pub)
             return {"ok": False, "error": f"路径不存在：{path}"}
         if isinstance(body.get("manifest"), dict):
             raw = _pack_manifest_and_files(body["manifest"], body.get("files") or {})
@@ -804,7 +892,7 @@ def export_plugin(plugin_id):
     manifest = _read_manifest(p)
     filename = f"{pid}-{str(manifest.get('version') or '0.0.0')}{PACKAGE_EXT}"
     filename = re.sub(r"[^A-Za-z0-9_.-]", "_", filename)
-    return {
+    out = {
         "ok": True,
         "plugin_id": pid,
         "filename": filename,
@@ -812,6 +900,21 @@ def export_plugin(plugin_id):
         "sha256": hashlib.sha256(raw).hexdigest(),
         "package_base64": base64.b64encode(raw).decode("ascii"),
     }
+    # 可选签名：设置 WHALETALK_PLUGIN_SIGNING_KEY（base64 原始 Ed25519 私钥 / PEM 文件路径）后导出带签名
+    _sk = str(os.environ.get("WHALETALK_PLUGIN_SIGNING_KEY") or "").strip()
+    if _sk:
+        try:
+            _key_text = _sk
+            if os.path.isfile(_sk):
+                with open(_sk, encoding="utf-8") as _kf:
+                    _key_text = _kf.read()
+            from plugins import distribution as _dist
+            out["signature"] = _dist.sign_package(raw, _key_text)
+            out["signed"] = True
+        except Exception as e:  # noqa: BLE001 - 签名失败不影响未签名导出，但如实标注
+            logger.warning("插件包签名失败（导出未签名包）：%s", e)
+            out["signed"] = False
+    return out
 
 
 # ── 运行时进程与 JSON-RPC ─────────────────────────────────────────────────
@@ -1409,79 +1512,24 @@ class PluginProcess:
         self._log_line(f"[未知消息] {str(msg)[:200]}", source="protocol")
 
     def _handle_host_request(self, msg):
+        """宿主托管服务分发：查 plugins.host_services 注册表，新增服务无需改这里。"""
         rid = msg.get("id")
         method = str(msg.get("method") or "")
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         try:
-            if method in ("host.call_tool", "host.tool.call"):
-                name = str(params.get("name") or "").strip()
-                args = params.get("args") if isinstance(params.get("args"), dict) else {}
-                allowed = manifest_permissions(self.manifest)["tools"]
-                if "*" not in allowed and "all" not in allowed and name not in allowed:
-                    raise PermissionError(
-                        f"未声明 tools 权限：{name}"
-                        f"（在 permissions.tools 中加入 \"{name}\" 或 \"*\"）"
-                    )
-                import deepseek_client as dc
-                fn = (dc.TOOL_CALL_MAP or {}).get(name)
-                if not callable(fn):
-                    raise RuntimeError(f"工具不存在或不可调用：{name}")
-                result = fn(**args)
-                self._send({"jsonrpc": "2.0", "id": rid, "ok": True,
-                            "result": result if isinstance(result, str) else json.dumps(
-                                result, ensure_ascii=False, default=str)})
-            elif method in ("host.tools.list", "host.capabilities.list"):
-                result = (_host_tools_payload(params) if method == "host.tools.list"
-                          else _host_capabilities_payload(params))
-                self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": result})
-            elif method == "host.info":
-                self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": _host_info_payload()})
-            elif method == "host.config.get":
-                self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": _host_config_payload()})
-            elif method == "host.plugin.invoke":
-                target = str(params.get("plugin_id") or "").strip()
-                act = params.get("action")
-                call_args = params.get("args") if isinstance(params.get("args"), dict) else {}
-                if not target:
-                    raise ValueError("host.plugin.invoke 缺少 plugin_id")
-                res = invoke(target, act, call_args, trigger="plugin")
-                if not res.get("ok"):
-                    raise RuntimeError(str(res.get("error") or f"调用插件 {target} 失败"))
-                self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": {
-                    "ok": True, "plugin_id": target, "action": res.get("action"),
-                    "result": res.get("result", ""), "duration_ms": res.get("duration_ms", 0),
-                }})
-            elif method == "host.secret":
-                name = str(params.get("name") or "").strip()
-                allowed = manifest_permissions(self.manifest)["secrets"]
-                if name not in allowed:
-                    raise PermissionError(f"未声明 secrets 权限：{name}")
-                import deepseek_client as dc
-                secrets_map = dc._load_secrets()
-                if not isinstance(secrets_map, dict) or name not in secrets_map:
-                    raise KeyError(f"密钥不存在：{name}")
-                self._send({"jsonrpc": "2.0", "id": rid, "ok": True,
-                            "result": str(secrets_map.get(name) or "")})
-            elif method == "host.ai.complete":
-                def _stream(text, _rid=rid):
-                    try:
-                        self._send({"jsonrpc": "2.0", "method": "host.stream", "id": _rid,
-                                    "params": {"text": str(text or "")}})
-                    except Exception:  # noqa: BLE001 - worker 已退出时忽略流式通知
-                        pass
-
-                result = _plugin_ai_complete(self.manifest, params, log_fn=self._log_line, stream_fn=_stream)
-                self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": result})
-            elif method == "host.ai.budget":
-                result = _plugin_ai_budget(params)
-                self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": result})
-            else:
-                raise ValueError(f"未知宿主方法：{method}")
+            from plugins import host_services
+            svc = host_services.get_service(method)
+            if svc is None:
+                raise ValueError(
+                    f"未知宿主方法：{method}（可用：{', '.join(host_services.service_names())}）"
+                )
+            result = svc.handler(self, params, rid)
+            self._send({"jsonrpc": "2.0", "id": rid, "ok": True, "result": result})
         except Exception as e:  # noqa: BLE001
             try:
                 self._send({"jsonrpc": "2.0", "id": rid, "ok": False, "error": str(e)})
-            except Exception:  # noqa: BLE001 - 回写失败说明进程已退出
-                self._log_line(f"回写宿主响应失败：{e}", source="host")
+            except Exception as e2:  # noqa: BLE001 - 回写失败说明进程已退出
+                self._log_line(f"回写宿主响应失败：{e2}", source="host")
 
     def _resolve_pending(self, error):
         with self._lock:
@@ -1505,6 +1553,11 @@ class PluginProcess:
                 err += f"：{tail}"
             self.last_error = err
             self._resolve_pending(err)
+            try:
+                from plugins import jobs as _pjobs
+                _pjobs.mark_interrupted(self.plugin_id, "插件进程意外退出，任务已中断")
+            except Exception as e:  # noqa: BLE001 - 任务账本标记失败不影响进程收尾
+                logger.warning("标记插件意外退出任务失败 %s：%s", self.plugin_id, e)
         else:
             self._resolve_pending("插件已停止")
 
@@ -1587,239 +1640,20 @@ class PluginProcess:
 
 # ── 配置 / 权限贡献 ───────────────────────────────────────────────────────
 
-def _config_defaults(manifest):
-    schema = manifest.get("config_schema") if isinstance(manifest.get("config_schema"), dict) else {}
-    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
-    out = {}
-    for key, meta in props.items():
-        if isinstance(meta, dict) and "default" in meta:
-            out[str(key)] = copy.deepcopy(meta.get("default"))
-    return out
-
-
-def get_config(plugin_id):
-    pid = _safe_id(plugin_id)
-    path = plugin_dir(pid)
-    if not os.path.isdir(path):
-        return {}
-    manifest = _read_manifest(path)
-    cfg = _config_defaults(manifest)
-    cfg_path = os.path.join(plugin_data_dir(pid), "config.json")
-    try:
-        with open(cfg_path, encoding="utf-8") as f:
-            saved = json.load(f)
-        if isinstance(saved, dict):
-            cfg.update(saved)
-    except (OSError, ValueError):  # silent-except: 配置文件缺失/损坏时使用 schema 默认值
-        pass
-    return cfg
-
-
-def _config_version(manifest):
-    try:
-        return max(0, int((manifest or {}).get("config_version") or 0))
-    except (TypeError, ValueError, AttributeError):
-        return 0
-
-
-def _schema_props(manifest):
-    schema = manifest.get("config_schema") if isinstance((manifest or {}).get("config_schema"), dict) else {}
-    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
-    return props if isinstance(props, dict) else {}
-
-
-def _clamp_config_value(value, meta):
-    """按 schema 的 minimum/maximum 钳值。返回 (新值, 是否改动, 原因)。"""
-    if not isinstance(meta, dict):
-        return value, False, ""
-    typ = str(meta.get("type") or meta.get("type", "")).lower()
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return value, False, ""
-    if typ not in ("integer", "number", ""):
-        return value, False, ""
-    lo = meta.get("minimum", meta.get("min"))
-    hi = meta.get("maximum", meta.get("max"))
-    new_val, changed, reason = value, False, ""
-    if lo is not None:
-        try:
-            lo_v = float(lo)
-            if float(value) < lo_v:
-                new_val = int(lo_v) if typ == "integer" or isinstance(lo, int) else lo_v
-                changed, reason = True, f"低于下限 {lo}：{value} → {new_val}"
-        # silent-except: schema 的 minimum 不是数字时忽略该边界，不阻断其他迁移
-        except (TypeError, ValueError):
-            pass
-    if hi is not None:
-        try:
-            hi_v = float(hi)
-            if float(new_val) > hi_v:
-                new_val = int(hi_v) if typ == "integer" or isinstance(hi, int) else hi_v
-                changed, reason = True, f"超过上限 {hi}：{value} → {new_val}"
-        # silent-except: schema 的 maximum 不是数字时忽略该边界，不阻断其他迁移
-        except (TypeError, ValueError):
-            pass
-    return new_val, changed, reason
-
-
-def _read_saved_config(plugin_id):
-    cfg_path = os.path.join(plugin_data_dir(plugin_id), "config.json")
-    try:
-        with open(cfg_path, encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):  # silent-except: 配置缺失/损坏时按无旧值处理
-        return None
-
-
-def _write_saved_config(plugin_id, cfg):
-    cfg_path = os.path.join(plugin_data_dir(plugin_id), "config.json")
-    try:
-        os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
-        import persistence
-        return bool(persistence.atomic_json_write(cfg_path, cfg, compact=True))
-    except Exception as e:  # noqa: BLE001
-        logger.warning("写入插件迁移配置失败 %s：%s", plugin_id, e)
-        return False
-
-
-def _migrate_config_locked(plugin_id, manifest, *, source="reload"):
-    """按新 manifest 的 config_schema 迁移已保存配置（越界 clamp），写回并记 migration_log。
-
-    返回 {"changes": [...], "config": {...}, "version": int}。
-    调用方需持有 _LOCK。
-    """
-    version = _config_version(manifest)
-    props = _schema_props(manifest)
-    saved = _read_saved_config(plugin_id)
-    changes = []
-    migrated = dict(saved) if isinstance(saved, dict) else {}
-    if isinstance(saved, dict):
-        for key, val in list(saved.items()):
-            meta = props.get(key)
-            if not isinstance(meta, dict):
-                continue
-            new_val, changed, reason = _clamp_config_value(val, meta)
-            if changed:
-                migrated[key] = new_val
-                changes.append({
-                    "key": key, "from": val, "to": new_val, "reason": reason,
-                    "config_version": version, "source": source,
-                    "at": datetime.now().isoformat(timespec="seconds"),
-                })
-        if changes:
-            _write_saved_config(plugin_id, migrated)
-    state = _load_state()
-    entry = dict(state.get(plugin_id) or {}) if isinstance(state.get(plugin_id), dict) else {}
-    old_version = entry.get("config_version")
-    need_state = bool(changes) or old_version != version
-    if need_state:
-        if changes:
-            log = list(entry.get("migration_log") or [])
-            log.extend(changes)
-            entry["migration_log"] = log[-50:]
-        entry["config_version"] = version
-        state[plugin_id] = entry
-        _save_state(state)
-    return {"changes": changes, "config": get_config(plugin_id), "version": version}
-
-
-def _known_actions(plugin_id, proc=None):
-    """插件已注册动作清单（优先运行中进程的 ready 上报，其次 state 中的上次上报）。"""
-    proc = proc if proc is not None else _RUNTIMES.get(plugin_id)
-    proc_alive = bool(proc is not None and getattr(proc, "alive", lambda: False)())
-    if proc_alive and isinstance(getattr(proc, "ready_info", None), dict):
-        acts = proc.ready_info.get("actions")
-        if isinstance(acts, list) and acts:
-            return [str(a) for a in acts if str(a or "").strip()]
-    try:
-        entry = _load_state().get(plugin_id)
-        if isinstance(entry, dict) and isinstance(entry.get("last_actions"), list):
-            return [str(a) for a in entry["last_actions"] if str(a or "").strip()]
-    # silent-except: 状态读取失败不影响插件信息展示，返回空 action 清单
-    except Exception:
-        pass
-    return []
-
-
-def _actions_info(plugin_id, proc=None):
-    """返回 [{name, description, params}] 动作清单（供 plugin_info / 报错提示使用）。"""
-    proc = proc if proc is not None else _RUNTIMES.get(plugin_id)
-    names = _known_actions(plugin_id, proc)
-    meta = {}
-    proc_alive = bool(proc is not None and getattr(proc, "alive", lambda: False)())
-    if proc_alive and isinstance(getattr(proc, "ready_info", None), dict):
-        raw = proc.ready_info.get("action_meta")
-        if isinstance(raw, dict):
-            meta = raw
-    if not meta:
-        try:
-            entry = _load_state().get(plugin_id)
-            if isinstance(entry, dict) and isinstance(entry.get("last_action_meta"), dict):
-                meta = entry["last_action_meta"]
-        except Exception:  # noqa: BLE001
-            meta = {}
-    out = []
-    for name in names:
-        m = meta.get(name) if isinstance(meta, dict) else None
-        m = m if isinstance(m, dict) else {}
-        out.append({
-            "name": name,
-            "description": str(m.get("description") or "")[:200],
-            "params": list(m.get("params") or [])[:20] if isinstance(m.get("params"), list) else [],
-        })
-    return out
-
-
-def _check_config_value(value, schema):
-    typ = str((schema or {}).get("type") or "").lower()
-    if typ == "boolean":
-        return isinstance(value, bool)
-    if typ == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
-    if typ == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
-    if typ == "string":
-        return isinstance(value, str)
-    if typ == "array":
-        return isinstance(value, list)
-    if typ == "object":
-        return isinstance(value, dict)
-    return True
-
-
-def set_config(plugin_id, values):
-    pid = _safe_id(plugin_id)
-    p = plugin_dir(pid)
-    if not os.path.isdir(p):
-        return {"ok": False, "error": f"插件不存在：{pid}"}
-    manifest = _read_manifest(p)
-    schema = manifest.get("config_schema") if isinstance(manifest.get("config_schema"), dict) else {}
-    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
-    if not isinstance(values, dict):
-        return {"ok": False, "error": "config 必须是对象"}
-    current = get_config(pid)
-    next_cfg = dict(current)
-    for key, value in values.items():
-        if props and key not in props:
-            return {"ok": False, "error": f"未知配置项：{key}"}
-        if key in props and not _check_config_value(value, props[key]):
-            return {"ok": False, "error": f"配置项 {key} 类型不符"}
-        next_cfg[key] = value
-    cfg_path = os.path.join(plugin_data_dir(pid), "config.json")
-    try:
-        os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
-        import persistence
-        if not persistence.atomic_json_write(cfg_path, next_cfg, compact=True):
-            return {"ok": False, "error": "配置写入失败"}
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": f"配置写入失败：{e}"}
-    # 运行中插件重启以应用新配置（能力包/无进程插件无需）
-    if _is_enabled(pid) and runtime_spec(manifest)["mode"] in ("worker", "oneshot"):
-        with _LOCK:
-            _stop_runtime_locked(pid)
-            if runtime_spec(manifest)["mode"] == "worker":
-                _start_worker_locked(pid, manifest, p)
-    return {"ok": True, "config": get_config(pid), "plugin": plugin_info(pid)}
+from plugins.config import (  # noqa: E402, F401
+    _actions_info,
+    _check_config_value,
+    _clamp_config_value,
+    _config_defaults,
+    _config_version,
+    _known_actions,
+    _migrate_config_locked,
+    _read_saved_config,
+    _schema_props,
+    _write_saved_config,
+    get_config,
+    set_config,
+)
 
 
 def _activate_locked(plugin_id, manifest, path):
@@ -1899,6 +1733,11 @@ def _stop_runtime_locked(plugin_id):
     proc = _RUNTIMES.get(plugin_id)
     if proc is not None:
         proc.stop()
+        try:
+            from plugins import jobs as _pjobs
+            _pjobs.mark_interrupted(plugin_id, "插件已停止，任务已中断")
+        except Exception as e:  # noqa: BLE001 - 任务账本标记失败不影响插件停止
+            logger.warning("标记插件中断任务失败 %s：%s", plugin_id, e)
 
 
 def _deactivate_locked(plugin_id, *, keep_state=False):
@@ -1936,7 +1775,7 @@ def _resolve_action(manifest, action):
         for t in triggers:
             if t.get("command") == act.lower() and t.get("type") == "command":
                 return str(t.get("action") or act)
-            if t.get("id") == act and t.get("type") in ("schedule", "webhook"):
+            if t.get("id") == act and t.get("type") in ("schedule", "webhook", "event"):
                 return str(t.get("action") or act)
         return act
     for t in triggers:
@@ -2056,93 +1895,8 @@ def handle_webhook(plugin_id, trigger_key, payload):
     return invoke(pid, trigger.get("action") or trigger.get("id"), args, trigger="webhook")
 
 
-def tick(now=None, *, run_async=True):
-    """调度巡检：按 cron 触发到点的插件动作（同一分钟同一触发器只触发一次）。"""
-    try:
-        import shared
-    except Exception:  # noqa: BLE001 - 调度依赖不可用时跳过本轮
-        return []
-    now = now or datetime.now()
-    minute_key = now.strftime("%Y%m%d%H%M")
-    fired = []
-    with _LOCK:
-        root = plugins_root()
-        if not os.path.isdir(root):
-            return []
-        ids = [d for d in sorted(os.listdir(root)) if _ID_RE.match(d) and os.path.isdir(os.path.join(root, d))]
-        for pid in ids:
-            if not _is_enabled(pid):
-                continue
-            try:
-                manifest = _read_manifest(os.path.join(root, pid))
-            except (OSError, ValueError):
-                continue
-            if runtime_spec(manifest)["mode"] == "none":
-                continue
-            for t in manifest_triggers(manifest):
-                if t.get("type") != "schedule":
-                    continue
-                if not shared.cron_match(str(t.get("cron") or ""), now):
-                    continue
-                key = (pid, str(t.get("id")), minute_key)
-                if _LAST_FIRE.get(key):
-                    continue
-                _LAST_FIRE[key] = True
-                action = str(t.get("action") or t.get("id"))
-                fired.append((pid, action, t))
-    for pid, action, t in fired:
-        args = {"scheduled_at": now.isoformat(timespec="seconds"), "trigger_id": t.get("id")}
-        if run_async:
-            threading.Thread(target=invoke, args=(pid, action, args),
-                             kwargs={"trigger": "schedule"}, daemon=True,
-                             name=f"plugin-sched-{pid}").start()
-        else:
-            invoke(pid, action, args, trigger="schedule")
-    # 限制内存中的触发去重表
-    if len(_LAST_FIRE) > 2000:
-        cutoff = (now.timestamp() - 3600)
-        for k in list(_LAST_FIRE):
-            try:
-                dt = datetime.strptime(k[2], "%Y%m%d%H%M")
-                if dt.timestamp() < cutoff:
-                    _LAST_FIRE.pop(k, None)
-            except (ValueError, IndexError):
-                _LAST_FIRE.pop(k, None)
-    return [{"plugin_id": p, "action": a, "trigger_id": t.get("id")} for p, a, t in fired]
+from plugins.scheduler import start_scheduler, stop_scheduler, tick  # noqa: E402, F401
 
-
-def _scheduler_loop():
-    while not _SCHED_STOP.is_set():
-        try:
-            tick()
-        except Exception:  # noqa: BLE001 - 单个调度周期异常不得终止调度线程
-            logger.exception("插件定时调度周期异常")
-        _SCHED_STOP.wait(15.0)
-
-
-def start_scheduler():
-    global _SCHED_THREAD
-    with _LOCK:
-        if _SCHED_THREAD is not None and _SCHED_THREAD.is_alive():
-            return
-        _SCHED_STOP.clear()
-        _SCHED_THREAD = threading.Thread(target=_scheduler_loop, daemon=True, name="plugin-scheduler")
-        _SCHED_THREAD.start()
-
-
-def stop_scheduler():
-    global _SCHED_THREAD
-    _SCHED_STOP.set()
-    th = _SCHED_THREAD
-    if th is not None and th.is_alive():
-        try:
-            th.join(timeout=2.0)
-        except Exception:  # silent-except: 关闭时尽力等待，不阻塞退出
-            pass
-    _SCHED_THREAD = None
-
-
-# ── 启停 / 插拔 / 列表 ────────────────────────────────────────────────────
 
 def sync_bundled_plugins():
     """把仓库自带的 bundled_plugins/<id>/ 同步到 data/plugins（保留配置/启停状态）。
@@ -2247,6 +2001,14 @@ def load_all():
 def start_workers():
     """启动所有已启用且 runtime.mode=worker 的插件（可放入后台线程）。"""
     started = []
+    try:
+        from plugins import jobs as _pjobs
+        _active = {pid for pid, _p in list(_RUNTIMES.items()) if getattr(_p, "alive", lambda: False)()}
+        _stale = _pjobs.mark_stale_interrupted(_active)
+        if _stale:
+            logger.info("启动清理：%s 个未完成的插件后台任务已标记为 interrupted", _stale)
+    except Exception as e:  # noqa: BLE001 - 启动清理失败不影响插件启动
+        logger.warning("启动清理插件任务账本失败：%s", e)
     with _LOCK:
         for info in list_installed():
             pid = info["id"]
@@ -2293,7 +2055,8 @@ def reset_for_tests():
             _deactivate_locked(pid)
         _CONTRIB.clear()
         _RECENT.clear()
-        _LAST_FIRE.clear()
+        from plugins import scheduler as _sched
+        _sched.reset_state()
         _RUNTIMES.clear()
 
 
@@ -2646,6 +2409,9 @@ def plugin_info(plugin_id, *, include_logs=True):
         "commands": [t.get("command") for t in triggers if t.get("type") == "command"],
         "webhooks": [{"id": t.get("id"), "path": t.get("path")} for t in triggers if t.get("type") == "webhook"],
         "schedules": [{"id": t.get("id"), "cron": t.get("cron")} for t in triggers if t.get("type") == "schedule"],
+        "events": [{"id": t.get("id"), "topic": t.get("topic")} for t in triggers if t.get("type") == "event"],
+        "dependencies": manifest_dependencies(manifest),
+        "missing_dependencies": missing_dependencies(manifest),
         "capabilities": [str(c.get("name") or "") for c in _capabilities_of(manifest)],
         "contributed_tools": list(_CONTRIB.get(pid) or []),
         "permissions": manifest_permissions(manifest),
@@ -2657,196 +2423,160 @@ def plugin_info(plugin_id, *, include_logs=True):
         "actions": _actions_info(pid, proc),
         "last_error": getattr(proc, "last_error", "") if proc is not None else "",
         "recent": recent,
+        "jobs": plugin_jobs(pid, limit=20),
     }
     if include_logs:
         info["logs"] = list(proc.logs)[-80:] if proc is not None else []
     return info
 
 
-def api_list():
-    return {"ok": True, "plugins": list_installed(), "root": plugins_root(),
-            "count": len(list_installed())}
+def host_services():
+    """列出宿主托管服务与事件主题（供插件/SDK/AI 发现宿主能力）。"""
+    from plugins import host_services as _hs
+    return {"protocol": API_VERSION, "rpc": RPC_PROTOCOL,
+            "services": _hs.list_services(), "events": list(HOST_EVENT_TOPICS)}
 
 
-def api_action(body):
-    """处理 /v1/plugins/action 的统一请求体。"""
-    if not isinstance(body, dict):
-        return {"ok": False, "error": "请求体必须是 JSON 对象"}
-    pid = str(body.get("plugin_id") or body.get("id") or "").strip()
-    action = str(body.get("action") or "").strip().lower()
-    if not pid:
-        return {"ok": False, "error": "缺少 plugin_id"}
+def emit_event(topic, payload=None, *, source="", wait=False):
+    """向宿主事件总线发布事件，触发所有订阅该主题的事件触发器。"""
+    from plugins import events as _events
+    return _events.emit_event(topic, payload, source=source, wait=wait)
+
+
+def plugin_doctor(plugin_id, *, smoke=False):
+    """插件体检：manifest/入口/依赖/状态 + 可选 smoke 动作实测。"""
+    from plugins import doctor as _doctor
+    return _doctor.doctor(plugin_id, smoke=smoke)
+
+
+def plugin_jobs(plugin_id, limit=50):
+    """列出插件由宿主托管的后台任务账本（按开始时间倒序）。"""
+    from plugins import jobs as _pjobs
     try:
-        if action == "enable":
-            return enable_plugin(pid)
-        if action == "disable":
-            return disable_plugin(pid)
-        if action in ("pin", "unpin"):
-            return set_plugin_pinned(pid, action == "pin")
-        if action == "set_pinned":
-            return set_plugin_pinned(pid, bool(body.get("pinned", True)))
-        if action == "start":
-            return start_plugin(pid)
-        if action == "stop":
-            return stop_plugin(pid)
-        if action == "reload":
-            return reload_plugin(pid)
-        if action == "uninstall":
-            if body.get("confirm") is not True:
-                return {"ok": False, "error": "卸载是破坏性操作：需要显式传 confirm=true（默认删除私有数据，删除前自动备份到 data/backups/plugin_data/）"}
-            return uninstall_plugin(pid, keep_data=bool(body.get("keep_data")))
-        if action == "config":
-            cfg = body.get("config") if isinstance(body.get("config"), dict) else body.get("values")
-            return set_config(pid, cfg if isinstance(cfg, dict) else {})
-        if action == "invoke":
-            call_action = body.get("call_action") or body.get("call") or body.get("trigger_action") or ""
-            args = body.get("args") if isinstance(body.get("args"), dict) else {}
-            return invoke(pid, call_action or None, args, trigger="api")
-        if action == "export":
-            return export_plugin(pid)
-        if action == "info":
-            info = plugin_info(pid)
-            return ({"ok": True, "plugin": info} if info else {"ok": False, "error": f"插件不存在：{pid}"})
-        return {"ok": False, "error": f"未知插件操作：{action}（enable/disable/start/stop/reload/uninstall/config/invoke/export/info/pin/unpin）"}
+        pid = _safe_id(plugin_id)
+    except ValueError:
+        return []
+    return _pjobs.list_jobs(pid, limit=limit)
+
+
+def cancel_plugin_job(plugin_id, job_id=None, kind=None):
+    """请求取消插件后台任务（宿主账本标记；worker 的 check_cancelled 会感知）。"""
+    from plugins import jobs as _pjobs
+    try:
+        pid = _safe_id(plugin_id)
     except ValueError as e:
         return {"ok": False, "error": str(e)}
-    except Exception as e:  # noqa: BLE001
-        logger.exception("插件操作失败 %s %s", pid, action)
+    job = _pjobs.cancel_job(pid, job_id=job_id, kind=kind)
+    if job is None:
+        return {"ok": False, "error": "任务不存在"}
+    _pjobs.publish_job_event(pid, job, "job.progress" if job.get("running") else "job.done")
+    return {"ok": True, "job": job}
+
+
+def resume_plugin_job(plugin_id, job_id, timeout=None):
+    """恢复一个被中断/失败的宿主托管任务：调用任务声明的 resume_action。
+
+    resume_action 收到 {job_id, kind, meta, resume: true}，通常用 meta 重新
+    ctx.start_job(...) 并返回 {"job_id": 新任务 id}；成功后旧任务标记为 resumed。
+    """
+    from plugins import jobs as _pjobs
+    try:
+        pid = _safe_id(plugin_id)
+    except ValueError as e:
         return {"ok": False, "error": str(e)}
+    jid = str(job_id or "").strip()
+    if not jid:
+        return {"ok": False, "error": "缺少 job_id"}
+    job = _pjobs.get_job(pid, job_id=jid)
+    if not job:
+        return {"ok": False, "error": f"任务不存在：{jid}"}
+    status = str(job.get("status") or "")
+    if status == "running":
+        return {"ok": False, "error": "任务仍在运行，无需恢复"}
+    if status == "done":
+        return {"ok": False, "error": "任务已完成，无需恢复"}
+    if status == "resumed":
+        return {"ok": False, "error": "任务已恢复过（resumed）"}
+    action = str(job.get("resume_action") or "").strip()
+    if not action:
+        return {"ok": False, "plugin_id": pid, "job_id": jid,
+                "error": "该任务未声明 resume_action，无法由宿主恢复"
+                         "（插件可用 ctx.start_job(..., resume_action='resume_handler') 声明）"}
+    args = {"job_id": jid, "kind": job.get("kind"), "meta": job.get("meta") or {}, "resume": True}
+    res = invoke(pid, action, args, trigger="resume", timeout=timeout)
+    if not res.get("ok"):
+        return {"ok": False, "plugin_id": pid, "job_id": jid,
+                "error": res.get("error") or "恢复动作执行失败", "resume_result": res}
+    new_job_id = ""
+    raw_result = res.get("result")
+    try:
+        parsed = json.loads(raw_result) if isinstance(raw_result, str) and raw_result.strip().startswith("{") else None
+        if isinstance(parsed, dict):
+            new_job_id = str(parsed.get("job_id") or parsed.get("id") or "")
+    except (TypeError, ValueError) as e:
+        logger.debug("解析恢复动作返回值失败 %s：%s", pid, e)
+    updated = _pjobs.mark_resumed(pid, jid, resumed_by=new_job_id)
+    _pjobs.publish_job_event(pid, updated, "job.done")
+    return {"ok": True, "plugin_id": pid, "job_id": jid, "resumed_by": new_job_id,
+            "job": updated, "resume_result": res}
+
+
+def resume_unfinished_jobs(plugin_id, timeout=None):
+    """恢复该插件所有可恢复的未完成任务（interrupted / error / cancelled 且声明了 resume_action）。"""
+    from plugins import jobs as _pjobs
+    try:
+        pid = _safe_id(plugin_id)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    resumed, failed, skipped = [], [], []
+    for job in reversed(_pjobs.list_jobs(pid, limit=200)):
+        jid = str(job.get("id") or "")
+        if job.get("status") not in ("interrupted", "error", "cancelled") or not job.get("resume_action"):
+            continue
+        res = resume_plugin_job(pid, jid, timeout=timeout)
+        item = {"job_id": jid, "kind": job.get("kind"), "resumed_by": res.get("resumed_by", ""),
+                "error": res.get("error", "")}
+        (resumed if res.get("ok") else failed).append(item)
+    return {"ok": not failed, "plugin_id": pid, "resumed": resumed, "failed": failed, "skipped": skipped}
+
+
+def poll_ui_events(plugin_id, since=0, limit=200):
+    """拉取插件界面事件队列增量（since=-1 只返回当前游标，不回放历史）。"""
+    from plugins import ui_events as _ui
+    return _ui.poll(plugin_id, since=since, limit=limit)
+
+
+def publish_ui_event(plugin_id, event, data=None):
+    """发布事件到插件界面队列（plugin_id='*' 广播）。"""
+    from plugins import ui_events as _ui
+    return _ui.publish(plugin_id, event, data)
+
+
+def check_plugin_updates(index_url="", public_key=""):
+    """检查已安装插件相对索引的可用更新（可选 index_url/public_key 覆盖配置）。"""
+    from plugins import distribution as _dist
+    return _dist.check_updates(index_url=index_url, public_key=public_key)
+
+
+def update_plugin(plugin_id, index_url="", public_key=""):
+    """按索引把插件更新到最新版本（校验 sha256 + 可选 Ed25519 签名）。"""
+    from plugins import distribution as _dist
+    return _dist.update_plugin(plugin_id, index_url=index_url, public_key=public_key)
+
+
+from plugins.api_actions import api_action, api_list  # noqa: E402, F401
 
 
 # ── 插件界面托管与鲸语桥 ──────────────────────────────────────────────────
 
-_UI_MIME = {
-    ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
-    ".js": "application/javascript; charset=utf-8", ".mjs": "application/javascript; charset=utf-8",
-    ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
-    ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-    ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon",
-    ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf",
-    ".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8",
-    ".wasm": "application/wasm", ".map": "application/json",
-}
+from plugins.ui_host import (  # noqa: E402, F401
+    BRIDGE_JS,
+    _BRIDGE_SCRIPT_TAG,
+    _UI_MIME,
+    bridge_script,
+    read_ui_file,
+)
 
-_BRIDGE_SCRIPT_TAG = '<script src="/plugin-ui/_whale_bridge.js"></script>'
-
-BRIDGE_JS = r"""/* 鲸语插件 UI 桥（由宿主在 /plugin-ui/_whale_bridge.js 提供；不依赖任何构建工具） */
-(function () {
-  if (window.whale && window.whale.__ob) return;
-  var pending = {};
-  var seq = 0;
-  var initResolve;
-  var initPromise = new Promise(function (r) { initResolve = r; });
-
-  window.addEventListener("message", function (ev) {
-    var msg = ev && ev.data;
-    if (!msg || typeof msg !== "object") return;
-    if (msg.type === "whale:init") {
-      if (initResolve) { initResolve(msg); initResolve = null; }
-      return;
-    }
-    if (msg.type === "whale:response" && msg.id != null && pending[msg.id]) {
-      var p = pending[msg.id];
-      delete pending[msg.id];
-      if (msg.ok) p.resolve(msg.result); else p.reject(new Error(msg.error || "鲸语桥调用失败"));
-    }
-  });
-
-  function call(method, params) {
-    return initPromise.then(function (init) {
-      return new Promise(function (resolve, reject) {
-        var id = ++seq;
-        pending[id] = { resolve: resolve, reject: reject };
-        window.parent.postMessage({
-          type: "whale:request", id: id, pluginId: init.pluginId || "", method: method, params: params || {}
-        }, "*");
-      });
-    });
-  }
-
-  var api = {
-    __ob: true,
-    ready: initPromise.then(function (i) { return { pluginId: i.pluginId, theme: i.theme || "" }; }),
-    call: call,
-    chat: {
-      ask: function (prompt, options) { return call("chat.ask", { prompt: String(prompt || ""), options: options || {} }); }
-    },
-    ai: {
-      complete: function (messages, options) { return call("ai.complete", { messages: messages, options: options || {} }); }
-    },
-    tools: {
-      call: function (name, args) { return call("tool.call", { name: String(name || ""), args: args || {} }); }
-    },
-    config: {
-      get: function () { return call("config.get", {}); },
-      set: function (config) { return call("config.set", { config: config || {} }); }
-    },
-    plugin: {
-      invoke: function (action, args) { return call("plugin.invoke", { action: String(action || ""), args: args || {} }); }
-    },
-    notify: function (text) { return call("notify", { text: String(text || "") }); }
-  };
-  window.whale = api;
-  try { window.parent.postMessage({ type: "whale:ready" }, "*"); } catch (e) {}
-})();
-"""
-
-
-def bridge_script():
-    return BRIDGE_JS
-
-
-def read_ui_file(plugin_id, rel=""):
-    """读取插件静态 UI 文件。返回 (http_status, bytes, content_type)。
-
-    - 仅当插件 manifest 声明 ``ui.entry`` 时可用；
-    - 只允许读取插件安装目录内文件（realpath 校验，拒绝穿越/隐藏文件）；
-    - HTML 文件自动注入鲸语桥脚本（已包含则不重复注入）。
-    """
-    try:
-        pid = _safe_id(plugin_id)
-        p = plugin_dir(pid)
-        if not os.path.isdir(p):
-            return 404, b'{"error":"plugin not found"}', "application/json"
-        manifest = _read_manifest(p)
-        ui = ui_spec(manifest)
-        if not ui or ui.get("kind") != "static":
-            return 404, b'{"error":"plugin has no static ui"}', "application/json"
-        raw = str(rel or "").replace("\\", "/").strip("/")
-        if not raw or raw.endswith("/"):
-            raw = (raw + ui["entry"]).strip("/")
-        safe = _safe_rel_path(raw)
-        if not safe or any(part.startswith(".") for part in safe.split("/")):
-            return 403, b'{"error":"forbidden"}', "application/json"
-        root_real = os.path.realpath(p)
-        full = os.path.realpath(os.path.join(p, *safe.split("/")))
-        if not (full == root_real or full.startswith(root_real + os.sep)):
-            return 403, b'{"error":"forbidden"}', "application/json"
-        if os.path.isdir(full):
-            full = os.path.join(full, "index.html")
-        if not os.path.isfile(full):
-            return 404, b'{"error":"not found"}', "application/json"
-        ext = os.path.splitext(full)[1].lower()
-        ctype = _UI_MIME.get(ext, "application/octet-stream")
-        try:
-            with open(full, "rb") as f:
-                data = f.read()
-        except OSError:
-            return 500, b'{"error":"read failed"}', "application/json"
-        if ext in (".html", ".htm") and _BRIDGE_SCRIPT_TAG.encode("utf-8") not in data:
-            tag = (_BRIDGE_SCRIPT_TAG + "\n").encode("utf-8")
-            low = data.lower()
-            idx = low.rfind(b"</body>")
-            data = data[:idx] + tag + data[idx:] if idx >= 0 else data + tag
-        return 200, data, ctype
-    except ValueError:
-        return 404, b'{"error":"not found"}', "application/json"
-    except Exception:  # noqa: BLE001 - 静态 UI 读取失败只返回 500，不拖垮服务
-        logger.exception("读取插件 UI 文件失败 %s %s", plugin_id, rel)
-        return 500, b'{"error":"internal error"}', "application/json"
-
-
-# ── 开发脚手架 ────────────────────────────────────────────────────────────
 
 def _slug_plugin_id(text):
     s = re.sub(r"[^a-z0-9_-]+", "_", str(text or "").strip().lower()).strip("_-")
@@ -3103,6 +2833,21 @@ def cli(argv=None):
     p_cfg.add_argument("plugin_id")
     p_cfg.add_argument("--set", default="", help="JSON 对象（与当前配置合并）")
 
+    p_doc = sub.add_parser("doctor", help="插件体检（manifest/入口/依赖/状态，可选 --smoke 实测动作）")
+    p_doc.add_argument("plugin_id")
+    p_doc.add_argument("--smoke", action="store_true")
+
+    p_deps = sub.add_parser("install-deps", help="安装插件 manifest.dependencies 中缺失的依赖")
+    p_deps.add_argument("plugin_id")
+
+    p_cu = sub.add_parser("check-updates", help="按插件索引检查可用更新")
+    p_cu.add_argument("--index-url", default="")
+    p_cu.add_argument("--public-key", default="")
+    p_up = sub.add_parser("update", help="按插件索引更新指定插件")
+    p_up.add_argument("plugin_id")
+    p_up.add_argument("--index-url", default="")
+    p_up.add_argument("--public-key", default="")
+
     args = parser.parse_args(argv)
     if args.data_dir:
         configure(data_dir=args.data_dir)
@@ -3194,6 +2939,14 @@ def cli(argv=None):
                 return out({"ok": False, "error": f"--set 不是合法 JSON：{e}"})
             return out(set_config(args.plugin_id, vals if isinstance(vals, dict) else {}))
         return out({"ok": True, "plugin_id": args.plugin_id, "config": get_config(args.plugin_id)})
+    if args.cmd == "doctor":
+        return out(plugin_doctor(args.plugin_id, smoke=args.smoke))
+    if args.cmd == "install-deps":
+        return out(install_dependencies(args.plugin_id))
+    if args.cmd == "check-updates":
+        return out(check_plugin_updates(index_url=args.index_url, public_key=args.public_key))
+    if args.cmd == "update":
+        return out(update_plugin(args.plugin_id, index_url=args.index_url, public_key=args.public_key))
     return 1
 
 

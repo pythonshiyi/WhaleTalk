@@ -1,0 +1,6 @@
+{
+  "api": "whaletalk.plugin.index/1",
+  "generated_at": "2026-12-31T00:00:00+08:00",
+  "note": "官方插件索引（默认推荐源）。由 tools/build_plugin_index.py 生成/更新；当前未发布额外插件包。",
+  "plugins": []
+}

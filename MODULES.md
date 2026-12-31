@@ -2,7 +2,7 @@
 
 本文档描述鲸语 WhaleTalk 当前（Web 架构）的模块构成与职责边界，供维护、重构与新增功能时定位。与旧 Tkinter 版（main.py）相关的拆分记录已随 Web 重构归档，不再维护。
 
-> 规模口径（`tools/check_docs.py` 实测）：**149 个 Agent 工具**（11 组）· **115 /v1 端点** · 后端 155 个 pytest 文件 / 1587 用例 · 前端 50 个 node 套件；源码约 8.3 万行（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万）。
+> 规模口径（`tools/check_docs.py` 实测）：**149 个 Agent 工具**（11 组）· **116 /v1 端点** · 后端 157 个 pytest 文件 / 1606 用例 · 前端 50 个 node 套件；源码约 8.3 万行（根目录 4.1 万 + `agent_tools/` 1.9 万 + `webui/src` 2.4 万）。
 
 ## 能力裁剪记录（大脑 / 长期记忆 / 生命 已整体移除）
 
@@ -31,7 +31,7 @@
 web_app.py（唯一入口：浏览器 + 托盘 + 快捷方式 + 依赖自检）
     │
     ▼
-api_server.py（本地 HTTP API：REST + SSE，115 /v1 端点）
+api_server.py（本地 HTTP API：REST + SSE，116 /v1 端点）
     │
     ▼
 deepseek_client.py（能力引擎：DeepSeekClient + 149 工具 + smart_tools）
@@ -56,7 +56,7 @@ deepseek_client.py（能力引擎：DeepSeekClient + 149 工具 + smart_tools）
 | 模块 | 职责 |
 |---|---|
 | `web_app.py` | 唯一启动入口：启动本地 API、自动打开浏览器、系统托盘常驻、桌面/开始菜单快捷方式、开机自启、单实例、WebUI 自动构建（npm）、Python 依赖自检与自动安装 |
-| `api_server.py` | 本地 HTTP API（标准库 `ThreadingHTTPServer`，无 Flask）：会话/配置/上下文/工具/文件/进程/能力包/指令库/工作台/TTS/审计/备份/更新等 **115 个 /v1 端点**（含失败记忆生命周期 `/v1/failures/resolve|reopen|forget`、技能结晶 `/v1/skills/crystallize`、文件全局搜索 `/v1/files/search` 与重命名 `/v1/files/rename`、运行时能力包 `/v1/capabilities`）；SSE 流式对话——**生成跑在独立后台作业线程**（`_ChatJob`/`_CHAT_JOBS`，见 TECH_NOTES §5.1）：切页/关标签/多标签页不打断，HTTP 线程只做订阅，无订阅者时作业兜底落盘；统一错误出口 `_fail`/`_fail_soft`（异常详情只落日志、前端收脱敏文案）；路径片段端点统一 `_valid_name` 校验；审批/询问双向通道；后台调度器 + 进程看门狗 + Webhook 接收端 + IM 轮询 |
+| `api_server.py` | 本地 HTTP API（标准库 `ThreadingHTTPServer`，无 Flask）：会话/配置/上下文/工具/文件/进程/能力包/指令库/工作台/TTS/审计/备份/更新等 **116 个 /v1 端点**（含失败记忆生命周期 `/v1/failures/resolve|reopen|forget`、技能结晶 `/v1/skills/crystallize`、文件全局搜索 `/v1/files/search` 与重命名 `/v1/files/rename`、运行时能力包 `/v1/capabilities`）；SSE 流式对话——**生成跑在独立后台作业线程**（`_ChatJob`/`_CHAT_JOBS`，见 TECH_NOTES §5.1）：切页/关标签/多标签页不打断，HTTP 线程只做订阅，无订阅者时作业兜底落盘；统一错误出口 `_fail`/`_fail_soft`（异常详情只落日志、前端收脱敏文案）；路径片段端点统一 `_valid_name` 校验；审批/询问双向通道；后台调度器 + 进程看门狗 + Webhook 接收端 + IM 轮询 |
 
 ### 能力引擎
 
@@ -152,7 +152,7 @@ deepseek_client.py（能力引擎：DeepSeekClient + 149 工具 + smart_tools）
 | `webui/` | React 前端（React 19 + Vite 8，无 UI 框架）：ChatPage/工作台/指令库/能力/设置；`chatHooks.js`（useBackendChat / useDataSources / 会话映射）与 `chatPageHelpers.js`（纯辅助 + 流式派生计算）为 P1-1 从 ChatPage 抽出的模块；权限页含「谨慎模式」一键开关；`ActivityStage.jsx` 为 AI 工作阶段动画（连接/任务规划搭建/思考/工具/输出/重试，消费 SSE `stage` 事件）；`webui/dist` 由 api_server 同源服务。渲染链路（纯数据 AST）：`longTextUtil.js`（解除 `@long-text` 包装）→ `mdParser.js`（块级 AST，流式安全 `code-open`）→ `mdInline.js`（行内 tokens，独立 RegExp 防 lastIndex 破坏）→ `mdHighlight.js`（零依赖高亮）→ `mdMath.js`（LaTeX 子集）→ `components/Markdown.jsx`（消费 AST）。**长会话渲染**：`msgUpdates.js` 提供不可变更新，配合 `Message.jsx` 的 `React.memo` 实现每帧只重渲染最后一条 |
 | `web_crawl/` | 面向检索的模板化增量采集（`docs/网页采集.md`）：config（信源清单 + `data/web_crawl/sources.json` 覆盖）/ fetcher（每域名令牌桶 + robots + 退避重试）/ extract（RSS·Atom·JSON API·HTML 模板·JSON-LD·清洗·质量门·SimHash·分块）/ store（SQLite + FTS5 trigram + 近重复倒排 + gzip 快照）/ crawl（单源一轮闭环 + 检索）/ health（健康表 + 自动暂停/模板漂移/低产出动作）；能力出口 `capabilities/web_crawl_exec.py` + `web_crawl.json`（`p_web_crawl` / `p_web_crawl_search` / `p_web_crawl_health`） |
 | `tools/` | 开发门禁：`audit_tools.py`（六层一致性，`--strict` 可入 CI）、`validate_tools.py`（smart_tools 全链路）、`island_check.py`（十层孤岛对账）、`check_docs.py`（文档数字 vs 源码实测） |
-| `tests/` | 自举回归套件（155 个 pytest 文件 / 1587 用例）：注册表六层一致性、域模块拆分 re-export、进化闸、失败生命周期、上下文装配、退化日志、出网账本、信任内核、安全/权限/网络等；`self_evolve` 验证链自动回退跑全量 |
+| `tests/` | 自举回归套件（157 个 pytest 文件 / 1606 用例）：注册表六层一致性、域模块拆分 re-export、进化闸、失败生命周期、上下文装配、退化日志、出网账本、信任内核、安全/权限/网络等；`self_evolve` 验证链自动回退跑全量 |
 
 ### 辅助脚本
 

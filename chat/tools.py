@@ -205,15 +205,25 @@ def run_tool_batch(
     on_request_permission=None,
     on_approval=None,
 ) -> Dict[str, Tuple[str, Any, Any, Any]]:
-    """执行一轮全部工具调用（交互工具串行、其余并行、总超时兜底、停止宽限），返回 exec_results。"""
+    """执行一轮全部工具调用（交互工具串行、其余并行、总超时兜底），返回 exec_results。
+
+    停止语义：收到停止后不再发起新工具（串行工具明确记「未执行」），但**已提交的
+    并行工具必须等全部完成并如实记录真实结果**——它们已经在执行、可能已产生副作用，
+    丢弃结果会让历史与事实不符，模型下一轮会以相同参数重试造成重复执行。
+    """
     import deepseek_client as dc
+    import permissions as _perms
+
+    # 捕获调用线程的请求级 FULL_AUTO 快照：工作线程不继承线程本地状态，执行前重新进入。
+    _full_auto = _perms.is_full_auto()
 
     def execute_tool(tc):
-        return execute_tool_call(
-            tc, client=client, on_tool_start=on_tool_start,
-            on_ask=on_ask, on_request_permission=on_request_permission,
-            on_approval=on_approval,
-        )
+        with _perms.full_auto_scope(_full_auto):
+            return execute_tool_call(
+                tc, client=client, on_tool_start=on_tool_start,
+                on_ask=on_ask, on_request_permission=on_request_permission,
+                on_approval=on_approval,
+            )
 
     serial_tools = [
         tc for tc in tool_calls if tc["name"] in ("ask_user", "request_permission")
@@ -230,47 +240,41 @@ def run_tool_batch(
             for tc in parallel_tools
         }
         pending = set(futs.values())
+
+        def _record_future(f):
+            tcid = next(k for k, v in futs.items() if v is f)
+            try:
+                name, args, result, duration = f.result()
+            except Exception as e:
+                # execute_tool 有 try 之外的副作用回调（on_approval 等），
+                # 单个工具异常不得中断整轮（否则留下悬空 tool_calls）。
+                name = name_by_id.get(tcid, "?")
+                args, result, duration = {}, f"工具执行异常: {e}", None
+            exec_results[tcid] = (name, args, result, duration)
+            # 完成即回调 UI：快的工具不再被慢的拖到最后一齐出现
+            if on_tool:
+                dc._emit_tool_cb(on_tool, name, args, result, tcid)
+            if on_tool_duration:
+                dc._emit_tool_cb(on_tool_duration, name, duration, tcid)
+
         # <=0 = 不限总时长（长任务）：用无穷大 deadline，避免立即被判超时
         deadline = (time.monotonic() + dc._TOOL_TOTAL_TIMEOUT
                     if dc._TOOL_TOTAL_TIMEOUT and dc._TOOL_TOTAL_TIMEOUT > 0
                     else float("inf"))
         while pending and time.monotonic() < deadline:
             if stop_event and stop_event.is_set():
-                # 停止感知：给已提交工具短宽限期，副作用已发生的工具如实记录结果
-                done2, pending = dc.wait(pending, timeout=dc._STOP_TOOL_GRACE_S)
-                for f in done2:
-                    tcid = next(k for k, v in futs.items() if v is f)
-                    try:
-                        name, args, result, duration = f.result()
-                    except Exception as e:
-                        name, args, result, duration = (
-                            name_by_id.get(tcid, "?"), {}, f"工具执行异常: {e}", None,
-                        )
-                    exec_results[tcid] = (name, args, result, duration)
-                    if on_tool:
-                        dc._emit_tool_cb(on_tool, name, args, result, tcid)
-                    if on_tool_duration:
-                        dc._emit_tool_cb(on_tool_duration, name, duration, tcid)
-                pending = set()  # 已决定后台跑：剩余工具不标超时
-                break  # 仍未完成的工具后台继续跑（自带超时兜底）
+                # 停止后不再接收新工具，但已提交的工具要全部收完真实结果并记录：
+                # 它们已在本机执行（可能已产生副作用），不能让历史只留下半截事实。
+                from concurrent.futures import as_completed
+                for f in as_completed(pending):
+                    _record_future(f)
+                pending = set()
+                break
             done, pending = dc.wait(
                 pending, timeout=0.25, return_when=dc.FIRST_COMPLETED
             )
             for f in done:
-                tcid = next(k for k, v in futs.items() if v is f)
-                try:
-                    name, args, result, duration = f.result()
-                except Exception as e:
-                    # execute_tool 有 try 之外的副作用回调（on_approval 等），
-                    # 单个工具异常不得中断整轮（否则留下悬空 tool_calls）。
-                    name = name_by_id.get(tcid, "?")
-                    args, result, duration = {}, f"工具执行异常: {e}", None
-                exec_results[tcid] = (name, args, result, duration)
-                # 完成即回调 UI：快的工具不再被慢的拖到最后一齐出现
-                if on_tool:
-                    dc._emit_tool_cb(on_tool, name, args, result, tcid)
-                if on_tool_duration:
-                    dc._emit_tool_cb(on_tool_duration, name, duration, tcid)
+                _record_future(f)
     # 总超时兜底：仍未完成的工具标记超时，不再等待（聊天继续）
     if pending:
         for f in list(pending):

@@ -641,31 +641,31 @@ def _make_plan_cb(send, stop_event, enabled=False):
     return cb
 
 
-def _sync_request_full_auto(body):
-    """按"本次请求"的实际模式同步 FULL_AUTO —— 根因兜底。
+def _request_full_auto(body, cfg=None):
+    """计算本次请求的 FULL_AUTO 快照（纯函数，不修改进程级状态）。
 
     任务模式(mode=task)即零审批：无论进程内/持久化配置如何漂移，只要本次请求声明
-    任务模式，就强制 FULL_AUTO=True，从而 approval 弹窗绝无可能触发。
+    任务模式，本次请求就按 FULL_AUTO=True 执行，从而 approval 弹窗绝无可能触发。
     仅 dialog 或未声明 mode 时才回退读取配置里的 full_auto。
-    这是对"零审批不应弹窗"最底层的保障（避免历史遗留 whitelist 或 approval_actions
-    状态在任务模式会话中被误触发审批）。"""
-    try:
-        import permissions as perms
-        mode = ""
-        if isinstance(body, dict):
-            mode = str(body.get("mode") or "")
-        if mode == "task":
-            perms.set_full_auto(True)
-            return
-        import config_utils
-        cfg = config_utils.load_config()
-        perms.set_full_auto(bool(cfg.get("full_auto")))
-    except Exception as e:
-        # 权限同步失败会让免审批语义回退到进程残留状态（任务模式可能被误审批拦截），
-        # 静默吞掉等于"偶发弹审批"无从定位——必须可见。
-        import degrade
-        degrade.degrade("api.permissions.sync", e,
-                        "任务模式权限同步失败，可能回退到配置默认（影响免审批执行）")
+
+    并发会话各自在作业线程内通过 permissions.full_auto_scope() 使用本值，
+    不再调用 set_full_auto 改写进程全局，task/dialog 交错时互不翻转。
+    """
+    mode = str((body or {}).get("mode") or "") if isinstance(body, dict) else ""
+    if mode == "task":
+        return True
+    if cfg is None:
+        try:
+            import config_utils
+            cfg = config_utils.load_config()
+        except Exception as e:
+            # 读取配置失败：回退当前进程级状态，避免误改变审批边界；留痕以便定位。
+            import degrade
+            import permissions as perms
+            degrade.degrade("api.permissions.request_full_auto", e,
+                            "读取 full_auto 配置失败，按当前进程级权限状态继续", critical=False)
+            return perms.is_full_auto()
+    return bool((cfg or {}).get("full_auto"))
 
 
 def _make_permission_cb(send, stop_event):
@@ -4822,6 +4822,15 @@ def _apply_autostart(enabled):
         return False
 
 
+def _emit_host_event(topic, payload):
+    """发布宿主事件（插件事件触发器订阅）：异步、失败只记日志，不影响主流程。"""
+    try:
+        import plugin_system as _ps
+        _ps.emit_event(topic, payload, source="host", wait=False)
+    except Exception as e:  # noqa: BLE001 - 事件总线异常不得影响工具/对话主流程
+        logger.debug("宿主事件发布失败 %s：%s", topic, e)
+
+
 def _tool_bookkeeping(name, args, result):
     """工具记账：审计 + 工具链 + 自动断点 + 最近产物（不再沉淀经验库）。"""
     try:
@@ -4844,6 +4853,16 @@ def _tool_bookkeeping(name, args, result):
         _record_recent_output(str(result or ""))
     except Exception:  # silent-except: 最近产物仅用于界面展示，失败不影响工具结果
         pass
+    try:
+        _res_head = str(result or "").lstrip()[:500]
+        _emit_host_event("tool.after", {
+            "name": str(name or ""),
+            "args": str(args or "")[:500],
+            "ok": not _res_head.startswith(("错误", "工具执行失败", "工具参数", "权限拒绝", "操作未通过")),
+            "result_preview": _res_head,
+        })
+    except Exception:  # noqa: BLE001 - 事件发布绝不影响工具记账
+        logger.debug("tool.after 事件构造失败", exc_info=True)
     return None
 
 
@@ -6892,6 +6911,27 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             self._fail(500, e)
 
+    @_get_route(("qpath", "/v1/plugins/ui-events"))
+    def _g_v1_plugins_ui_events(self):
+        """轮询插件界面事件队列（host.ui.emit / host.event 推送到插件 UI）。"""
+        from urllib.parse import parse_qs, urlparse
+        try:
+            qs = parse_qs(urlparse(self.path).query)
+            pid = (qs.get("plugin_id") or [""])[0]
+            try:
+                since = int((qs.get("since") or ["0"])[0] or 0)
+            except (TypeError, ValueError):
+                since = 0
+            try:
+                limit = int((qs.get("limit") or ["200"])[0] or 200)
+            except (TypeError, ValueError):
+                limit = 200
+            import plugin_system as _ps
+            _ps.configure(data_dir=DATA_DIR)
+            self._json(200, _ps.poll_ui_events(pid, since=since, limit=limit))
+        except Exception as e:  # noqa: BLE001
+            self._fail(500, e)
+
     @_post_route("/v1/plugins/install")
     def _p_v1_plugins_install(self):
         """安装/升级插件：body 支持 path / package_base64 / manifest+files。"""
@@ -7090,6 +7130,8 @@ class _Handler(BaseHTTPRequestHandler):
             "voice_config": _voice_cfg(),
             # 记忆/大脑分层开关（此前未回传，导致设置页「长期记忆」等开关无法回显/持久化）
             "quiet_mode": bool(cfg.get("quiet_mode", False)),
+            "plugin_index_url": str(cfg.get("plugin_index_url") or ""),
+            "plugin_index_public_key": str(cfg.get("plugin_index_public_key") or ""),
         })
 
 
@@ -8201,7 +8243,8 @@ class _Handler(BaseHTTPRequestHandler):
                    ("peak_warning", bool), ("suggestions_enabled", bool),
                    ("monthly_budget", float), ("block_on_budget", bool),
                    ("autostart", bool), ("minimize_to_tray", bool),
-                   ("quiet_mode", bool)):
+                   ("quiet_mode", bool), ("plugin_index_url", str),
+                   ("plugin_index_public_key", str)):
                 if k in body and body[k] is not None:
                     v = body[k]
                     if typ is bool:
@@ -8872,8 +8915,9 @@ class _Handler(BaseHTTPRequestHandler):
         「这次别无限跑」——这是单次意图，不该改写全局配置。非法/负数按 0（不限）
         处理：宁可退回默认预算，也不要因为一个数字挡住用户的提问。
 
-        编码任务：用户未显式改过全局 max_tool_rounds 时，自动提升到
-        coding_max_tool_rounds（默认 64），给「改→测→修」留足迭代轮次。
+        编码任务：仅当旧配置未显式设置过 max_tool_rounds（explicit=False）时，
+        自动提升到 coding_max_tool_rounds（未配置时回退 CODING_MAX_TOOL_ROUNDS=64）。
+        当前默认 max_tool_rounds=0 且 explicit=True，即默认不限轮数。
         """
         raw = (body or {}).get("max_tool_rounds")
         if raw is not None:
@@ -9017,10 +9061,10 @@ class _Handler(BaseHTTPRequestHandler):
         if messages is None:
             self._json(400, {"error": "invalid messages"})
             return
-        _sync_request_full_auto(body)
         _begin_job_state()
         try:
             client, cfg = self._client_from_cfg(body)
+            _req_full_auto = _request_full_auto(body, cfg)
             kb = self._budget_block(cfg)
             if kb:
                 self._json(400, {"error": kb, "code": "budget_exceeded"})
@@ -9050,7 +9094,9 @@ class _Handler(BaseHTTPRequestHandler):
                 "on_tool": (lambda n, a, r, cid=None: (out.append(("t", n, a, r)), _tool_bookkeeping(n, a, r))),
                 "on_usage": (lambda u: out.append(("u", u))),
             })
-            client.chat(messages, **kwargs)
+            import permissions as _perms
+            with _perms.full_auto_scope(_req_full_auto):
+                client.chat(messages, **kwargs)
             text = "".join(p[1] for p in out if p[0] == "c")
             usage = next((p[1] for p in out if p[0] == "u"), None)
             self._json(200, {"content": text or "", "usage": usage})
@@ -9125,8 +9171,20 @@ class _Handler(BaseHTTPRequestHandler):
             # 事件：会话 id（前端据此统一落盘 id——新会话也能拿到后端分配的 id，
             # 避免「前端另存一份」与兜底落盘各生成一个 id）。
             send("session", {"id": job.sid, "stream_id": job.id})
+            try:
+                _user_event_text = _msg_text(_user_turn[-1]) if _user_turn else ""
+            except Exception:  # noqa: BLE001 - 事件文本提取失败不影响本轮生成
+                _user_event_text = ""
+            if _user_event_text:
+                _emit_host_event("chat.message", {
+                    "role": "user", "text": _user_event_text,
+                    "session_id": job.sid, "stream_id": job.id,
+                    "mode": str(body.get("mode") or ""),
+                })
             send("stage", {"phase": "connecting", "text": "正在连接模型网关", "detail": "建立安全会话并准备模型上下文"})
             client, cfg = self._client_from_cfg(body)
+            # 请求级 FULL_AUTO 快照：本作业线程内所有权限判定共用，不改进程全局
+            _req_full_auto = _request_full_auto(body, cfg)
             kb = self._budget_block(cfg)
             if kb:
                 # R3：额度拦截是「挂起」而非「完成/失败」，终态保留可继续语义
@@ -9333,13 +9391,11 @@ class _Handler(BaseHTTPRequestHandler):
                     "level": "warn",
                 }),
                 "on_approval": _make_approval_cb(
-                    send, job.stop_event,
-                    (str(body.get("mode") or "") == "task") or bool(cfg.get("full_auto"))),
+                    send, job.stop_event, _req_full_auto),
                 "on_ask": _make_ask_cb(send, job.stop_event),
                 "on_plan": _make_plan_cb(
                     send, job.stop_event,
-                    bool(cfg.get("confirm_plan")) and not (
-                        (str(body.get("mode") or "") == "task") or bool(cfg.get("full_auto")))),
+                    bool(cfg.get("confirm_plan")) and not _req_full_auto),
                 "on_request_permission": _make_permission_cb(send, job.stop_event),
                 "stop_event": job.stop_event,
                 # 本轮新增消息（供断连兜底做「只追加本轮」的落盘，避免长会话丢历史）
@@ -9347,7 +9403,9 @@ class _Handler(BaseHTTPRequestHandler):
             })
             if _slot_ok:
                 send("stage", {"phase": "awaiting", "text": "模型正在思考并准备响应", "detail": "首字即将到达"})
-            ok = client.chat(messages, **kwargs) if _slot_ok else False
+            import permissions as _perms
+            with _perms.full_auto_scope(_req_full_auto):
+                ok = client.chat(messages, **kwargs) if _slot_ok else False
             if ok and _slot_ok and not "".join(reply_parts).strip():
                 # 防御：任何「没有给用户正文」的回合都不能当正常完成（否则前端显示已完成但空白）
                 _trunc["seen"] = True
@@ -9410,7 +9468,8 @@ class _Handler(BaseHTTPRequestHandler):
                 messages.append(_resume)
                 generated.append(_resume)
                 send("stage", {"phase": "awaiting", "text": "正在继续执行任务", "detail": f"自动续跑第 {_auto_continue} 轮"})
-                ok = client.chat(messages, **kwargs)
+                with _perms.full_auto_scope(_req_full_auto):
+                    ok = client.chat(messages, **kwargs)
                 if not ok and not job.stop_event.is_set():
                     _p, _wait, _blocked = task_plan.note_runtime_error(
                         latest.plan_id, "generation_failed", "自动续跑仍未正常完成（可能限流或网络异常）")
@@ -9465,6 +9524,13 @@ class _Handler(BaseHTTPRequestHandler):
                     "session_id": job.sid, "stream_id": job.id,
                     "reason": "generation_incomplete",
                     "text": "本轮生成中断，已保留已输出内容，可点「继续」接着生成。",
+                })
+            _reply_text = "".join(reply_parts).strip()
+            if _reply_text:
+                _emit_host_event("chat.message", {
+                    "role": "assistant", "text": _reply_text,
+                    "session_id": job.sid, "stream_id": job.id,
+                    "interrupted": bool(_interrupted),
                 })
             _notify_completed(ok=not job.stop_event.is_set() and not _interrupted)
             send("done", {"session_id": job.sid, "interrupted": _interrupted})
@@ -9619,8 +9685,7 @@ class _Handler(BaseHTTPRequestHandler):
                 start_new = True
 
         if start_new:
-            # 仅新作业才同步请求级权限（FULL_AUTO），订阅/回放请求不得翻转全局权限态。
-            _sync_request_full_auto(body)
+            # 权限模式由作业线程按本次请求快照进入 full_auto_scope，不再改写进程全局。
             with _STREAM_STOPS_LOCK:
                 for k in (stop_key, sid, stream_id):
                     if k:

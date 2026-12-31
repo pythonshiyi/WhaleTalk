@@ -1045,6 +1045,14 @@ export async function exportPlugin(pluginId) {
   return api(`/v1/plugins/export?plugin_id=${encodeURIComponent(String(pluginId || ""))}`);
 }
 
+/** 拉取插件界面事件队列增量（host.ui.emit / host.event → whale.on）
+ * since=-1 只返回当前游标不回放历史；后续用返回的 cursor 作为 since。
+ * @param {string} pluginId @param {number} [since] @returns {Promise<{ok:boolean, events:Array<Object>, cursor:number}>} */
+export async function pluginUiEvents(pluginId, since = 0) {
+  const qs = new URLSearchParams({ plugin_id: String(pluginId || ""), since: String(Number(since) || 0) });
+  return api(`/v1/plugins/ui-events?${qs.toString()}`);
+}
+
 /** 插件界面鲸语桥：调用鲸语对话（/v1/chat 非流式整段返回）
  * @param {Object} body @param {{timeout?: number}} [opts] @returns {Promise<{content?:string, error?:string, code?:string}>} */
 export async function pluginChat(body, opts = {}) {

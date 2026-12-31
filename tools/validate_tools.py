@@ -87,6 +87,9 @@ def main():
     tree = ast.parse(src)
 
     block = []
+    # _env_int 被 _TOOL_MAP_MAX_CHARS / TOOL_MAP_TOTAL_BUDGET 的模块级赋值调用，
+    # 必须先于赋值节点进入 exec block（否则独立 exec 直接 NameError）。
+    block += get_func_src(src, tree, ["_env_int"])
     # 六层构建产物（TOOLS/TOOL_GROUPS/_TOOL_ACTION_PHRASES）预置自 rebuild_layers，
     # 不进入 exec block（其赋值是 build_* 调用，直接 exec 会 NameError）
     block += get_assign_nodes(src, tree, ["_TOOL_INDEX_CACHE", "_TOOL_INDEX_KEY",

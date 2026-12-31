@@ -1,5 +1,34 @@
 # 更新日志
 
+## v4.1.0 — P2（定时发布队列、多平台适配导出、数据复盘看板）
+
+- **定时发布队列**：新增 `publish_queue_list / publish_queue_add / publish_queue_cancel / publish_queue_run` 与 `data/publish_queue.json`（最多保留 100 条）；文章可指定 `publish_at`（`YYYY-MM-DD HH:MM` / ISO / 时间戳）加入队列，同一文章重复加入只更新时间；到点由每分钟 `schedule` 触发器 `queue_tick` 调用 `publish_queue_run`：先走发布前体检（等同已确认发布），成功提交后自动启动 `publish_watch` 后台跟踪并回写状态；失败记录错误原因与尝试次数，可重试或取消。界面工具栏新增「⏰ 定时发布」弹窗（默认时间 +10 分钟，任务列表可取消/刷新）。
+- **多平台适配导出（`platforms.py`）**：新增 `platform_list / export_platform`，纯本地确定性处理：
+  - 今日头条：标题截断至 30 字并提示，正文输出与公众号同一份内联样式 HTML（含完整 HTML 文件）。
+  - 知乎：Markdown 原稿（去掉与标题重复的首个 `#` 标题）+ 标题。
+  - 掘金：Markdown 原稿 + 根据小标题推荐的 4 个标签。
+  - 小红书：按小标题/段落切成 3:4 图卡（1080×1440 PNG，PIL 绘制、自动拟合字号、最多 9 张，按主题配色）+ 标题（≤20 字）/摘要/话题标签配文。
+  - 界面工具栏新增「📤 多平台」弹窗：生成适配内容、复制结果、下载文件（含图卡落盘路径与逐卡文案）。
+- **数据复盘看板**：新增 `record_metrics`（手动录入阅读/点赞/在看/分享/关注/打开率/完读率）、`metrics_summary`（总量、均值、互动率、阅读 Top 10、主题表现对比、按星期/小时的发布时段建议，支持 `days` 近 N 天过滤）、`metrics_sync`（调用公众号 `datacube/getarticlesummary` 拉取近 1–30 天数据，按标题匹配本地文章回写 `metrics`，返回未匹配标题）；文章数据字段 `metrics` 随 `published_at` 一起持久化。界面工具栏新增「📊 数据复盘」弹窗：时间范围切换、汇总/榜单/主题/时段展示、同步公众号数据、手动录入当前文章指标。
+- **统计**：`wechat_pub` 单元测试 68 → 72 条（新增定时发布队列（加入/更新/取消/到期执行/失败分支）、多平台导出四平台、数据复盘汇总与同步、P2 清单与 UI 接线断言）。
+
+## v4.0.0 — P0/P1 全面升级（批量任务托管、发布跟踪、兼容体检、流式 AI、主题编辑、组件块、多账号、草稿合并）
+
+- **P0 批量任务宿主托管**：`batch_delete_articles` / `batch_delete_drafts` / `batch_delete_published` / `upload_images` 支持 `async=true` 走宿主托管 Job（进度回调、可取消、账本持久化），`meta` 记录原参数，`resume_batch` 动作支持宿主任务恢复；界面批量操作改为 `runJobAction` + `job.progress`/`job.done` 事件显示进度，旧宿主自动回退轮询。
+- **P0 发布状态后台跟踪**：`publish` 成功后自动启动 `publish_watch` 托管任务（`async=true` 可单独调用），后台轮询 `freepublish/get` 直到 published/failed/removed/超时；每次状态变化更新文章、自动桌面通知，并通过 `ctx.ui_emit("publish.status")` 推送界面；前端 `whale.on("publish.status")` 实时刷新徽标/侧栏并 toast（旧宿主回退轮询 `publish_status`）。
+- **P0 体检升级**：`_preflight` 在原有长度/图片/封面检查上增加结构化 `checks` 与三类新检查——**排版兼容性**（内嵌会被公众号清洗的标签/`style`/`class`/grid/flex 等）、**合规用语**（广告法极限词、诱导关注/分享词）、**封面规格**（尺寸比例 900×383 / 大小 ≤2MB）；界面「体检」按 ✓/⚠/⛔ 分级展示。
+- **P1 编辑器内流式 AI**：`permissions.ai=true`；工具栏新增「✨ AI 润色」弹窗，支持润色校对 / 扩写 / 缩写 / 改写重述 / 翻译 / 自定义任务，可处理**选中文本**或**整篇正文**，经基座 `whale.chat.stream` 流式输出，结果支持替换选区 / 插入光标处 / 替换全文 / 复制。
+- **P1 主题编辑器 + 组件块**：新增 `theme_list / theme_save / theme_delete / theme_export / theme_import`，基于内置主题覆盖颜色/字号/圆角生成自定义主题（最多 20 个，可导出 `.wxtheme.json` 分享）；文章新增 `components`（自动目录 `toc/toc_title`、顶部关注引导 `follow`、文末名片 `footer`），Markdown 支持 `:::toc` 目录指令与 `:::gallery ... :::` 两列图组指令；预览/保存/草稿/发布共用同一份渲染结果。
+- **P1 多账号 Profile**：`accounts` + `current_account` 账号列表（最多 20 个），新增 `account_list / account_save / account_switch / account_delete`；切换账号自动切换 AppID/AppSecret/作者，token 缓存按 AppID 隔离，不再因一次 40001 清空全部账号 token；设置弹窗新增多账号管理区域。
+- **P1 草稿冲突对比与合并**：新增 `draft_diff`（对比本地与公众号后台草稿的标题/摘要/正文，正文反解为 Markdown 预览）与 `draft_merge`（按字段选择本地/后台版本或手工值，支持 `push=true` 合并并覆盖草稿）；`create_draft` 遇到 `needs_force` 时不再简单二选一，改弹「草稿冲突」窗口，可逐字段合并、强制用本地覆盖、仅合并到本地或另存为新草稿。
+- **统计**：`wechat_pub` 单元测试 61 → 68 条（新增兼容体检、主题编辑+组件块、异步批量任务+恢复、发布跟踪推送、多账号与 token 缓存、草稿 diff/合并、UI 接线断言）。
+
+## v3.7.0 — 适配鲸语插件基座（剪贴板导入 / 发布桌面通知 / selftest）
+
+- **剪贴板导入新文章**：侧栏新增「剪贴板导入」按钮 → `import_clipboard` 动作读取系统剪贴板（宿主新能力 `ctx.clipboard_get`），按 Markdown/HTML/文本解析为新文章并写入历史记录「剪贴板导入」。
+- **发布成功桌面通知**：提交发布成功（`freepublish/submit`）后通过宿主 `ctx.notify` 发送桌面通知；设置项 `notify_on_publish`（默认开）可在设置/弹窗中关闭。
+- **自检与基座适配**：新增 `health` 动作（`manifest.selftest` 指向它），返回版本、配置状态与支持特性；`plugin.json` 增加 `notify_on_publish` 配置 schema。
+
 ## v3.6.1 — 发给鲸语 AI 可选「新建对话」或「当前对话」
 
 - 编辑器「🤖 发给鲸语 AI」弹窗新增「发送到哪个对话」选择：**新建对话**（默认，干净上下文、不打断/不污染当前会话，即使当前会话正在生成也会在后台继续）或**当前对话**（把文章任务发进当前会话，带入已有上下文）。

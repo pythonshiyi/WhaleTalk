@@ -220,9 +220,8 @@ def normalize_config(cfg):
         cfg["custom_top_p"] = 1.0
     cfg["temperature"] = cfg["custom_temperature"]
     cfg["top_p"] = cfg["custom_top_p"]
-    # 单条消息工具轮数上限：历史默认 0=不限，导致模型碎片循环把任务拖成十几分钟；
-    # 现默认 24 轮。旧配置里没有 explicit 标记的 0 自动升级为 24；用户显式在设置页
-    # 改成 0（或 API 显式提交 max_tool_rounds）才保留「不限」。
+    # 单条消息工具轮数上限：默认 0 = 不限（不设防护；用户可在设置页显式填正数限制）。
+    # explicit 标记只记录用户是否显式设置过，供旧配置迁移时决定是否给编码任务兜底提升。
     cfg["max_tool_rounds_explicit"] = as_bool(cfg.get("max_tool_rounds_explicit"), True)
     try:
         cfg["max_tool_rounds"] = max(0, int(cfg.get("max_tool_rounds", 0)))

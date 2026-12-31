@@ -64,6 +64,8 @@ class FakeCtx:
         }
         self.last_job = None
         self.ai_reply = '{"items":[]}'
+        self.notifications = []
+        self.ui_events = []
 
     def cfg(self, k, default=None):
         return self.config.get(k, default)
@@ -74,8 +76,19 @@ class FakeCtx:
     def ai_complete(self, prompt, **kwargs):
         return self.ai_reply
 
-    def start_job(self, kind, fn, meta=None):
+    def notify(self, text, title=""):
+        self.notifications.append((title, str(text)))
+        return True
+
+    def ui_emit(self, event, data=None):
+        self.ui_events.append((str(event), dict(data or {})))
+        return True
+
+    def start_job(self, kind, fn, meta=None, resume_action=None):
         job = FakeJob()
+        job.kind = kind
+        job.meta = meta
+        job.resume_action = resume_action
         job.result = fn(job)
         self.last_job = job
         return job
@@ -990,6 +1003,56 @@ def test_fixtures_and_quality_history(ctx, monkeypatch):
     assert ft["diagnostics"] and ft["quality"]["rows"] == 3
     fd = M.action_fixture_delete(ctx, {"fixture_id": "demo.html"})
     assert fd["ok"] is True and fd["deleted"] is True
+
+
+def test_health_resume_action_and_manifest_ui_adaptation(ctx, monkeypatch):
+    html = _list_html([("甲", "/1"), ("乙", "/2"), ("丙", "/3")])
+    monkeypatch.setattr(core, "fetch", lambda url, **kw: _fetch_result(url, html))
+    h = M.action_health(ctx, {})
+    assert h["ok"] is True and h["plugin"] == "weaver"
+    assert h["version"] == M.PLUGIN_VERSION and "resume_action" in h["features"]
+
+    saved = M.action_recipe_save(ctx, {"recipe": {
+        "name": "resume_demo", "url": "http://x/", "fields": core.default_fields()}})
+    run = M.action_run(ctx, {"recipe_id": saved["id"], "pages": "1"})
+    assert run["ok"] is True
+    first_job = ctx.last_job
+    assert first_job.resume_action == "resume"
+    assert first_job.meta["recipe_id"] == saved["id"]
+    assert first_job.meta["args"]["pages"] == "1"
+
+    resumed = M.action_resume(ctx, {"job_id": "old_job", "meta": first_job.meta})
+    assert resumed["ok"] is True and resumed["resumed_from"] == "old_job"
+    assert ctx.last_job is not first_job
+    assert ctx.last_job.result["ok"] is True and ctx.last_job.result["count"] == 3
+
+    plugin_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    man = json.load(open(os.path.join(plugin_dir, "plugin.json"), encoding="utf-8"))
+    assert man["version"] == M.PLUGIN_VERSION
+    assert man["selftest"]["action"] == "health"
+    assert "notify_desktop" in man["config_schema"]["properties"]
+    ui = open(os.path.join(plugin_dir, "ui", "app.js"), encoding="utf-8").read()
+    for token in ("whale.on", "job.progress", "job.done", "monitor.changed"):
+        assert token in ui, token
+
+
+def test_monitor_desktop_notify_and_ui_event(ctx, monkeypatch):
+    state = {"html": _list_html([("甲", "/1"), ("乙", "/2"), ("丙", "/3")])}
+    monkeypatch.setattr(core, "fetch", lambda url, **kw: _fetch_result(url, state["html"]))
+    saved = M.action_recipe_save(ctx, {"recipe": {
+        "name": "desk", "url": "http://x/", "fields": core.default_fields()}})
+    first = M.action_monitor(ctx, {"recipe_id": saved["id"]})
+    assert first["ok"] is True and first["first_run"] is True
+    assert first.get("notified") is None and ctx.notifications == [] and ctx.ui_events == []
+
+    state["html"] = _list_html([("甲", "/1"), ("乙", "/2"), ("丁", "/4")])
+    second = M.action_monitor(ctx, {"recipe_id": saved["id"]})
+    assert second["changed"] is True
+    assert second["notified"]["ok"] is True and second["notified"].get("desktop") is True
+    assert ctx.notifications and ctx.notifications[-1][0] == "织网者 · 监控有变化"
+    assert "desk" in ctx.notifications[-1][1]
+    assert any(ev == "monitor.changed" and d.get("recipe_id") == saved["id"]
+               for ev, d in ctx.ui_events)
 
 
 def test_llm_fallback_when_deterministic_empty(ctx, monkeypatch):

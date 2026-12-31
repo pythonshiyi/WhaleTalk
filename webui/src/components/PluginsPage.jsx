@@ -1,5 +1,5 @@
 import React from "react";
-import { getPlugins, installPlugin, pluginAction, exportPlugin } from "../api.js";
+import { getPlugins, installPlugin, pluginAction, exportPlugin, getConfig, saveConfig } from "../api.js";
 import { confirmDialog } from "../dialog.js";
 import { Icon } from "./icons.jsx";
 
@@ -56,6 +56,10 @@ export default function PluginsPage({ embedded = false, onOpenApp = null, onTogg
   const [callArgs, setCallArgs] = React.useState("{}");
   const [callResult, setCallResult] = React.useState("");
   const [configText, setConfigText] = React.useState("{}");
+  const [updates, setUpdates] = React.useState({});
+  const [indexUrl, setIndexUrl] = React.useState("");
+  const [indexKey, setIndexKey] = React.useState("");
+  const [showSource, setShowSource] = React.useState(false);
   const fileRef = React.useRef(null);
   const aliveRef = React.useRef(true);
 
@@ -78,6 +82,16 @@ export default function PluginsPage({ embedded = false, onOpenApp = null, onTogg
     load();
     return () => { aliveRef.current = false; };
   }, [load]);
+
+  React.useEffect(() => {
+    let alive = true;
+    getConfig().then((c) => {
+      if (!alive || !c) return;
+      setIndexUrl(String(c.plugin_index_url || ""));
+      setIndexKey(String(c.plugin_index_public_key || ""));
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
 
   const flash = (text) => {
     setTip(text);
@@ -163,11 +177,61 @@ export default function PluginsPage({ embedded = false, onOpenApp = null, onTogg
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      flash(`已导出 ${r.filename || p.id}`);
+      flash(`已导出 ${r.filename || p.id}（${r.signed ? "已签名" : "未签名"} · sha256 ${String(r.sha256 || "").slice(0, 12)}…）`);
     } catch (e) {
       setErr(String((e && e.message) || e));
     } finally {
       setBusy("");
+    }
+  };
+
+  const checkUpdates = async () => {
+    setBusy("check_updates");
+    setErr("");
+    try {
+      const r = await pluginAction({ action: "check_updates" }, { timeout: 30000 });
+      if (!r || r.ok === false) {
+        setUpdates({});
+        setErr(String((r && r.error) || "检查更新失败（可在 config.json 配置 plugin_index_url）"));
+        return;
+      }
+      const map = {};
+      for (const u of (r.updates || [])) if (u && u.id) map[u.id] = u;
+      setUpdates(map);
+      const n = Object.keys(map).length;
+      flash(n ? `发现 ${n} 个可用更新` : "所有插件均为最新");
+    } catch (e) {
+      setErr(String((e && e.message) || e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const saveSource = async () => {
+    setBusy("save_source");
+    setErr("");
+    try {
+      const r = await saveConfig({
+        plugin_index_url: indexUrl.trim(),
+        plugin_index_public_key: indexKey.trim(),
+      });
+      if (r && r.ok === false) throw new Error(r.error || "保存失败");
+      flash("更新源已保存");
+    } catch (e) {
+      setErr(String((e && e.message) || e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const updatePlugin = async (p) => {
+    const r = await act({ plugin_id: p.id, action: "update" }, `已更新 ${p.name || p.id}`);
+    if (r && r.ok) {
+      setUpdates((prev) => {
+        const next = { ...(prev || {}) };
+        delete next[p.id];
+        return next;
+      });
     }
   };
 
@@ -274,9 +338,36 @@ export default function PluginsPage({ embedded = false, onOpenApp = null, onTogg
             onChange={(e) => { installFile(e.target.files && e.target.files[0]); e.target.value = ""; }}
           />
           <button type="button" className="pm-op" disabled={!!busy} onClick={() => load()} style={opBtn(!!busy)}>刷新</button>
+          <button type="button" className="pm-op" disabled={!!busy} onClick={() => checkUpdates()} style={opBtn(!!busy)}>检查更新</button>
           <button type="button" className="confirm-btn" disabled={!!busy} onClick={() => fileRef.current && fileRef.current.click()} style={opBtn(!!busy)}>
             ＋ 安装插件（.wtp）
           </button>
+        </div>
+        <div style={{ marginBottom: 8 }}>
+          <button type="button" className="pm-op" onClick={() => setShowSource((s) => !s)} style={opBtn(false)}>
+            {showSource ? "▾" : "▸"} 更新源设置
+          </button>
+          {showSource && (
+            <div style={{ marginTop: 8, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <input
+                className="set-select"
+                style={{ flex: "1 1 320px", minWidth: 220 }}
+                value={indexUrl}
+                onChange={(e) => setIndexUrl(e.target.value)}
+                placeholder="插件索引地址（留空使用内置默认索引）"
+                aria-label="插件索引地址"
+              />
+              <input
+                className="set-select"
+                style={{ flex: "1 1 260px", minWidth: 200 }}
+                value={indexKey}
+                onChange={(e) => setIndexKey(e.target.value)}
+                placeholder="索引/包验签公钥（可选，base64 或 PEM）"
+                aria-label="插件索引公钥"
+              />
+              <button type="button" className="pm-op" disabled={!!busy} onClick={() => saveSource()} style={opBtn(!!busy)}>保存更新源</button>
+            </div>
+          )}
         </div>
         {plugins.length === 0 && (
           <div style={{ ...muted, lineHeight: 1.8 }}>
@@ -298,7 +389,17 @@ export default function PluginsPage({ embedded = false, onOpenApp = null, onTogg
                 <span style={{ ...muted, color: statusColor(p), fontWeight: 600 }}>{statusText(p)}</span>
                 {p.ui && p.ui.url && <span style={muted}>有界面</span>}
                 {p.capabilities && p.capabilities.length > 0 && <span style={muted}>贡献 {p.capabilities.length} 工具</span>}
+                {updates[p.id] && (
+                  <span style={{ ...muted, color: "var(--brand-strong, var(--ok-text))", fontWeight: 600 }}>
+                    可更新 v{updates[p.id].latest}
+                  </span>
+                )}
                 <span style={{ flex: 1 }} />
+                {updates[p.id] && (
+                  <button type="button" className="confirm-btn confirm-primary" disabled={!!busy} onClick={() => updatePlugin(p)} style={opBtn(!!busy)}>
+                    更新到 v{updates[p.id].latest}
+                  </button>
+                )}
                 {p.ui && p.ui.url && (
                   <button
                     type="button"
@@ -382,6 +483,29 @@ export default function PluginsPage({ embedded = false, onOpenApp = null, onTogg
                           {callResult}
                         </pre>
                       )}
+                    </div>
+                  )}
+
+                  {(p.jobs || []).length > 0 && (
+                    <div style={{ marginBottom: 12 }}>
+                      <div style={{ fontSize: "var(--fs-sm)", fontWeight: 600, marginBottom: 6 }}>后台任务（宿主托管）</div>
+                      {(p.jobs || []).slice(0, 6).map((j) => (
+                        <div key={j.id} style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
+                          <span style={{ ...muted }}>
+                            {j.kind || "task"} · {j.status || (j.running ? "running" : "")}
+                            {j.progress != null && j.total != null ? ` · ${j.progress}/${j.total}` : ""}
+                            {j.message ? ` · ${j.message}` : ""}
+                            {j.error && !j.running ? ` · ${String(j.error).slice(0, 60)}` : ""}
+                          </span>
+                          <span style={{ flex: 1 }} />
+                          {j.running && (
+                            <button type="button" className="pm-op" disabled={!!busy} onClick={() => act({ plugin_id: p.id, action: "cancel_job", job_id: j.id }, "已请求取消任务")} style={opBtn(!!busy)}>取消</button>
+                          )}
+                          {!j.running && j.resumable && (
+                            <button type="button" className="pm-op" disabled={!!busy} onClick={() => act({ plugin_id: p.id, action: "resume_job", job_id: j.id }, "已发起恢复")} style={opBtn(!!busy)}>恢复</button>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   )}
 

@@ -2,8 +2,8 @@
   "api": "whaletalk.plugin/1",
   "id": "wish_master",
   "name": "许愿大师",
-  "version": "1.2.0",
-  "description": "把任何模糊/简单/清晰/详细的需求，深度解析成一份可直接交给鲸语 AI 执行的自包含提示词（含需求画像、合理假设、澄清要点、交付物与路径、执行步骤、风险与验收标准，支持一键复制与历史回看）。",
+  "version": "1.3.0",
+  "description": "把任何模糊/简单/清晰/详细的需求，深度解析成一份可直接交给鲸语 AI 执行的自包含提示词（含需求画像、合理假设、澄清要点、交付物与路径、执行步骤、风险与验收标准，支持一键复制与历史回看）。 v1.3????????????????????????????????????selftest ??????",
   "author": "WhaleTalk",
   "ui": {
     "title": "许愿大师",
@@ -26,7 +26,9 @@
     }
   ],
   "permissions": {
-    "tools": ["*"],
+    "tools": [
+      "*"
+    ],
     "secrets": [],
     "net": false,
     "files": [],
@@ -38,7 +40,12 @@
       "detail_level": {
         "type": "string",
         "default": "auto",
-        "enum": ["auto", "lite", "standard", "deep"],
+        "enum": [
+          "auto",
+          "lite",
+          "standard",
+          "deep"
+        ],
         "description": "提示词详细度：auto 按需求自动选择，lite 精简，standard 标准，deep 深入"
       },
       "ask_questions_max": {
@@ -68,6 +75,11 @@
         "minimum": 0,
         "maximum": 100,
         "description": "本插件保留的历史记录条数上限"
+      },
+      "notify_on_done": {
+        "type": "boolean",
+        "default": true,
+        "description": "?????????????"
       }
     }
   },
@@ -89,7 +101,12 @@
             },
             "detail_level": {
               "type": "string",
-              "enum": ["auto", "lite", "standard", "deep"],
+              "enum": [
+                "auto",
+                "lite",
+                "standard",
+                "deep"
+              ],
               "description": "可选：提示词详细度，默认 auto"
             },
             "clarify": {
@@ -97,7 +114,9 @@
               "description": "可选：是否包含澄清要点，默认 true"
             }
           },
-          "required": ["requirement"]
+          "required": [
+            "requirement"
+          ]
         },
         "exec": {
           "type": "plugin",
@@ -107,9 +126,18 @@
         "perms": {
           "files": []
         },
-        "groups": ["✨ 内容与创作"],
+        "groups": [
+          "✨ 内容与创作"
+        ],
         "phrases": "许愿 许愿大师 需求分析 生成提示词",
-        "preactivate": [["许愿", "许愿大师", "帮我写提示词", "需求分析"]],
+        "preactivate": [
+          [
+            "许愿",
+            "许愿大师",
+            "帮我写提示词",
+            "需求分析"
+          ]
+        ],
         "io": {
           "max_chars": 12000
         },
@@ -134,5 +162,9 @@
         ]
       }
     ]
+  },
+  "selftest": {
+    "action": "health",
+    "args": {}
   }
 }

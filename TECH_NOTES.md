@@ -43,7 +43,7 @@ Windows 本地 AI 桌面智能体，深度适配 DeepSeek V4 API。核心能力�
 ```
 WhaleTalk/
 ├── web_app.py              # 唯一入口：API + 浏览器 + 托盘 + 快捷方式 + 依赖自检
-├── api_server.py           # 本地 HTTP API（REST + SSE，115+ /v1 端点）
+├── api_server.py           # 本地 HTTP API（REST + SSE，116+ /v1 端点）
 ├── deepseek_client.py      # 能力引擎：DeepSeekClient + 149 工具 + smart_tools（P0-1 巨石拆分收官——共享基建 + 六层注册表 + 薄 facade，工具定义已全部迁出）
 ├── agent_tools/            # 工具域模块包（P0-1 拆分完成）：tool_basic/data/media/docs/web/code/files/task/msg/system/desktop/rpa/codegen 共 13 模块 146 工具，@tool() 注册 + __all__ re-export；运行时注入配置经 `import deepseek_client as _dc` 动态访问
 ├── permissions.py          # 权限模型 v2（blacklist 默认放行 / whitelist 回退 / FULL_AUTO）
@@ -134,7 +134,7 @@ chunked 编码，帧格式 `data: {json}\n\n`。事件类型：
 ```
 前端 Composer → POST /v1/chat/stream
   → _valid_messages（角色/长度/条数校验）
-  → _sync_request_full_auto（按本次请求 mode 同步权限 FULL_AUTO）
+  → _request_full_auto → permissions.full_auto_scope（请求级 FULL_AUTO 快照，不改进程全局）
   → _client_from_cfg（Profile/模型/Key 解析）
   → _chat_kwargs（mode=task/dialog 决定 tools/pure_chat；thinking/温度/seed 透传）
   → _inject_system_messages（见 §7）
@@ -176,9 +176,9 @@ chunked 编码，帧格式 `data: {json}\n\n`。事件类型：
 - 图片内联：统一模型 V4.1 Flash **原生多模态**，默认即可看图；仅自定义端点且模型名明确不支持图片时，本次请求自动切 `VISION_MODEL` 兜底（`VISION_MODEL` 已与默认模型同为 `deepseek-flash`）；注入「图片须知」避免模型找路径
 - thinking 档位：none/low/medium/high/max/auto；`none` 走 temperature/top_p，其余走 `reasoning_effort`；auto 按消息复杂度估算（简单任务自动关思考）
 - 思考语言护栏：系统提示词与对话模式提示词明确「用中文思考和回答」；工具循环每轮结束用 `reasoning_language_drift` 检测 reasoning 尾部/整体是否漂移成英文（剔除代码块，双阈值防误报），命中则在下一轮请求末尾临时追加 `[语言]` 提醒（`REASONING_LANGUAGE_NOTICE`，不写入 work 历史，恢复中文后自动消失）；旧版默认系统提示词自动升级到含该约束的新默认（自定义提示词不动）
-- 工具轮上限 `MAX_TOOL_ROUNDS`=24（`config.max_tool_rounds` 默认 24；0=不限；剩 2 轮注入收尾提示）；空响应重试 1 次；同参数连续调用 3 次触发循环防护；**ProgressGuard** 连续 5 轮只有读取/试探/运行脚本而无产物落地时在工具结果尾部附效率提醒（不拦截）；计划连续拒绝 3 次终止；工具总超时 300s；停止后 1.5s 宽限期收已提交工具真实结果（防副作用重复执行）
+- 工具轮上限：`config.max_tool_rounds` 默认 0=不限（`MAX_TOOL_ROUNDS` 环境兜底同为 0；仅显式配置正数时才在剩 2 轮注入收尾提示）；空响应重试 2 次；同参数连续调用 3 次触发循环提醒（不拦截）；**ProgressGuard** 连续 5 轮只有读取/试探/运行脚本而无产物落地时在工具结果尾部附效率提醒（不拦截）；计划连续拒绝 3 次终止；工具总超时默认不限（`TOOL_TOTAL_TIMEOUT=0`）；停止后不再发起新工具，已提交的并行工具全部等完并如实记录真实结果（防副作用重复执行）
 - 工具并行：普通池 4 worker + 长任务池 2 worker（`_LONG_TOOL_NAMES` 36 个长工具走独立池）；交互工具（ask_user/request_permission）串行
-- 工具结果 >1.6 万字符自动落盘（`_persist_long_result`），上下文只留路径 + 摘要；工具循环中旧工具结果在总字符超软阈值（默认 12 万）时压成首尾摘要（`compact_tool_history`，保留最近 8 条原文，不改 work 历史）；单任务墙钟软预算 600s 到点提醒收尾
+- 长结果落盘 / 旧工具结果压缩 / 墙钟软预算默认关闭（`RESULT_INTO_CONTEXT_MAX=0`、`TOOL_HISTORY_SOFT_CHARS=0`、`TASK_TIME_BUDGET=0`）；设置正数后分别启用：超限落盘只留路径+摘要（`_persist_long_result`）、旧结果压成首尾摘要（`compact_tool_history`，保留最近 8 条原文，不改 work 历史）、到点注入一次收尾提醒
 - `strict_tools`：工具 schema 严格模式（`_strictify_tools`）
 - 视觉自审：`vision_self_review` 开启时图片产出工具自动调模型审图，意见附回结果（统一模型原生多模态，能力恒可用）
 - **速率统计（TTFT / tok/s）**：`_consume_stream` 记录首个与末个增量（reasoning/content）的 `perf_counter`；`chat()` 维护 `agg` 跨工具轮累加，`on_metrics(agg)` 每轮下发（SSE `metrics`，**累计值**）。口径：`ttft_ms`=首轮首字−该轮请求发出；`gen_ms`=各轮「首字→末字」之和（**剔除**工具执行与首字等待）；`tps`=`completion / (gen_ms/1000)`（>50ms 才算）；`total_ms`=整轮墙钟（含工具）。`on_usage` 仍按**单轮增量**下发（用量落盘防重复计数）。
@@ -308,7 +308,7 @@ text → longTextUtil.unwrapLongText（解除 @long-text 包装）
 8. **SSRF**：云元数据（169.254.169.254）永远不可豁免；搜索结果链接来自外部，是注入源（回环不放行）；DNS 重绑定需逐 IP 校验
 9. **Windows 路径/编码**：GBK 管道下中文/emoji 日志会 UnicodeEncodeError → `_harden_stdio` replace 兜底；bat 用 `chcp 65001`；.ps1 快捷方式脚本写 `utf-8-sig`
 10. **打包路径**：PyInstaller frozen 模式 `__file__` 指向 _MEIPASS 临时目录——配置/数据用 exe 所在目录（`_runtime_dir`），只读资源（webui/dist、capabilities）用原始模块目录（`_ORIG_DIR`）
-11. **工具超时**：无内部超时的工具会卡死整轮 → `_TOOL_TOTAL_TIMEOUT` 300s 兜底，超时如实标记不等待
+11. **工具超时**：`_TOOL_TOTAL_TIMEOUT` 默认 0=不限（可按需配置正数兜底），超时如实标记不等待
 12. **停止语义**：停止后副作用已发生的工具（发信/写文件/启进程）要拿真实结果写回历史，写"已中断"会让模型下轮重试同参数造成重复执行
 13. **过期记忆比没有记忆更危险**：失败模式库只追加不消解时，一条历史失败会**永久**注入上下文，而它所描述的条件可能早已不存在（目录补建/服务恢复/依赖装好）。AI 会据此做出错误判断，且这类错误极难自查——因为"记忆"本身被当作事实。**任何注入上下文的"事实"都必须有生命周期与消解通道**（G18）。同理，成功模式/任务链若不结晶也是死数据（G14）
 14. **"工具存在"≠"机制生效"**：`task_checkpoint_save` 有 `auto` 参数、注释写着自动写入，但 Web 版从未调用（`has_checkpoint` 恒 false）；`docs/evolutions/*.md` 有正文但列表/详情只读一层目录。排查"某能力为何没起作用"时，先查**调用点**，别只看实现是否存在（G15/G17）

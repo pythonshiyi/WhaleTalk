@@ -480,7 +480,7 @@ function AdvancedTab({ cfg, saveField, onReset, onGoPrompts, reloadConfig }) {
         <Row label="请求超时（秒）" desc="0 = 不限">
           <NumInput min={0} max={86400} value={cfg?.timeout} onChange={(v) => saveField({ timeout: v })} />
         </Row>
-        <Row label="工具轮数上限" desc="单条消息最多工具循环轮数；0 = 不限；建议 20~30（默认 24，防碎片循环拖慢）">
+        <Row label="工具轮数上限" desc="单条消息最多工具循环轮数；0 = 不限（默认）；填正数可限制轮数">
           <NumInput min={0} max={10000} value={cfg?.max_tool_rounds} onChange={(v) => saveField({ max_tool_rounds: v, max_tool_rounds_explicit: true })} />
         </Row>
       </div>

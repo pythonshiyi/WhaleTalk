@@ -77,6 +77,14 @@ def _theme(tid, name, desc, *, text, muted, accent, bg, quote_bg, quote_border,
             "IMPORTANT": {"bg": "#f5f3ff", "border": "#8b5cf6", "color": "#5b21b6"},
             "CAUTION": {"bg": "#fef2f2", "border": "#ef4444", "color": "#991b1b"},
         },
+        # 原始调色板参数（供主题编辑器派生自定义主题时回退 / 序列化）
+        "spec": {
+            "text": text, "muted": muted, "accent": accent, "bg": bg,
+            "quote_bg": quote_bg, "quote_border": quote_border, "code_bg": code_bg,
+            "code_color": code_color, "pre_bg": pre_bg, "pre_color": pre_color,
+            "heading": heading, "table_head": table_head, "border": border,
+            "font": font, "h2_size": h2_size, "body_size": body_size, "radius": radius,
+        },
     }
 
 
@@ -130,6 +138,84 @@ THEME_META = [
     for t in THEMES.values()
 ]
 DEFAULT_THEME = "minimal"
+
+_BUILTIN_THEMES = dict(THEMES)
+_BUILTIN_THEME_META = [dict(m) for m in THEME_META]
+_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+_SIZE_RE = re.compile(r"^\d{1,2}(?:\.\d{1,2})?px$")
+_CUSTOM_THEME_KEYS = ("accent", "text", "muted", "bg", "heading", "quote_bg", "quote_border",
+                      "code_bg", "code_color", "pre_bg", "pre_color", "table_head", "border")
+
+
+def _clean_color(value, default=""):
+    s = str(value or "").strip()
+    return s if _COLOR_RE.match(s) else default
+
+
+def normalize_custom_theme(tid, spec):
+    """校验并归一化一个自定义主题描述（基于内置 base 主题覆盖调色板）。返回 (id, spec) 或 (\"\", None)。"""
+    if not isinstance(spec, dict):
+        return "", None
+    key = re.sub(r"[^a-z0-9_-]", "", str(tid or spec.get("id") or "").strip().lower())[:32]
+    if not key or key in _BUILTIN_THEMES:
+        return "", None
+    base_id = str(spec.get("base") or DEFAULT_THEME).strip().lower()
+    base = _BUILTIN_THEMES.get(base_id) or _BUILTIN_THEMES[DEFAULT_THEME]
+    bspec = base.get("spec") or {}
+    out = {"base": base.get("id") or DEFAULT_THEME}
+    name = re.sub(r"\s+", " ", str(spec.get("name") or key)).strip()[:24]
+    out["name"] = name or key
+    out["description"] = str(spec.get("description") or ("基于「%s」的自定义主题" % base.get("name")))[:120]
+    for k in _CUSTOM_THEME_KEYS:
+        out[k] = _clean_color(spec.get(k), bspec.get(k) or "#2f6fed")
+    h2 = str(spec.get("h2_size") or bspec.get("h2_size") or "20px").strip()
+    body = str(spec.get("body_size") or bspec.get("body_size") or "16px").strip()
+    radius = str(spec.get("radius") or bspec.get("radius") or "8px").strip()
+    out["h2_size"] = h2 if _SIZE_RE.match(h2) else (bspec.get("h2_size") or "20px")
+    out["body_size"] = body if _SIZE_RE.match(body) else (bspec.get("body_size") or "16px")
+    out["radius"] = radius if _SIZE_RE.match(radius) else (bspec.get("radius") or "8px")
+    font = str(spec.get("font") or bspec.get("font") or "").strip()[:160]
+    out["font"] = font or bspec.get("font") or "sans-serif"
+    return key, out
+
+
+def set_custom_themes(mapping):
+    """按设置注册自定义主题（覆盖内置主题）；非法项忽略，返回生效的主题元数据列表。"""
+    for tid in list(THEMES):
+        if tid not in _BUILTIN_THEMES:
+            THEMES.pop(tid, None)
+    registered = []
+    if isinstance(mapping, dict):
+        for raw_id, spec in list(mapping.items())[:20]:
+            tid, norm = normalize_custom_theme(raw_id, spec)
+            if not tid:
+                continue
+            th = _theme(
+                tid, norm["name"], norm["description"],
+                text=norm["text"], muted=norm["muted"], accent=norm["accent"], bg=norm["bg"],
+                quote_bg=norm["quote_bg"], quote_border=norm["quote_border"],
+                code_bg=norm["code_bg"], code_color=norm["code_color"],
+                pre_bg=norm["pre_bg"], pre_color=norm["pre_color"],
+                heading=norm["heading"], table_head=norm["table_head"], border=norm["border"],
+                font=norm["font"], h2_size=norm["h2_size"], body_size=norm["body_size"],
+                radius=norm["radius"],
+            )
+            th["custom"] = True
+            th["base"] = norm["base"]
+            THEMES[tid] = th
+            registered.append({"id": tid, "name": norm["name"], "description": norm["description"],
+                               "palette": th["palette"], "base": norm["base"], "custom": True,
+                               "spec": dict(norm)})
+    meta = []
+    for _tid, th in THEMES.items():
+        meta.append({
+            "id": th["id"], "name": th["name"], "description": th["description"],
+            "palette": th["palette"], "custom": bool(th.get("custom")),
+            "base": th.get("base") or th["id"],
+            "spec": dict(th.get("spec") or {}),
+        })
+    THEME_META[:] = meta
+    return registered
 
 
 def get_theme(tid):
@@ -449,6 +535,15 @@ def render_markdown(text, theme="minimal", options=None):
                 "html_chars": 0, "outline": [], "plain_text": "", "warnings": [], "chars": 0}
     if _md is None:
         return {"ok": False, "error": "缺少 markdown 依赖，无法排版（请安装 markdown）"}
+    # 指令块：:::toc（自动目录）与 :::gallery（图组）；在 Markdown 解析前抽出占位
+    if not opts.get("in_callout"):
+        if re.search(r"(?m)^\s*:::toc\s*$", src):
+            src = re.sub(r"(?m)^\s*:::toc\s*$", "", src)
+            opts = dict(opts)
+            opts["toc"] = True
+    galleries = []
+    if not opts.get("in_callout"):
+        galleries, src = _extract_galleries(src)
     pre, callouts = _extract_callouts(src)
     try:
         body = _md.markdown(pre, extensions=["extra", "sane_lists", "nl2br", "toc"])
@@ -478,6 +573,24 @@ def render_markdown(text, theme="minimal", options=None):
         ch = _callout_html(kind, cres.get("html") or "", th)
         inner = re.sub(r"<p[^>]*>\s*%s\s*</p>" % re.escape(token), lambda _m, h=ch: h, inner)
         inner = inner.replace(token, "")
+    # 图组占位替换（:::gallery ... :::）
+    for idx, items in enumerate(galleries):
+        ghtml = _gallery_html(items, th)
+        token = "WTGALLERYTOKEN%dEND" % idx
+        inner = re.sub(r"<p[^>]*>\s*%s\s*</p>" % re.escape(token), lambda _m, h=ghtml: h, inner)
+        inner = inner.replace(token, ghtml)
+    if not opts.get("no_wrap"):
+        parts = []
+        follow = str(opts.get("follow") or "").strip()
+        if follow:
+            parts.append(_follow_html(follow, th))
+        if opts.get("toc") and outline:
+            parts.append(_toc_html(outline, th, str(opts.get("toc_title") or "目录")))
+        parts.append(inner)
+        footer = str(opts.get("footer") or "").strip()
+        if footer:
+            parts.append(_footer_html(footer, th))
+        inner = "".join(parts)
     if opts.get("no_wrap"):
         html = inner
     else:
@@ -492,6 +605,121 @@ def render_markdown(text, theme="minimal", options=None):
         "html_chars": len(html), "outline": outline, "plain_text": plain,
         "warnings": warnings, "chars": len(plain),
     }
+
+
+_GALLERY_BLOCK_RE = re.compile(r"(?ms)^[ \t]*:::gallery[ \t]*\n(.*?)^[ \t]*:::[ \t]*$")
+_GALLERY_IMG_RE = re.compile(r"!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\s*\)")
+_RAW_IMG_RE = re.compile(r"<img[^>]+src=[\"']([^\"']+)[\"'][^>]*>", re.I)
+
+
+def _extract_galleries(src):
+    """抽出 :::gallery ... ::: 图组块，返回 (galleries, 替换为占位段落的文本)。
+
+    图组块内每行一个 Markdown 图片（或 <img>）；输出为 2 列内联样式表格（公众号兼容）。
+    """
+    galleries = []
+
+    def _repl(m):
+        body = m.group(1) or ""
+        items = []
+        for im in _GALLERY_IMG_RE.finditer(body):
+            items.append({"alt": im.group(1).strip(), "src": im.group(2).strip()})
+        if not items:
+            for im in _RAW_IMG_RE.finditer(body):
+                items.append({"alt": "", "src": im.group(1).strip()})
+        token = "WTGALLERYTOKEN%dEND" % len(galleries)
+        galleries.append(items)
+        return "\n\n" + token + "\n\n"
+
+    out = _GALLERY_BLOCK_RE.sub(_repl, str(src or ""))
+    return galleries, out
+
+
+def _safe_img_src(src):
+    s = str(src or "").strip()
+    low = s.lower()
+    if low.startswith(("javascript:", "vbscript:", "data:text")):
+        return ""
+    return s
+
+
+def _gallery_html(items, th):
+    if not items:
+        return ""
+    pal = th.get("palette") or {}
+    muted = pal.get("muted") or "#666666"
+    radius = (th.get("spec") or {}).get("radius") or "8px"
+    cell_style = _kv(width="50%", padding="4px", vertical_align="top")
+    img_style = _kv(width="100%", display="block", border_radius=radius, margin="0")
+    cap_style = _kv(margin="4px 0 0", font_size="12px", line_height="1.5", color=muted, text_align="center")
+    rows = []
+    for i in range(0, len(items), 2):
+        pair = items[i:i + 2]
+        tds = []
+        for it in pair:
+            src = _safe_img_src(it.get("src"))
+            alt = html_mod.escape(str(it.get("alt") or ""), quote=True)
+            if not src:
+                continue
+            img = '<img src="%s" alt="%s" style="%s">' % (
+                html_mod.escape(src, quote=True), alt, _attr_style(img_style))
+            cap = ('<p style="%s">%s</p>' % (_attr_style(cap_style),
+                                             html_mod.escape(str(it.get("alt") or "")))) if it.get("alt") else ""
+            tds.append('<td style="%s">%s%s</td>' % (_attr_style(cell_style), img, cap))
+        if len(tds) == 1:
+            tds.append('<td style="%s"></td>' % _attr_style(cell_style))
+        rows.append("<tr>" + "".join(tds) + "</tr>")
+    if not rows:
+        return ""
+    return ('<section style="%s"><table style="%s">%s</table></section>' % (
+        _attr_style(_kv(margin="14px 0", width="100%")),
+        _attr_style(_kv(width="100%", border_collapse="collapse")),
+        "".join(rows)))
+
+
+def _follow_html(text, th):
+    pal = th.get("palette") or {}
+    accent = pal.get("accent") or "#2f6fed"
+    bg = pal.get("bg") or "#ffffff"
+    text_color = pal.get("text") or "#2c3038"
+    inner = html_mod.escape(str(text or "").strip()).replace("\n", "<br>")
+    return ('<section style="%s"><span style="%s">▲</span> <span style="%s">%s</span></section>' % (
+        _attr_style(_kv(margin="0 0 18px", padding="10px 14px", background=bg,
+                        border="1px solid " + accent, border_radius="8px",
+                        font_size="14px", line_height="1.7", color=text_color)),
+        _attr_style(_kv(color=accent, font_weight="bold")),
+        _attr_style(_kv(color=text_color)), inner))
+
+
+def _footer_html(text, th):
+    pal = th.get("palette") or {}
+    accent = pal.get("accent") or "#2f6fed"
+    muted = pal.get("muted") or "#666666"
+    inner = html_mod.escape(str(text or "").strip()).replace("\n", "<br>")
+    return ('<section style="%s"><p style="%s">%s</p></section>' % (
+        _attr_style(_kv(margin="24px 0 4px", padding="12px 14px", background="#f8fafc",
+                        border_left="3px solid " + accent, border_radius="6px")),
+        _attr_style(_kv(margin="0", font_size="13px", line_height="1.75", color=muted)), inner))
+
+
+def _toc_html(outline, th, title="目录"):
+    if not outline:
+        return ""
+    pal = th.get("palette") or {}
+    accent = pal.get("accent") or "#2f6fed"
+    text = pal.get("text") or "#2c3038"
+    lines = []
+    for i, it in enumerate(outline, start=1):
+        lvl = int(it.get("level") or 2)
+        indent = "" if lvl <= 2 else ("&nbsp;" * (2 * min(3, lvl - 2)))
+        lines.append('<p style="%s">%s%s%d. %s</p>' % (
+            _attr_style(_kv(margin="0 0 4px", font_size="14px", line_height="1.7", color=text)),
+            indent, "", i, html_mod.escape(str(it.get("text") or ""))))
+    return ('<section style="%s"><p style="%s">%s</p>%s</section>' % (
+        _attr_style(_kv(margin="0 0 20px", padding="12px 14px", background="#f8fafc",
+                        border="1px solid #e3e8ef", border_radius="8px")),
+        _attr_style(_kv(margin="0 0 8px", font_size="15px", font_weight="bold", color=accent)),
+        html_mod.escape(title), "".join(lines)))
 
 
 def strip_leading_title(md, title):
@@ -516,7 +744,17 @@ def render_article(article, theme=None, settings=None, strip_title=True):
         content = strip_leading_title(content, title)
     # 显式 theme > 文章自身主题 > 全局默认主题；文章主题永远优先于默认主题
     tid = theme or article.get("theme") or (settings or {}).get("default_theme") or DEFAULT_THEME
-    return render_markdown(content, tid)
+    comp = article.get("components") if isinstance(article.get("components"), dict) else {}
+    opts = {}
+    if comp.get("toc"):
+        opts["toc"] = True
+    if comp.get("toc_title"):
+        opts["toc_title"] = str(comp.get("toc_title"))[:30]
+    if comp.get("follow"):
+        opts["follow"] = str(comp.get("follow"))[:300]
+    if comp.get("footer"):
+        opts["footer"] = str(comp.get("footer"))[:300]
+    return render_markdown(content, tid, opts or None)
 
 
 def local_image_srcs(md):
