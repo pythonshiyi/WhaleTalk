@@ -11,12 +11,16 @@ const COMP = path.join(SRC, "components");
 const read = (f) => fs.readFileSync(path.join(COMP, f), "utf8");
 
 describe("功能入口接通", () => {
-  it("任务记录：详情 / 重跑 / 运行中 / 搜索", () => {
+  it("任务记录：详情 / 重跑 / 运行中 / 搜索 / 管理动作", () => {
     const t = read("TasksPage.jsx");
-    for (const kw of ["jobDetail", "runningJobs", "onRetry", "search", "error_preview", "JobRow"]) {
+    for (const kw of ["jobDetail", "runningJobs", "onRetry", "search", "error_preview", "JobRow",
+      "manageJobs", "favorite", "pinned", "ignored", "deleted", "restore", "ToastContext"]) {
       assert.ok(t.includes(kw), `TasksPage 应接入 ${kw}`);
     }
-    assert.ok(read("Pages.jsx").includes("onRetry={(job) => onApply?.(job.user_text)}"), "工作台应把重跑接到输入框");
+    const apiJs = fs.readFileSync(path.join(SRC, "api.js"), "utf8");
+    assert.ok(apiJs.includes("/v1/jobs/manage") && apiJs.includes("export async function manageJobs"), "api.js 应封装任务记录管理接口");
+    assert.ok(read("WorkbenchPage.jsx").includes("onRetry={(job) => onApply?.(job.user_text)}"), "工作台应把重跑接到输入框");
+    assert.ok(read("WorkbenchPage.jsx").includes('setTab("schedules")') && read("WorkbenchPage.jsx").includes("SchedulesPanel"), "计划任务应独立成工作台页签");
   });
 
   it("能力包：安装 / 重载 / 卸载 / 重置熔断", () => {
@@ -67,7 +71,7 @@ describe("功能入口接通", () => {
   });
 
   it("定时任务：启停 / 立即运行 / 上次结果", () => {
-    const t = read("Pages.jsx");
+    const t = read("WorkbenchPage.jsx");
     assert.ok(t.includes("runSchedule"), "应接入 runSchedule");
     assert.ok(t.includes("last_status") && t.includes("立即运行"), "应显示运行状态并支持立即运行");
   });

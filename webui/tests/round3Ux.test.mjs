@@ -77,7 +77,7 @@ describe("可访问性与统一覆盖层动效", () => {
     assert.ok(taskCenter.includes("setInterval(() => { onRefresh(); }, 5000)"));
     assert.ok(taskCenter.includes('role="dialog"'));
     assert.ok(taskCenter.includes("aria-live"));
-    assert.ok(pages.includes("usePoll(refresh, 15000)"));
+    assert.ok(read("components/WorkbenchPage.jsx").includes("usePoll(refresh, 15000)"));
   });
 
   it("设置页 API Key 支持显隐切换", () => {

@@ -616,6 +616,7 @@ export default function App() {
                         <P
                           tab={workbenchTab}
                           onTab={setWorkbenchTab}
+                          onOpenChat={() => runPageChange("chat")}
                           onApply={(text) => {
                             runPageChange("chat", () => { setApplyPrompt(text); });
                           }}

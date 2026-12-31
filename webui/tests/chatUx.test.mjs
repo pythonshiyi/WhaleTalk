@@ -104,8 +104,8 @@ test("关键 UI 接线存在：侧栏折叠 / 安全速览 / 主题 / 首启 / �
   assert.ok(settings.includes("最近使用") && settings.includes("whaletalk.settings.recent"));
   const first = read("src/components/FirstRunPage.jsx");
   assert.ok(first.includes("applyReadyPreset") && first.includes("从最近备份恢复"));
-  const pages = read("src/components/Pages.jsx");
-  assert.ok(pages.includes("showAllArtifacts") && pages.includes("wb-budget-bar") && pages.includes("wb-art-toggle"));
+  const workbench = read("src/components/WorkbenchPage.jsx");
+  assert.ok(workbench.includes("showAllArtifacts") && workbench.includes("wbx-kpi-bar") && workbench.includes("显示全部"));
   const html = read("index.html");
   assert.ok(html.includes("viewport-fit=cover") && html.includes("prefers-color-scheme: light"));
   const css = read("src/app.css");

@@ -249,49 +249,251 @@ def _day_files():
     return [os.path.join(_DIR, n) for n in names]
 
 
-def list_jobs(limit=50, session_id="", status=""):
-    """按时间倒序返回作业（跨天）。limit 有上限，避免把整年记录读进内存。"""
-    want_status = str(status or "").strip()
-    want_sid = str(session_id or "").strip()
-    lim = max(1, min(int(limit or 50), 500))
+# ── 任务记录管理（收藏 / 置顶 / 忽略 / 删除）─────────────────
+# JSONL 记录保持只追加（不改写历史），管理元数据放独立侧车 `_meta.json`；
+# 读取时合并为 favorite / pinned / ignored / deleted 字段，删除为软删除可恢复。
+_META_FILE = "_meta.json"
+_JOB_FLAGS = ("favorite", "pinned", "ignored", "deleted")
+_JOB_VIEWS = ("", "all", "pinned", "favorite", "ignored", "deleted")
+_JOB_ACTIONS = {
+    "pin": {"pinned": True},
+    "unpin": {"pinned": False},
+    "favorite": {"favorite": True},
+    "unfavorite": {"favorite": False},
+    "ignore": {"ignored": True},
+    "unignore": {"ignored": False},
+    "delete": {"deleted": True},
+    "restore": {"deleted": False},
+}
+
+
+def _meta_path():
+    return os.path.join(_DIR, _META_FILE) if _DIR else ""
+
+
+def _read_meta():
+    path = _meta_path()
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return {}
+        return {str(k): dict(v) for k, v in data.items() if isinstance(v, dict)}
+    except Exception:  # noqa: BLE001 侧车缺失/损坏按无管理标记处理
+        return {}
+
+
+def _write_meta(meta):
+    path = _meta_path()
+    if not path:
+        return False
+    try:
+        os.makedirs(_DIR, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, path)
+        return True
+    except Exception:  # noqa: BLE001 元数据写失败不影响历史记录读取
+        return False
+
+
+def load_meta():
+    """读取全部任务记录管理标记（id → 标记字典）。"""
+    with _lock():
+        return _read_meta()
+
+
+def _decorate(rec, meta):
+    out = dict(rec)
+    m = meta.get(str(rec.get("id") or ""), {}) if isinstance(meta, dict) else {}
+    for key in _JOB_FLAGS:
+        out[key] = bool(m.get(key))
+    if m.get("deleted_at"):
+        out["deleted_at"] = m.get("deleted_at")
+    if m.get("updated_at"):
+        out["managed_at"] = m.get("updated_at")
+    return out
+
+
+def _norm_ids(ids):
+    if isinstance(ids, str):
+        ids = [ids]
     out = []
+    for item in ids or []:
+        s = str(item or "").strip()
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def manage_jobs(ids, action):
+    """对任务记录执行管理动作；返回更新后的 id 列表，非法 action 返回 None。
+
+    action: pin / unpin / favorite / unfavorite / ignore / unignore / delete / restore
+    """
+    act = str(action or "").strip().lower()
+    flags = _JOB_ACTIONS.get(act)
+    if flags is None:
+        return None
+    id_list = _norm_ids(ids)
+    if not id_list or not _DIR:
+        return []
+    now_s = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+    with _lock():
+        meta = _read_meta()
+        for jid in id_list:
+            entry = dict(meta.get(jid) or {})
+            for key, val in flags.items():
+                if val:
+                    entry[key] = True
+                    if key == "deleted":
+                        entry["deleted_at"] = now_s
+                else:
+                    entry.pop(key, None)
+                    if key == "deleted":
+                        entry.pop("deleted_at", None)
+            if any(entry.get(k) for k in _JOB_FLAGS):
+                entry["updated_at"] = now_s
+                meta[jid] = entry
+            else:
+                meta.pop(jid, None)
+        ok = _write_meta(meta)
+    return id_list if ok else []
+
+
+def _match_view(item, view):
+    deleted = bool(item.get("deleted"))
+    ignored = bool(item.get("ignored"))
+    if view == "deleted":
+        return deleted
+    if deleted:
+        return False
+    if view == "ignored":
+        return ignored
+    if ignored:
+        return False
+    if view == "pinned":
+        return bool(item.get("pinned"))
+    if view == "favorite":
+        return bool(item.get("favorite"))
+    return True
+
+
+def _search_blob(item):
+    tools = " ".join(str(s.get("tool") or "") for s in (item.get("steps") or []) if isinstance(s, dict))
+    return f"{item.get('user_text') or ''} {item.get('error') or ''} {item.get('id') or ''} {item.get('session_id') or ''} {tools}".lower()
+
+
+def _finalize_jobs(rows, meta, view="", q="", limit=50):
+    v = str(view or "").strip().lower()
+    if v not in _JOB_VIEWS:
+        v = ""
+    if v == "all":
+        v = ""
+    needle = str(q or "").strip().lower()
+    out = []
+    for rec in rows or []:
+        if not isinstance(rec, dict):
+            continue
+        item = _decorate(rec, meta)
+        if not _match_view(item, v):
+            continue
+        if needle and needle not in _search_blob(item):
+            continue
+        out.append(item)
+    out.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
+    out.sort(key=lambda r: bool(r.get("pinned")), reverse=True)
+    lim = max(1, min(int(limit or 50), 500))
+    return out[:lim]
+
+
+def _all_records():
+    rows = []
     for path in _day_files():
-        for rec in _read_file(path):
-            if not isinstance(rec, dict):
-                continue
-            if want_sid and str(rec.get("session_id") or "") != want_sid:
-                continue
-            if want_status and str(rec.get("status") or "") != want_status:
-                continue
-            out.append(rec)
-        if len(out) >= lim:
-            break
-    if not out:
+        rows.extend(r for r in _read_file(path) if isinstance(r, dict))
+    if not rows:
         try:
             import storage as _storage
             if _storage.is_configured():
-                out = _storage.list_jobs(limit=lim, session_id=want_sid, status=want_status)
+                rows = _storage.list_jobs(limit=100000)
         except Exception:  # silent-except: SQLite 回落读取失败按空列表处理
             pass
-    out.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
-    return out[:lim]
+    return rows
+
+
+def _filter_scope(rows, session_id="", status=""):
+    want_status = str(status or "").strip()
+    want_sid = str(session_id or "").strip()
+    out = []
+    for rec in rows or []:
+        if not isinstance(rec, dict):
+            continue
+        if want_sid and str(rec.get("session_id") or "") != want_sid:
+            continue
+        if want_status and str(rec.get("status") or "") != want_status:
+            continue
+        out.append(rec)
+    return out
+
+
+def list_jobs(limit=50, session_id="", status="", view="", q=""):
+    """返回任务记录（跨天，置顶优先、其余按时间倒序）。
+
+    view："" / all（默认，隐藏已忽略/已删除）、pinned、favorite、ignored、deleted。
+    """
+    v = str(view or "").strip().lower()
+    if v not in _JOB_VIEWS:
+        v = ""
+    meta = load_meta()
+    rows = _filter_scope(_all_records(), session_id=session_id, status=status)
+    return _finalize_jobs(rows, meta, view=v, q=q, limit=limit)
+
+
+def job_counts(session_id="", status=""):
+    """各视图计数（跨全部记录，不受分页 limit 影响）。"""
+    meta = load_meta()
+    rows = _filter_scope(_all_records(), session_id=session_id, status=status)
+    counts = {"all": 0, "favorite": 0, "pinned": 0, "ignored": 0, "deleted": 0}
+    for rec in rows:
+        item = _decorate(rec, meta)
+        if item.get("deleted"):
+            counts["deleted"] += 1
+        elif item.get("ignored"):
+            counts["ignored"] += 1
+        else:
+            counts["all"] += 1
+            if item.get("favorite"):
+                counts["favorite"] += 1
+            if item.get("pinned"):
+                counts["pinned"] += 1
+    return counts
 
 
 def get_job(job_id):
     want = str(job_id or "").strip()
     if not want:
         return None
+    rec = None
     for path in _day_files():
-        for rec in _read_file(path):
-            if isinstance(rec, dict) and str(rec.get("id") or "") == want:
-                return rec
-    try:
-        import storage as _storage
-        if _storage.is_configured():
-            return _storage.get_job(want)
-    except Exception:  # silent-except: SQLite 回落读取失败按未找到处理
-        pass
-    return None
+        for item in _read_file(path):
+            if isinstance(item, dict) and str(item.get("id") or "") == want:
+                rec = item
+                break
+        if rec is not None:
+            break
+    if rec is None:
+        try:
+            import storage as _storage
+            if _storage.is_configured():
+                rec = _storage.get_job(want)
+        except Exception:  # silent-except: SQLite 回落读取失败按未找到处理
+            rec = None
+    if not isinstance(rec, dict):
+        return None
+    return _decorate(rec, load_meta())
 
 
 def summary(records):

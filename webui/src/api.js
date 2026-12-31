@@ -978,15 +978,27 @@ export async function getTaskQueue() {
 // ── 任务 / 执行历史 ─────────────────────────────
 /**
  * 执行历史列表。
- * @param {{limit?:number, status?:string, session_id?:string}} [q]
+ * @param {{limit?:number, status?:string, session_id?:string, view?:string, q?:string}} [q]
+ *   view: all（默认，隐藏忽略/删除）| pinned | favorite | ignored | deleted
  */
 export async function jobs(q = {}) {
   const p = new URLSearchParams();
   if (q.limit) p.set("limit", String(q.limit));
   if (q.status) p.set("status", String(q.status));
   if (q.session_id) p.set("session_id", String(q.session_id));
+  if (q.view && q.view !== "all") p.set("view", String(q.view));
+  if (q.q) p.set("q", String(q.q));
   const qs = p.toString();
   return api(`/v1/jobs${qs ? `?${qs}` : ""}`);
+}
+
+/**
+ * 管理任务记录（收藏 / 置顶 / 忽略 / 删除，支持批量）。
+ * @param {{id?:string, ids?:string[], action:"pin"|"unpin"|"favorite"|"unfavorite"|"ignore"|"unignore"|"delete"|"restore"}} body
+ * @returns {Promise<{ok:boolean, updated:number, ids:string[], action:string}>}
+ */
+export async function manageJobs(body) {
+  return api("/v1/jobs/manage", { method: "POST", body: JSON.stringify(body) });
 }
 
 /** 单条执行记录

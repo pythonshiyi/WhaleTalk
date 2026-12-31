@@ -136,3 +136,58 @@ def test_api_jobs_list_detail_trace(tmp_path):
         jobs.set_dir("")
         storage.reset()
         runtime.configure_runtime(orig_rt)
+
+
+def test_api_jobs_manage_views_and_validation(tmp_path):
+    orig_rt = runtime.get_runtime()
+    try:
+        runtime.configure_runtime(base_dir=str(tmp_path), data_dir=str(tmp_path / "data"))
+        storage.reset()
+        _seed_jobs_dir(tmp_path / "logs")
+        code, body = api_jobs.handle_jobs_get("/v1/jobs", safe_int=int)
+        assert code == 200 and body["counts"] == {"all": 2, "favorite": 0, "pinned": 0, "ignored": 0, "deleted": 0}
+
+        # 批量收藏 + 置顶：置顶优先排序
+        code, res = api_jobs.handle_jobs_post("/v1/jobs/manage", {"ids": ["aj1", "aj2"], "action": "favorite"})
+        assert code == 200 and res["ok"] is True and res["updated"] == 2
+        code, res = api_jobs.handle_jobs_post("/v1/jobs/manage", {"id": "aj1", "action": "pin"})
+        assert code == 200 and res["ids"] == ["aj1"]
+        code, body = api_jobs.handle_jobs_get("/v1/jobs", safe_int=int)
+        assert [j["id"] for j in body["jobs"]] == ["aj1", "aj2"]
+        assert body["jobs"][0]["pinned"] is True and body["jobs"][1]["favorite"] is True
+        assert body["counts"]["favorite"] == 2 and body["counts"]["pinned"] == 1
+        code, body = api_jobs.handle_jobs_get("/v1/jobs?view=favorite", safe_int=int)
+        assert [j["id"] for j in body["jobs"]] == ["aj1", "aj2"]
+
+        # 忽略 / 删除 / 恢复
+        api_jobs.handle_jobs_post("/v1/jobs/manage", {"id": "aj1", "action": "ignore"})
+        api_jobs.handle_jobs_post("/v1/jobs/manage", {"ids": ["aj2"], "action": "delete"})
+        code, body = api_jobs.handle_jobs_get("/v1/jobs", safe_int=int)
+        assert body["jobs"] == [] and body["counts"] == {"all": 0, "favorite": 0, "pinned": 0, "ignored": 1, "deleted": 1}
+        code, body = api_jobs.handle_jobs_get("/v1/jobs?view=ignored", safe_int=int)
+        assert [j["id"] for j in body["jobs"]] == ["aj1"]
+        code, body = api_jobs.handle_jobs_get("/v1/jobs?view=deleted", safe_int=int)
+        assert [j["id"] for j in body["jobs"]] == ["aj2"]
+        code, body = api_jobs.handle_jobs_get("/v1/jobs/aj2", safe_int=int)
+        assert code == 200 and body["deleted"] is True
+        code, body = api_jobs.handle_jobs_get("/v1/jobs/aj2/trace", safe_int=int)
+        assert code == 200 and body["deleted"] is True
+
+        # 搜索参数
+        code, body = api_jobs.handle_jobs_get("/v1/jobs?view=deleted&q=aj2", safe_int=int)
+        assert [j["id"] for j in body["jobs"]] == ["aj2"]
+        code, body = api_jobs.handle_jobs_get("/v1/jobs?view=deleted&q=read_file", safe_int=int)
+        assert [j["id"] for j in body["jobs"]] == ["aj2"]
+        code, body = api_jobs.handle_jobs_get("/v1/jobs?view=deleted&q=nomatch", safe_int=int)
+        assert body["jobs"] == []
+
+        # 校验
+        assert api_jobs.handle_jobs_get("/v1/jobs?view=bad", safe_int=int)[0] == 400
+        assert api_jobs.handle_jobs_post("/v1/jobs/manage", {"ids": ["aj1"], "action": "bad"})[0] == 400
+        assert api_jobs.handle_jobs_post("/v1/jobs/manage", {"action": "pin"})[0] == 400
+        assert api_jobs.handle_jobs_post("/v1/jobs/manage", "not-dict")[0] == 400
+        assert api_jobs.handle_jobs_post("/v1/other", {"id": "aj1", "action": "pin"})[0] == 404
+    finally:
+        jobs.set_dir("")
+        storage.reset()
+        runtime.configure_runtime(orig_rt)

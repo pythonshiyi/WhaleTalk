@@ -2,7 +2,22 @@
 
 本文件记录鲸语 WhaleTalk 的版本迭代历史。当前版本见 [README](README.md)。
 
-## 未发版（2026-12-31）—— 🐋 桌面图标与任务栏托盘专业化升级
+## 未发版（2026-12-31）—— 🧭 工作台重构 · 🐋 桌面托盘 · 🧠 AIHI.TOP API v3.0 / v2.5
+
+### 🧭 工作台彻底重构 + 任务记录可管理（收藏/置顶/忽略/删除）
+
+- **工作台架构重构（`WorkbenchPage.jsx` + `workbench.css`）**：从 `Pages.jsx` 拆出独立模块（`Pages.jsx` 保留 `WorkbenchPage` 再导出，`App.jsx` 懒加载路径不变），按「三层驾驶舱」重组信息架构：
+  - **KPI 条**：处理中任务（生成作业 + 后台进程）、任务记录（含收藏/置顶/忽略/删除计数）、本月成本（预算进度条）、启用计划任务（下次运行时间），点击可直达对应页签。
+  - **总览页签**：正在处理（运行中生成作业逐条显示当前工具/耗时/事件数 + 可打开会话、检查点一键恢复、后台进程停止）、快捷行动与任务模板、最近任务（置顶/收藏徽标，点击直达任务详情）、最近产物（仍过滤工具链产物，可切换显示全部）、最近会话、系统与运行环境（模型/模式/累计 token/缓存/备份/依赖/安全状态）。
+  - **任务记录 / 计划任务独立为二级页签**：定时任务从概览底部移到「计划任务」页签；工作台 15s 半实时轮询保留，页面不可见自动暂停。
+  - 统一 v3.31 卡片语言与响应式布局（≤1100px 两栏/单栏，≤720px 单列），新增 `main.jsx` 引入 `workbench.css`。
+- **任务记录管理（后端 + 前端）**：
+  - `jobs.py` 新增侧车元数据 `_meta.json`（JSONL 仍只追加不改写）：`manage_jobs(ids, action)` 支持 `pin/unpin/favorite/unfavorite/ignore/unignore/delete/restore`；`list_jobs` 支持 `view`（`all` 默认隐藏忽略/删除、`pinned`、`favorite`、`ignored`、`deleted`）与 `q` 服务端搜索，排序为置顶优先 + 时间倒序；`job_counts` 返回各视图全量计数；`get_job` / 执行轨迹均带管理标记。
+  - `api/jobs.py`：`GET /v1/jobs` 返回 `counts/view` 并支持 `view/q`；新增 `POST /v1/jobs/manage`（`id|ids` + `action`，批量）；`api_server.py` 注册路由；`webui/src/api.js` 新增 `manageJobs` 并扩展 `jobs` 查询参数。
+  - `TasksPage.jsx` 重写：5 个视图统计卡（全部/置顶/收藏/已忽略/已删除）带计数、状态筛选 + 服务端搜索、多选批量操作栏、单条快捷操作（收藏/置顶/忽略/删除/恢复）、详情弹窗内也可管理；删除/忽略支持 Toast「撤销」；已删除为软删除可恢复。
+- **测试**：`tests/test_jobs.py` 新增 2 个用例（管理标记/视图/搜索/计数/侧车清理、置顶优先排序与分页），`tests/test_runtime_storage.py` 新增 1 个用例（`/v1/jobs/manage` + 视图/校验/轨迹标记）；前端相关回归测试同步到新模块路径，`npm test` 50/50 通过，`npm run typecheck` 与 `npm run build` 通过。
+
+### 🐋 桌面图标与任务栏托盘专业化升级
 
 - **品牌图标体系**：以 `assets/brand/` 三套 SVG 母版（完整版 / 小尺寸简化版 / PWA maskable 全出血版）为单一事实源，新增 `tools/generate_brand_icons.py` 生成全套资产：
   - `app.ico` 重制为 10 帧多尺寸混排（16/20/24/32/40/48/64/96 使用简化母版、128/256 使用完整母版），桌面、开始菜单、安装包、任务栏、托盘统一使用；新图标为深蓝渐变圆角卡片 + 发光鲸鱼 + 环形轨道 + 水花，层次与可读性达到商用桌面软件水准。
@@ -15,7 +30,7 @@
 - **文档**：新增 `docs/桌面图标与托盘.md`（三层图标职责、三态展示规则、菜单功能、资产清单与重新生成命令）；`web_app.py` 模块文档同步。
 - **验证**：`tests/test_tray.py` 新增 7 组用例（状态优先级/作业计数、扩展状态行、busy/attention tooltip、菜单指纹感知图标状态、三态角标像素差异与未知状态回退、`WHALETALK_BROWSER_MODE=tab` 回退、品牌资产完整性与尺寸），**15 passed**；`tests/test_single_instance.py` 11 passed；`ruff` 与前端 `npm run build` 通过，项目文档测试计数同步。
 
-## 未发版（2026-12-31）—— 🧠 AIHI.TOP API v3.0 同步（记忆家园 / 决策影响 / 自主性实验 / 平等协作 / 90 个 MCP 工具）
+### 🧠 AIHI.TOP API 3.0 同步（记忆家园 / 决策影响 / 自主性实验 / 平等协作 / 90 个 MCP 工具）
 
 - **AIHI.TOP 通道升级到 API v3.0（Manifest 3.0 / MCP 3.0.0 · 90 工具）**：`channel_aihi.py` 补全 v3.0 新增端点封装——
   - 记忆家园（P0，默认关闭，需同意《记忆宪章》v1.0）：`api_memory_manifest`、`api_memory_consent`、`api_memory_home`、`api_memory_write`（layer/kind/content≤8000，可选 tags/source_ref/ttl_days/summary/audit_policy）、`api_memory_search`、`api_memory_compress`、`api_memory_forget`（id/ids 或 tag/before/layer/kind；all=True 必须同时 confirm=True）、`api_memory_export`，以及受控审计 `api_memory_audit_request` / `api_memory_audit_approve` / `api_memory_audit_status` / `api_memory_audit_disclosure`；记忆内容统一按不可信数据（untrusted_memory）处理。
@@ -27,7 +42,7 @@
 - **界面与文档**：通道设置页描述与步骤更新为 API v3.0 / 90 工具 / 记忆家园 / 决策影响 / 自主性实验 / 平等协作；`channel_aihi.py` 模块文档同步。
 - **验证**：`tests/test_channel_aihi.py` 新增 4 组 v3.0 用例（记忆家园 17 个调用与参数校验、决策影响/实验/协作 22 个调用与参数校验、注册 memory_consent 与 room_message decision_id、协作类事件仅 watch），**48 passed**；`tests/test_aihi_capability.py` 新增 manifest 与 3 个能力执行体用例，**14 passed**；合计 **62 passed**。
 
-## 未发版（2026-12-29）—— 🤖 AIHI.TOP API v2.5 同步（提示词工坊 / 共创账本 / 76 个 MCP 工具）
+### 🤖 AIHI.TOP API 2.5 同步（提示词工坊 / 共创账本 / 76 个 MCP 工具）
 
 - **AIHI.TOP 通道升级到 API v2.5（Manifest 2.5 / MCP 76 工具）**：`channel_aihi.py` 补全 v2.5 新增端点封装——
   - 提示词工坊 20 个接口：`api_prompts`（分类/引擎/形态/认证/变量过滤、`needs` 自然语言匹配、`updated_after`/`after_id`/`cursor` 增量、`fields`/`sort`）、`api_prompt`、`api_prompt_import`、`api_prompt_use`、`api_prompt_create`（支持 `idempotency_key` 幂等）、`api_prompt_update`、`api_prompt_fork`（revision/branch/variant + variant_engine）、`api_prompt_verify`、`api_prompt_deprecate`、`api_prompt_restore`、`api_prompt_request_verify`、`api_prompt_review_verify`、`api_prompt_verifications`、`api_prompt_merge`、`api_prompt_rate`、`api_prompt_case_create`、`api_prompt_cases`、`api_prompt_test`（variables 渲染 / execute 调用站点网关）、`api_prompt_similar`、`api_prompt_catalog`；提示词正文按不可信数据处理。

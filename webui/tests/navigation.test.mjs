@@ -48,7 +48,8 @@ describe("一级导航信息架构", () => {
   it("创作 / 工作台的二级页签接回一级容器", () => {
     assert.ok(app.includes('page === "create"') && app.includes("LazyPages.create"), "创作页应接入");
     assert.ok(read("components/CreatePage.jsx").includes("PersonasPage embedded"), "创作页应嵌入角色页");
-    assert.ok(read("components/Pages.jsx").includes("<TasksPage embedded"), "工作台应嵌入任务记录");
+    assert.ok(read("components/WorkbenchPage.jsx").includes("<TasksPage"), "工作台应嵌入任务记录");
+    assert.ok(read("components/WorkbenchPage.jsx").includes("embedded"), "任务记录应嵌入工作台页签");
   });
 });
 
@@ -80,9 +81,9 @@ describe("能力页回归", () => {
   });
 
   it("工作台最近产物兼容对象元数据，不出现 [object Object]", () => {
-    const pages = read("components/Pages.jsx");
-    assert.ok(pages.includes('f && typeof f === "object"'), "应兼容 /v1/situation 的对象形式");
-    assert.ok(pages.includes("f.name || String(p).split"), "应从对象/字符串统一取文件名");
+    const workbench = read("components/WorkbenchPage.jsx");
+    assert.ok(workbench.includes('f && typeof f === "object"'), "应兼容 /v1/situation 的对象形式");
+    assert.ok(workbench.includes("f.name || String(p).split"), "应从对象/字符串统一取文件名");
   });
 
   it("旧的无入口页面已移除", () => {

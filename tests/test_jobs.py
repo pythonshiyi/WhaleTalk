@@ -176,3 +176,90 @@ def test_summary_counts_failures():
         {"status": "done", "duration_s": 2.5, "failed_count": 1},
     ])
     assert s == {"count": 3, "failed": 2, "seconds": 17.5}
+
+
+# ── 任务记录管理：收藏 / 置顶 / 忽略 / 删除（侧车元数据，不改写 JSONL）──
+
+def _seed_managed():
+    jobs.append_record({"id": "j1", "session_id": "s1", "status": "done", "started_at": "2026-10-19 10:00:00",
+                        "user_text": "整理资料", "steps": [{"tool": "read_file"}]})
+    jobs.append_record({"id": "j2", "session_id": "s1", "status": "error", "started_at": "2026-10-19 10:05:00",
+                        "user_text": "写评测", "error": "超时"})
+    jobs.append_record({"id": "j3", "session_id": "s2", "status": "done", "started_at": "2026-10-19 10:10:00",
+                        "user_text": "搜索新闻", "steps": [{"tool": "web_search"}]})
+
+
+def test_manage_flags_and_views():
+    _seed_managed()
+    raw_before = jobs._today_path() and open(jobs._today_path(), encoding="utf-8").read()
+    assert jobs.manage_jobs("j1", "favorite") == ["j1"]
+    assert jobs.manage_jobs(["j2", "j3"], "pin") == ["j2", "j3"]
+    assert jobs.manage_jobs("j3", "ignore") == ["j3"]
+    assert jobs.manage_jobs("j2", "delete") == ["j2"]
+    assert jobs.manage_jobs(["j1"], "bogus") is None
+
+    # JSONL 只追加：管理标记写侧车，不改写历史记录
+    assert open(jobs._today_path(), encoding="utf-8").read() == raw_before
+    meta = jobs.load_meta()
+    assert meta["j1"]["favorite"] is True
+    assert meta["j2"]["pinned"] is True and meta["j2"]["deleted"] is True
+    assert meta["j3"]["pinned"] is True and meta["j3"]["ignored"] is True
+
+    # 默认列表隐藏已忽略和已删除
+    rows = jobs.list_jobs()
+    assert [r["id"] for r in rows] == ["j1"]
+    assert rows[0]["favorite"] is True and rows[0]["pinned"] is False
+
+    # 各视图：置顶/收藏视图与默认一致，排除已忽略/已删除
+    assert [r["id"] for r in jobs.list_jobs(view="favorite")] == ["j1"]
+    assert [r["id"] for r in jobs.list_jobs(view="pinned")] == []
+    assert [r["id"] for r in jobs.list_jobs(view="ignored")] == ["j3"]
+    deleted = jobs.list_jobs(view="deleted")
+    assert [r["id"] for r in deleted] == ["j2"]
+    assert deleted[0]["deleted"] is True and deleted[0]["deleted_at"]
+
+    # 状态/会话过滤与视图叠加
+    assert [r["id"] for r in jobs.list_jobs(status="error")] == []
+    assert [r["id"] for r in jobs.list_jobs(status="error", view="deleted")] == ["j2"]
+    assert [r["id"] for r in jobs.list_jobs(session_id="s2")] == []
+
+    # 搜索（服务端过滤）：任务文本 / 工具名 / 错误
+    assert [r["id"] for r in jobs.list_jobs(q="整理")] == ["j1"]
+    assert [r["id"] for r in jobs.list_jobs(q="web_search")] == []
+    assert [r["id"] for r in jobs.list_jobs(q="web_search", view="ignored")] == ["j3"]
+    assert [r["id"] for r in jobs.list_jobs(q="超时", view="deleted")] == ["j2"]
+
+    # 计数不受分页影响
+    assert jobs.job_counts() == {"all": 1, "favorite": 1, "pinned": 0, "ignored": 1, "deleted": 1}
+
+    # 详情带管理标记
+    detail = jobs.get_job("j1")
+    assert detail["favorite"] is True and detail["pinned"] is False
+    assert jobs.get_job("j3")["ignored"] is True
+
+    # 恢复/取消忽略后重新进入默认列表：置顶优先，其余按时间倒序
+    jobs.manage_jobs("j2", "restore")
+    jobs.manage_jobs("j3", "unignore")
+    rows = jobs.list_jobs()
+    assert [r["id"] for r in rows] == ["j3", "j2", "j1"]
+    assert jobs.get_job("j2")["deleted"] is False
+    assert [r["id"] for r in jobs.list_jobs(view="pinned")] == ["j3", "j2"]
+
+    # 取消标记：全部取消后侧车条目清理
+    jobs.manage_jobs("j1", "unfavorite")
+    jobs.manage_jobs("j2", "unpin")
+    jobs.manage_jobs("j3", "unpin")
+    assert jobs.load_meta() == {}
+    assert [r["id"] for r in jobs.list_jobs()] == ["j3", "j2", "j1"], "全部恢复后按时间倒序"
+
+
+def test_manage_pinned_first_then_time_and_limit():
+    _seed_managed()
+    jobs.manage_jobs("j1", "pin")
+    rows = jobs.list_jobs()
+    assert [r["id"] for r in rows] == ["j1", "j3", "j2"], "置顶优先，其余按时间倒序"
+    assert [r["id"] for r in jobs.list_jobs(limit=1)] == ["j1"]
+    jobs.manage_jobs("j2", "delete")
+    rows = jobs.list_jobs(limit=1)
+    assert [r["id"] for r in rows] == ["j1"]
+    assert jobs.job_counts()["deleted"] == 1

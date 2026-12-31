@@ -1,0 +1,315 @@
+/* ═══ 工作台重构（驾驶舱）与任务记录管理 ═══════════════════════════════
+   独立于旧 app.css 的 wb-* / job-* 遗留样式；只复用主题 token 与基础按钮。 */
+
+.wbx-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-4); flex-wrap: wrap; }
+.wbx-head-summary { color: var(--text-3); font-size: var(--fs-xs); }
+.wbx-head-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.wbx-tab-badge {
+  margin-left: 6px; min-width: 18px; height: 18px; padding: 0 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: var(--r-full); background: var(--brand-soft); color: var(--brand-strong);
+  font-size: var(--fs-2xs); font-variant-numeric: tabular-nums;
+}
+
+/* ── KPI 条 ── */
+.wbx-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-3); margin-bottom: var(--sp-4); }
+.wbx-kpi {
+  display: flex; align-items: flex-start; gap: var(--sp-3); min-width: 0;
+  padding: var(--sp-4); text-align: left; color: inherit; font: inherit;
+  background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1); cursor: default;
+  transition: border-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+button.wbx-kpi { cursor: pointer; }
+button.wbx-kpi:hover, .wbx-kpi.is-active {
+  border-color: color-mix(in srgb, var(--brand) 42%, var(--border));
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-2);
+}
+.wbx-kpi-ic {
+  width: 38px; height: 38px; flex-shrink: 0; display: grid; place-items: center;
+  border-radius: var(--r-md); background: var(--brand-soft); color: var(--brand-strong);
+}
+.wbx-kpi-ic.is-ok { background: var(--ok-soft); color: var(--ok-text); }
+.wbx-kpi-ic.is-warn { background: var(--warn-soft); color: var(--warn-text); }
+.wbx-kpi-ic.is-ai { background: var(--ai-soft); color: var(--ai); }
+.wbx-kpi-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.wbx-kpi-txt b {
+  font-size: var(--fs-2xl); line-height: 1.15; font-weight: 600; color: var(--text-1);
+  font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.wbx-kpi-txt > span:not(.wbx-kpi-bar) { font-size: var(--fs-sm); color: var(--text-2); }
+.wbx-kpi-txt em {
+  font-style: normal; font-size: var(--fs-2xs); color: var(--text-3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.wbx-kpi-bar { display: block; height: 4px; margin: 2px 0; border-radius: var(--r-full); background: var(--bg-3); overflow: hidden; }
+.wbx-kpi-bar i { display: block; height: 100%; border-radius: inherit; background: var(--brand); }
+
+/* ── 卡片网格 ── */
+.wbx-grid { display: grid; gap: var(--sp-4); margin-bottom: var(--sp-4); align-items: start; }
+.wbx-grid-main { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+.wbx-card {
+  min-width: 0; padding: var(--sp-4);
+  background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1);
+}
+.wbx-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; margin-bottom: var(--sp-3); }
+.wbx-card-title { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); }
+.wbx-count {
+  margin-left: 2px; padding: 1px 7px; border-radius: var(--r-full);
+  border: 1px solid var(--border); background: var(--bg-2); color: var(--text-3);
+  font-size: var(--fs-2xs); font-weight: 500; font-variant-numeric: tabular-nums;
+}
+.wbx-note { margin-top: var(--sp-2); font-size: var(--fs-2xs); color: var(--text-3); line-height: 1.6; }
+.wbx-subtitle { display: flex; align-items: center; gap: 5px; margin: var(--sp-4) 0 var(--sp-2); font-size: var(--fs-xs); font-weight: 600; color: var(--text-3); }
+
+/* ── 正在处理 ── */
+.wbx-run-list { display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.wbx-run-item {
+  display: flex; align-items: center; gap: var(--sp-3); padding: 10px var(--sp-3);
+  border: 1px solid color-mix(in srgb, var(--brand) 30%, var(--border));
+  border-radius: var(--r-md); background: color-mix(in srgb, var(--brand) 6%, var(--bg-1));
+}
+.wbx-run-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.wbx-run-main b { font-size: var(--fs-sm); color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wbx-run-main span { font-size: var(--fs-2xs); color: var(--text-3); font-family: var(--font-mono); }
+.wbx-checkpoint {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  padding: var(--sp-3); margin-bottom: var(--sp-3);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border));
+  border-radius: var(--r-md); background: color-mix(in srgb, var(--warn) 7%, var(--bg-1));
+}
+.wbx-checkpoint-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--text-1); }
+.wbx-checkpoint-text { font-size: var(--fs-xs); color: var(--text-2); line-height: 1.6; }
+.wbx-proc-list { display: flex; flex-direction: column; gap: 4px; }
+.wbx-proc-item {
+  display: flex; align-items: center; gap: var(--sp-2); padding: 6px 0;
+  font-size: var(--fs-xs); color: var(--text-2); border-top: 1px solid var(--border);
+}
+.wbx-proc-item b { color: var(--text-1); font-weight: 500; }
+.wbx-proc-state { color: var(--text-3); font-size: var(--fs-2xs); }
+.wbx-proc-item .msg-op { margin-left: auto; }
+.wbx-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
+.wbx-dot.is-off { background: var(--text-3); opacity: .55; }
+
+/* ── 快捷行动 ── */
+.wbx-act-list { display: flex; flex-direction: column; gap: 6px; }
+.wbx-act-row {
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%;
+  padding: 8px 10px; text-align: left; color: inherit; font: inherit; cursor: pointer;
+  border: 1px solid transparent; border-radius: var(--r-md); background: transparent;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.wbx-act-row:hover { background: var(--bg-hover); border-color: var(--border); }
+.wbx-act-ic {
+  width: 28px; height: 28px; flex-shrink: 0; display: grid; place-items: center;
+  border-radius: var(--r-sm); background: var(--brand-soft); color: var(--brand-strong);
+}
+.wbx-act-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.wbx-act-main b { font-size: var(--fs-sm); font-weight: 500; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wbx-act-main span { font-size: var(--fs-2xs); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wbx-act-use { font-size: var(--fs-2xs); color: var(--text-3); font-family: var(--font-mono); }
+.wbx-tpl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.wbx-tpl-card {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  padding: 8px 10px; text-align: left; color: inherit; font: inherit; cursor: pointer;
+  border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg-2);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.wbx-tpl-card:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+.wbx-tpl-card b { font-size: var(--fs-xs); font-weight: 500; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wbx-tpl-card span { font-size: var(--fs-2xs); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── 最近任务 / 产物 / 会话 / 系统 ── */
+.wbx-recent-jobs, .wbx-file-list, .wbx-sess-list { display: flex; flex-direction: column; gap: 4px; }
+.wbx-job-row, .wbx-sess-item {
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%;
+  padding: 8px 10px; text-align: left; color: inherit; font: inherit; cursor: pointer;
+  border: 1px solid transparent; border-radius: var(--r-md); background: transparent;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.wbx-job-row:hover, .wbx-sess-item:hover { background: var(--bg-hover); border-color: var(--border); }
+.wbx-job-row.is-pinned { border-left: 2px solid var(--brand); }
+.wbx-job-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.wbx-job-main b { font-size: var(--fs-sm); font-weight: 500; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wbx-job-main span { font-size: var(--fs-2xs); color: var(--text-3); font-family: var(--font-mono); }
+.wbx-job-flags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.wbx-flag {
+  display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: var(--r-full);
+  font-size: var(--fs-2xs); line-height: 1.5; white-space: nowrap;
+  background: var(--bg-2); border: 1px solid var(--border); color: var(--text-3);
+}
+.wbx-flag.is-pin { color: var(--brand-strong); border-color: color-mix(in srgb, var(--brand) 35%, var(--border)); background: var(--brand-soft); }
+.wbx-flag.is-fav { color: var(--warn-text); border-color: color-mix(in srgb, var(--warn) 35%, var(--border)); background: var(--warn-soft); }
+.wbx-flag.is-warn { color: var(--warn-text); background: var(--warn-soft); }
+.wbx-file-item { display: flex; align-items: center; gap: var(--sp-2); padding: 7px 4px; border-radius: var(--r-sm); }
+.wbx-file-item:hover { background: var(--bg-hover); }
+.wbx-file-ic { width: 26px; height: 26px; flex-shrink: 0; display: grid; place-items: center; border-radius: var(--r-sm); background: var(--bg-2); color: var(--text-2); }
+.wbx-file-name { flex: 1; min-width: 0; font-size: var(--fs-sm); color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wbx-file-ops { display: flex; gap: 4px; flex-shrink: 0; }
+.wbx-sess-ic { width: 26px; height: 26px; flex-shrink: 0; display: grid; place-items: center; border-radius: var(--r-sm); background: var(--brand-soft); color: var(--brand-strong); }
+.wbx-sess-item b { flex: 1; min-width: 0; font-size: var(--fs-sm); font-weight: 500; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wbx-sess-meta { font-size: var(--fs-2xs); color: var(--text-3); font-family: var(--font-mono); white-space: nowrap; }
+.wbx-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: var(--r-md); overflow: hidden; }
+.wbx-fact { display: flex; flex-direction: column; gap: 2px; padding: 9px 11px; background: var(--bg-1); min-width: 0; }
+.wbx-fact span { font-size: var(--fs-2xs); color: var(--text-3); }
+.wbx-fact b { font-size: var(--fs-sm); font-weight: 500; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── 计划任务页签 ── */
+.wbx-schedules { display: flex; flex-direction: column; gap: var(--sp-4); }
+.wbx-schedules .sched-item { padding: var(--sp-3) 0; border-bottom: 1px solid var(--border); }
+.wbx-schedules .sched-item:last-child { border-bottom: none; }
+.wbx-sched-ops { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+.wbx-sched-ops .msg-op.is-danger { color: var(--danger-text); }
+.wbx-sched-form { margin-top: 0; }
+
+/* ═══ 任务记录管理（TasksPage） ═══════════════════════════════════════ */
+.jobx-page { display: flex; flex-direction: column; gap: var(--sp-3); }
+.jobx-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--sp-2); }
+.jobx-stat {
+  display: flex; align-items: center; gap: var(--sp-2); min-width: 0;
+  padding: 10px var(--sp-3); text-align: left; color: inherit; font: inherit; cursor: pointer;
+  background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--r-md);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+.jobx-stat:hover { background: var(--bg-2); border-color: var(--border-strong); }
+.jobx-stat.is-on {
+  border-color: color-mix(in srgb, var(--brand) 48%, var(--border));
+  background: color-mix(in srgb, var(--brand) 7%, var(--bg-1));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 18%, transparent);
+}
+.jobx-stat-ic {
+  width: 30px; height: 30px; flex-shrink: 0; display: grid; place-items: center;
+  border-radius: var(--r-sm); background: var(--bg-2); color: var(--text-2);
+}
+.jobx-stat.is-on .jobx-stat-ic { background: var(--brand-soft); color: var(--brand-strong); }
+.jobx-stat.is-pinned .jobx-stat-ic { color: var(--brand-strong); }
+.jobx-stat.is-favorite .jobx-stat-ic { color: var(--warn-text); }
+.jobx-stat.is-ignored .jobx-stat-ic { color: var(--text-3); }
+.jobx-stat.is-deleted .jobx-stat-ic { color: var(--danger-text); }
+.jobx-stat-txt { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.jobx-stat-txt b { font-size: var(--fs-lg); line-height: 1.2; font-weight: 600; color: var(--text-1); font-variant-numeric: tabular-nums; }
+.jobx-stat-txt span { font-size: var(--fs-2xs); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.jobx-toolbar { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.jobx-search-wrap {
+  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 220px; max-width: 460px;
+  padding: 0 10px; height: 34px; color: var(--text-3);
+  background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--r-md);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.jobx-search-wrap:focus-within { border-color: var(--brand); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 18%, transparent); }
+.jobx-search { flex: 1; min-width: 0; height: 100%; border: none; outline: none; background: transparent; color: var(--text-1); font: inherit; font-size: var(--fs-sm); }
+.jobx-search::placeholder { color: var(--text-3); }
+.jobx-search-clear { border: none; background: transparent; color: var(--text-3); cursor: pointer; font-size: 16px; line-height: 1; padding: 2px 4px; }
+.jobx-search-clear:hover { color: var(--text-1); }
+.jobx-status-filter { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.jobx-chip {
+  padding: 5px 10px; border-radius: var(--r-full); border: 1px solid var(--border);
+  background: var(--bg-1); color: var(--text-2); font: inherit; font-size: var(--fs-xs);
+  cursor: pointer; transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.jobx-chip:hover { background: var(--bg-hover); color: var(--text-1); }
+.jobx-chip.is-on { background: var(--brand-soft); border-color: color-mix(in srgb, var(--brand) 40%, var(--border)); color: var(--brand-strong); font-weight: 500; }
+.jobx-icon-btn {
+  width: 34px; height: 34px; display: grid; place-items: center; margin-left: auto;
+  border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg-1); color: var(--text-2); cursor: pointer;
+}
+.jobx-icon-btn:hover { background: var(--bg-hover); color: var(--text-1); border-color: var(--border-strong); }
+
+.jobx-bulkbar {
+  display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap;
+  padding: 8px var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--bg-2); font-size: var(--fs-xs); color: var(--text-2);
+}
+.jobx-selectall { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; white-space: nowrap; }
+.jobx-bulk-ops { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.jobx-bulk-btn {
+  display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px;
+  border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-1);
+  color: var(--text-2); font: inherit; font-size: var(--fs-2xs); cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.jobx-bulk-btn:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-strong); color: var(--text-1); }
+.jobx-bulk-btn:disabled { opacity: .5; cursor: not-allowed; }
+.jobx-bulk-btn.is-danger:hover:not(:disabled) { color: var(--danger-text); border-color: var(--danger-text); }
+.jobx-bulk-btn.is-ghost { border-color: transparent; background: transparent; }
+.jobx-bulk-hint { color: var(--text-3); font-size: var(--fs-2xs); }
+
+.jobx-list { gap: 6px; }
+.jobx-row {
+  display: flex; align-items: center; gap: var(--sp-2); min-width: 0;
+  padding: 8px 10px 8px 8px;
+  background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--r-md);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
+}
+.jobx-row:hover { border-color: var(--border-strong); background: var(--bg-2); }
+.jobx-row.is-pinned { border-left: 3px solid var(--brand); padding-left: 6px; }
+.jobx-row.is-selected { border-color: color-mix(in srgb, var(--brand) 45%, var(--border)); background: color-mix(in srgb, var(--brand) 6%, var(--bg-1)); }
+.jobx-row.is-ignored { opacity: .74; }
+.jobx-row.is-deleted { opacity: .78; background: color-mix(in srgb, var(--danger) 4%, var(--bg-1)); }
+.jobx-check { width: 15px; height: 15px; flex-shrink: 0; accent-color: var(--brand); cursor: pointer; }
+.jobx-main {
+  display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;
+  padding: 0; border: none; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.jobx-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.jobx-title { font-size: var(--fs-sm); color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jobx-meta {
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+  font-size: var(--fs-2xs); color: var(--text-3); font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+}
+.jobx-flags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.jobx-flag {
+  display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: var(--r-full);
+  border: 1px solid var(--border); background: var(--bg-2); color: var(--text-3);
+  font-size: var(--fs-2xs); line-height: 1.5; white-space: nowrap;
+}
+.jobx-flag.is-pin { color: var(--brand-strong); border-color: color-mix(in srgb, var(--brand) 35%, var(--border)); background: var(--brand-soft); }
+.jobx-flag.is-fav { color: var(--warn-text); border-color: color-mix(in srgb, var(--warn) 35%, var(--border)); background: var(--warn-soft); }
+.jobx-flag.is-ign { color: var(--text-3); }
+.jobx-flag.is-del { color: var(--danger-text); border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); background: var(--danger-soft); }
+.jobx-row .job-tag { flex-shrink: 0; }
+.jobx-ops { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.jobx-op {
+  display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+  width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: var(--r-sm);
+  background: transparent; color: var(--text-3); cursor: pointer; font: inherit;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.jobx-op:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border); color: var(--text-1); }
+.jobx-op.is-on { color: var(--brand-strong); }
+.jobx-op.is-on[aria-label="取消收藏"], .jobx-op.is-on[title="取消收藏"] { color: var(--warn-text); }
+.jobx-op.is-danger:hover:not(:disabled) { color: var(--danger-text); border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); background: var(--danger-soft); }
+.jobx-op.is-restore { width: auto; padding: 0 9px; color: var(--brand-strong); border-color: color-mix(in srgb, var(--brand) 35%, var(--border)); background: var(--brand-soft); font-size: var(--fs-2xs); }
+.jobx-op:disabled { opacity: .45; cursor: not-allowed; }
+.jobx-right-arrow { color: var(--text-3); flex-shrink: 0; display: inline-flex; }
+.jobx-foot { text-align: center; font-size: var(--fs-2xs); color: var(--text-3); padding: var(--sp-1) 0 var(--sp-2); }
+.jobx-page .jobx-running { margin-bottom: 0; }
+.jobx-detail-flags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-bottom: 5px; }
+.jobx-detail-ops { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.jobx-detail-ops .confirm-btn { display: inline-flex; align-items: center; gap: 4px; }
+.msg-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  padding: 6px 14px; border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--bg-1); color: var(--text-2); font: inherit; font-size: var(--fs-xs); cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.msg-btn:hover { background: var(--bg-hover); border-color: var(--border-strong); color: var(--text-1); }
+
+/* ── 响应式 ── */
+@media (max-width: 1100px) {
+  .wbx-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wbx-grid-main { grid-template-columns: minmax(0, 1fr); }
+  .jobx-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .wbx-kpis { grid-template-columns: minmax(0, 1fr); }
+  .wbx-tpl-grid { grid-template-columns: minmax(0, 1fr); }
+  .jobx-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .jobx-flags { display: none; }
+  .jobx-row { flex-wrap: wrap; }
+  .jobx-ops { margin-left: auto; }
+  .wbx-facts { grid-template-columns: minmax(0, 1fr); }
+}

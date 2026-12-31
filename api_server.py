@@ -6798,6 +6798,24 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(status, payload)
 
 
+    @_post_route("/v1/jobs/manage")
+    def _p_v1_jobs_manage(self):
+        """任务记录管理：收藏/置顶/忽略/删除（支持 id 或 ids 批量）。"""
+        body = self._read_body()
+        if body is None:
+            self._json(400, {"error": "invalid json or body too large"})
+            return
+        try:
+            from api import jobs as _api_jobs
+        except Exception:
+            self._json(500, {"error": "jobs api unavailable"})
+            return
+        status, payload = _api_jobs.handle_jobs_post(
+            getattr(self, "path", ""), body, safe_int=_safe_int,
+        )
+        self._json(status, payload)
+
+
     @_post_route("/v1/capabilities")
     def _p_v1_capabilities(self):
         """装载 / 卸载能力包。
