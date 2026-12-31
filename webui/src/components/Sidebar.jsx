@@ -5,13 +5,13 @@ import { ModeContext } from "../App.jsx";
 import { Icon } from "./icons.jsx";
 import InboxButton from "./InboxButton.jsx";
 
-// 一级入口：会话 / 工作台 / 创作 / 能力 / 插件中心 / 设置（共六个）。
-// 配置类（接入通道、权限、可选能力）统一收进设置；任务记录收进工作台；角色、指令库、直播收进创作。
+// 一级入口：会话 / 工作台 / 创作 / 插件中心 / 设置（共五个）。
+// 配置与系统管理类（接入通道、权限、可选能力、工具与能力）统一收进设置；
+// 任务记录收进工作台；角色、指令库、直播收进创作。
 const NAV_ITEMS = [
   { id: "chat", label: "会话", icon: "message" },
   { id: "workbench", label: "工作台", icon: "layout" },
   { id: "create", label: "创作", icon: "sparkles" },
-  { id: "abilities", label: "能力", icon: "puzzle" },
   { id: "plugins", label: "插件中心", icon: "package" },
   { id: "settings", label: "设置", icon: "settings" },
 ];

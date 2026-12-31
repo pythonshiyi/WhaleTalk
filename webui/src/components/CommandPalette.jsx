@@ -12,8 +12,7 @@ const PAGES = [
   { key: "page:chat", label: "会话", sub: "继续聊天 / 历史会话", page: "chat", icon: "message", keys: "chat 会话 对话 聊天 首页", py: "huihua duihua liaotian chat shouye" },
   { key: "page:workbench", label: "工作台", sub: "状态 / 任务记录 / 定时任务", page: "workbench", icon: "layout", keys: "workbench 工作台 总览 状态 任务 定时", py: "gongzuotai zonglan renwu ding shi gzt" },
   { key: "page:create", label: "创作", sub: "角色 / 指令库 / 直播 / 资产", page: "create", icon: "sparkles", keys: "create 创作 角色 指令 直播 资产", py: "chuangzuo juese zhiling zhibo zichan" },
-  { key: "page:abilities", label: "能力", sub: "工具库 / 能力包 / 权限", page: "abilities", icon: "puzzle", keys: "abilities 能力 工具 权限", py: "nengli gongju quanxian abilities" },
-  { key: "page:settings", label: "设置", sub: "模型 / 网关 / 通知 / 外观", page: "settings", icon: "settings", keys: "settings 设置 配置 模型 网关", py: "shezhi peizhi moxing wangguang" },
+  { key: "page:settings", label: "设置", sub: "模型 / 网关 / 工具与能力 / 外观", page: "settings", icon: "settings", keys: "settings 设置 配置 模型 网关 工具 能力", py: "shezhi peizhi moxing wangguang nengli" },
 ];
 
 const SETTINGS = [
@@ -21,6 +20,7 @@ const SETTINGS = [
   { key: "set:service", label: "外部服务", sub: "Webhook / 邮箱 / 数据库", tab: "service", icon: "server", keys: "外部服务 webhook 邮箱 数据库", py: "waibu fuwu youxiang shujuku" },
   { key: "set:channels", label: "消息通道", sub: "QQ / Telegram", tab: "channels", icon: "message", keys: "qq telegram 消息 通道", py: "xiaoxi tongdao qq telegram" },
   { key: "set:persona", label: "系统人格与工具", sub: "系统提示词 / 工具开关", tab: "persona", icon: "brain", keys: "人格 角色 提示词 工具 开关", py: "renge juese tishici gongju" },
+  { key: "set:abilities", label: "工具与能力", sub: "工具库 / 能力包 / 工具测试", tab: "abilities", icon: "puzzle", keys: "能力 工具 工具库 能力包 测试台 abilities", py: "nengli gongju gongjuku nenglibao ceshitai" },
   { key: "set:notice", label: "通知、安全与权限", sub: "通知 / 预算 / 权限 / 黑名单", tab: "notice", icon: "shield", keys: "通知 安全 权限 预算 黑名单", py: "tongzhi anquan quanxian yusuan heimingdan" },
   { key: "set:look", label: "外观", sub: "主题 / 密度 / 字号", tab: "look", icon: "palette", keys: "外观 主题 密度 字号", py: "waiguan zhuti midu zihao" },
   { key: "set:deps", label: "可选依赖", sub: "按需安装", tab: "deps", icon: "package", keys: "依赖 可选安装", py: "yilai anzhuang kegun" },
@@ -158,7 +158,7 @@ export default function CommandPalette({ open, onClose, onNavigate }) {
             if (!(t.name + " " + (t.description || "") + " " + d.name).toLowerCase().includes(qLow)) continue;
             toolItems.push({
               group: "工具", title: t.name, sub: `${d.name} · ${String(t.description || "").slice(0, 70)}`,
-              icon: "puzzle", key: `tool:${t.name}`, dest: { page: "abilities", toolQuery: t.name },
+              icon: "puzzle", key: `tool:${t.name}`, dest: { page: "settings", settingsTab: "abilities", toolQuery: t.name },
             });
             if (toolItems.length >= LIMIT) break;
           }

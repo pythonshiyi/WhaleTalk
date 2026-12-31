@@ -17,6 +17,13 @@
   - `TasksPage.jsx` 重写：5 个视图统计卡（全部/置顶/收藏/已忽略/已删除）带计数、状态筛选 + 服务端搜索、多选批量操作栏、单条快捷操作（收藏/置顶/忽略/删除/恢复）、详情弹窗内也可管理；删除/忽略支持 Toast「撤销」；已删除为软删除可恢复。
 - **测试**：`tests/test_jobs.py` 新增 2 个用例（管理标记/视图/搜索/计数/侧车清理、置顶优先排序与分页），`tests/test_runtime_storage.py` 新增 1 个用例（`/v1/jobs/manage` + 视图/校验/轨迹标记）；前端相关回归测试同步到新模块路径，`npm test` 50/50 通过，`npm run typecheck` 与 `npm run build` 通过。
 
+### 🧭 信息架构调整：「能力」收进设置（工具与能力）
+
+- **左侧一级导航精简为 5 个**：会话 / 工作台 / 创作 / 插件中心 / 设置；「能力」不再占据固定入口。
+- **设置新增「工具与能力」页签**：`AbilitiesPage` 拆为独立模块 `AbilitiesPage.jsx`（`Pages.jsx` 保留兼容再导出），以 `embedded` 模式内嵌进设置「角色与工具」分组；保留工具库 / 能力包 / 权限与安全三个子页签、工具测试台与「问 AI」能力；「权限与安全」直接切换到设置「安全、权限与通知」页签；简单模式「常用设置直达」新增卡片，设置搜索与最近使用同步覆盖。
+- **导航与命令面板**：`App.jsx` 移除独立 `abilities` 懒加载页面，`navigate({page:"abilities"})` 自动重定向到 `设置 → 工具与能力`；`CommandPalette` 移除独立能力页项，工具搜索结果与设置项均跳到设置对应页签并保留工具名过滤；`ChatPage` 通过设置页 `onAskTool` 继续支持「问 AI」带入输入框。
+- **文档与测试**：README 界面说明同步；`webui/tests/navigation.test.mjs` 更新一级导航为 5 项并新增「工具与能力收进设置」回归，`functionalUi` / `round3Ux` / `chatUx` 断言迁移到新模块路径。
+
 ### 🐋 桌面图标与任务栏托盘专业化升级
 
 - **品牌图标体系**：以 `assets/brand/` 三套 SVG 母版（完整版 / 小尺寸简化版 / PWA maskable 全出血版）为单一事实源，新增 `tools/generate_brand_icons.py` 生成全套资产：

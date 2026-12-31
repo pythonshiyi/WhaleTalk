@@ -164,6 +164,12 @@ button.wbx-kpi:hover, .wbx-kpi.is-active {
 .wbx-sched-ops .msg-op.is-danger { color: var(--danger-text); }
 .wbx-sched-form { margin-top: 0; }
 
+/* ── 设置 → 工具与能力（内嵌 AbilitiesPage）── */
+.abilities-embedded { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.abilities-embedded-hint { margin: 0; font-size: var(--fs-sm); color: var(--text-3); line-height: 1.65; }
+.abilities-embedded .ab-tabs { margin-bottom: 0; }
+.abilities-embedded .tools-bar { margin-top: 0; }
+
 /* ═══ 任务记录管理（TasksPage） ═══════════════════════════════════════ */
 .jobx-page { display: flex; flex-direction: column; gap: var(--sp-3); }
 .jobx-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--sp-2); }

@@ -62,7 +62,6 @@ describe("可访问性与统一覆盖层动效", () => {
   const dialog = read("components/DialogHost.jsx");
   const overlay = read("components/Overlay.jsx");
   const taskCenter = read("components/TaskCenter.jsx");
-  const pages = read("components/Pages.jsx");
   const settings = read("components/SettingsPage.jsx");
 
   it("对话框 / 覆盖层 ARIA 语义完整", () => {

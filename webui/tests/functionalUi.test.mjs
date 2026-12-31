@@ -41,8 +41,9 @@ describe("功能入口接通", () => {
     for (const p of ["/v1/plugins", "/v1/plugins/install", "/v1/plugins/action", "/v1/plugins/export"]) {
       assert.ok(apiJs.includes(p), `api.js 应封装 ${p}`);
     }
-    const pages = read("Pages.jsx");
+    const pages = read("AbilitiesPage.jsx");
     assert.ok(pages.includes("CapabilitiesPage") && !pages.includes("PluginsPage"), "插件管理已迁出一级插件中心，不再挤在能力页");
+    assert.ok(read("SettingsPage.jsx").includes("AbilitiesPage"), "工具与能力页签应由设置页内嵌");
     const app = fs.readFileSync(path.join(SRC, "App.jsx"), "utf8");
     for (const kw of ["PluginAppFrame", "pluginTabs", "activePluginTab", "plugin-tabs-bar", "openPluginApp"]) {
       assert.ok(app.includes(kw), `App.jsx 应接入多标签工作区：${kw}`);

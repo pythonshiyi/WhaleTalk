@@ -22,11 +22,10 @@ import { silentWarn } from "./quiet.js";
 // ── M2 按页懒加载：除首屏 Chat 外，其余页面按需加载（砍首屏主 chunk）──
 // 每页切成独立 chunk，进入时才 fetch。chat 保持同步渲染（首屏体验）。
 const LazyPages = {
-  workbench: lazy(() => import("./components/Pages.jsx").then((m) => ({ default: m.WorkbenchPage }))),
-  abilities: lazy(() => import("./components/Pages.jsx").then((m) => ({ default: m.AbilitiesPage }))),
+  workbench: lazy(() => import("./components/WorkbenchPage.jsx")),
   create: lazy(() => import("./components/CreatePage.jsx")),
   plugins: lazy(() => import("./components/PluginsPage.jsx")),
-  settings: lazy(() => import("./components/Pages.jsx").then((m) => ({ default: m.SettingsPage }))),
+  settings: lazy(() => import("./components/SettingsPage.jsx")),
 };
 const PageFallback = () => (
   <div className="page-fallback">
@@ -413,12 +412,17 @@ export default function App() {
   // 全局导航：命令面板 / 待处理收件箱 / 后台任务条共用。
   const navigate = React.useCallback((dest) => {
     if (!dest || typeof dest !== "object") return;
+    // 兼容旧入口：page=abilities 已收进「设置 → 工具与能力」
+    if (dest.page === "abilities") {
+      dest = { ...dest, page: "settings", settingsTab: "abilities" };
+    }
     const apply = () => {
       if (dest.workbenchTab) setWorkbenchTab(dest.workbenchTab);
       if (dest.createTab) setCreateTab(dest.createTab);
       if (dest.settingsTab) setSettingsTab(dest.settingsTab);
       if (dest.focusField != null) setSettingsFocus(String(dest.focusField));
       if (dest.toolQuery != null) setAbilitiesQuery(String(dest.toolQuery));
+      else if (dest.page === "settings" && dest.settingsTab === "abilities") setAbilitiesQuery("");
       if (dest.assetPath != null) setAssetPath(String(dest.assetPath));
       if (dest.sessionId != null) setOpenSessionId(dest.sessionId);
       if (dest.personaId != null) setOpenPersonaId(dest.personaId);
@@ -626,20 +630,6 @@ export default function App() {
                         />
                       );
                     })()}
-                    {page === "abilities" && (() => {
-                      const P = LazyPages.abilities;
-                      return (
-                        <P
-                          initialQuery={abilitiesQuery}
-                          onGoSecurity={() => {
-                            runPageChange("settings", () => { setSettingsTab("notice"); });
-                          }}
-                          onAskTool={(name) => {
-                            runPageChange("chat", () => { setApplyPrompt(`请解释工具 ${name} 的用途、参数和一个最小调用示例；先不要执行它。`); });
-                          }}
-                        />
-                      );
-                    })()}
                     {page === "create" && (() => {
                       const P = LazyPages.create;
                       return (
@@ -677,7 +667,6 @@ export default function App() {
                           onGoPrompts={() => {
                             runPageChange("create", () => { setCreateTab("prompts"); });
                           }}
-                          onGoAbilities={() => runPageChange("abilities")}
                           onGoPersona={() => {
                             runPageChange("create", () => { setCreateTab("personas"); });
                           }}
@@ -687,6 +676,10 @@ export default function App() {
                           }}
                           quietMode={quietMode}
                           onToggleQuiet={toggleQuiet}
+                          abilitiesQuery={abilitiesQuery}
+                          onAskTool={(name) => {
+                            runPageChange("chat", () => { setApplyPrompt(`请解释工具 ${name} 的用途、参数和一个最小调用示例；先不要执行它。`); });
+                          }}
                         />
                       );
                     })()}

@@ -9,6 +9,7 @@ import { useRailView } from "../useRailView.js";
 import { Icon } from "./icons.jsx";
 import ChannelsPage from "./ChannelsPage.jsx";
 import PermissionsPage from "./PermissionsPage.jsx";
+import { AbilitiesPage } from "./AbilitiesPage.jsx";
 
 import { silentWarn } from "../quiet.js";
 
@@ -18,7 +19,8 @@ const TAB_INDEX = [
   { id: "model", label: "模型与网关", keys: "模型 api key 网关 思考 输出 token 预设 角色 备用 回退" },
   { id: "service", label: "外部服务", keys: "服务 外部 连接 webhook 工作流" },
   { id: "channels", label: "接入通道", keys: "QQ Telegram 通道 接入 平台 机器人" },
-  { id: "persona", label: "角色预设与工具", keys: "角色 角色卡 角色预设 人格 系统提示词 工具 插件 提示词 能力 自定义角色" },
+  { id: "persona", label: "角色预设与工具", keys: "角色 角色卡 角色预设 人格 系统提示词 工具 插件 提示词 自定义角色" },
+  { id: "abilities", label: "工具与能力", keys: "能力 工具 工具库 能力包 工具测试 测试台 工具开关 权限 黑名单 域" },
   { id: "notice", label: "安全、权限与通知", keys: "通知 安全 权限 黑名单 审批 谨慎模式 零审批 提示音 朗读 语音" },
   { id: "look", label: "外观", keys: "外观 主题 密度 字号 字体 界面" },
   { id: "deps", label: "可选能力", keys: "可选能力 依赖 安装 组件 浏览器 语音转写 二维码 rar" },
@@ -1025,7 +1027,7 @@ function AuditBlock() {
 }
 
 // ── 设置页主组件 ────────────────────────────────────
-export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, onOpenSession, quietMode, onToggleQuiet, tab: tabProp, onTab, focusField, onFocusDone }) {
+export default function SettingsPage({ onGoPrompts, onGoPersona, onOpenSession, quietMode, onToggleQuiet, tab: tabProp, onTab, focusField, onFocusDone, abilitiesQuery = "", onAskTool }) {
   const { theme, setTheme } = React.useContext(ThemeContext);
   const { density, setDensity, fontSize, setFontSize } = React.useContext(DisplayContext);
   const [railView, setRailView] = useRailView();
@@ -1294,16 +1296,17 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
     { id: "service", icon: "server", text: "外部服务" },
     { id: "channels", icon: "globe", text: "接入通道" },
     { id: "persona", icon: "brain", text: "角色预设与工具" },
+    { id: "abilities", icon: "puzzle", text: "工具与能力" },
     { id: "notice", icon: "shield", text: "安全、权限与通知" },
     { id: "look", icon: "palette", text: "外观" },
     { id: "deps", icon: "package", text: "可选能力" },
     { id: "adv", icon: "settings", text: "高级" },
   ];
-  // 高级模式 9 个分类按用途分组展示（减少平铺噪音）；角色预设 / 安全权限在简单模式也有直达入口
+  // 高级模式分类按用途分组展示（减少平铺噪音）；角色预设 / 安全权限在简单模式也有直达入口
   const TAB_GROUPS = [
     { label: "模型与连接", ids: ["model", "service"] },
     { label: "内容与渠道", ids: ["channels"] },
-    { label: "角色与工具", ids: ["persona"] },
+    { label: "角色与工具", ids: ["persona", "abilities"] },
     { label: "安全与隐私", ids: ["notice"] },
     { label: "外观与系统", ids: ["look", "deps", "adv"] },
   ];
@@ -1383,6 +1386,10 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
               <button className="preset-card" onClick={() => openTab("persona")}>
                 <b>角色预设与工具</b>
                 <span>系统提示词角色（专业作词人等）、工具开关</span>
+              </button>
+              <button className="preset-card" onClick={() => openTab("abilities")}>
+                <b>工具与能力</b>
+                <span>工具库、能力包、工具测试台</span>
               </button>
               <button className="preset-card" onClick={() => openTab("notice")}>
                 <b>安全与权限</b>
@@ -1637,10 +1644,18 @@ export default function SettingsPage({ onGoPrompts, onGoAbilities, onGoPersona, 
                 <Toggle on={!!cfg.tools_enabled} label="工具开关" desc="向模型暴露工具定义" onClick={() => saveField({ tools_enabled: !cfg.tools_enabled })} />
                 <Toggle on={!cfg.browser_headless} label="浏览器可见" desc="AI 操作浏览器弹真实窗口" onClick={() => saveField({ browser_headless: !cfg.browser_headless })} />
                 <Row label="工具库与权限" desc="工具库、能力包与黑名单管理">
-                  <button className="msg-op" onClick={() => onGoAbilities?.()}>打开能力页 →</button>
+                  <button className="msg-op" onClick={() => openTab("abilities")}>打开工具与能力 →</button>
                 </Row>
               </>
               </div>
+            )}
+            {tab === "abilities" && (
+              <AbilitiesPage
+                embedded
+                initialQuery={abilitiesQuery}
+                onAskTool={onAskTool}
+                onGoSecurity={() => setTab("notice")}
+              />
             )}
             {tab === "notice" && (
               <div className="set-card">

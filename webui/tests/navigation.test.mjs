@@ -1,5 +1,5 @@
 // 信息架构回归门禁：
-// 1. 一级导航固定为 6 个用户任务入口，不再回退成「按开发模块平铺」；
+// 1. 一级导航固定为 5 个用户任务入口，不再回退成「按开发模块平铺」；工具与能力收进设置；
 // 2. 侧栏文字常驻、可滚动，不再依赖 hover 展开覆盖页面；
 // 3. 能力页的「查看全部」必须真的可展开，能力包页不得再使用未定义的旧 CSS 变量；
 // 4. 旧的无入口页面（Tasks/Files/Evolution/System）不得重新混回 Pages.jsx。
@@ -19,13 +19,25 @@ describe("一级导航信息架构", () => {
   const css = read("app.css");
   const app = read("App.jsx");
 
-  it("一级导航固定为会话/工作台/创作/能力/插件中心/设置，且每个入口标签唯一", () => {
+  it("一级导航固定为会话/工作台/创作/插件中心/设置，且每个入口标签唯一", () => {
     const ids = [...sidebar.matchAll(/\{ id: "([a-z]+)", label: "([^"]+)", icon: "([^"]+)" \}/g)];
-    assert.deepEqual(ids.map((m) => m[1]), ["chat", "workbench", "create", "abilities", "plugins", "settings"]);
+    assert.deepEqual(ids.map((m) => m[1]), ["chat", "workbench", "create", "plugins", "settings"]);
     const labels = ids.map((m) => m[2]);
-    assert.deepEqual(labels, ["会话", "工作台", "创作", "能力", "插件中心", "设置"]);
-    assert.equal(new Set(ids.map((m) => m[3])).size, ids.length, "六个入口必须使用不同图标");
+    assert.deepEqual(labels, ["会话", "工作台", "创作", "插件中心", "设置"]);
+    assert.equal(new Set(ids.map((m) => m[3])).size, ids.length, "五个入口必须使用不同图标");
     assert.ok(app.includes('page === "plugins"') && app.includes("LazyPages.plugins"), "插件中心应作为一级页面接入");
+  });
+
+  it("工具与能力收进设置页签，不再占据左侧固定入口", () => {
+    const settings = read("components/SettingsPage.jsx");
+    assert.ok(settings.includes('{ id: "abilities", icon: "puzzle", text: "工具与能力" }'), "设置应有工具与能力分类");
+    assert.ok(settings.includes('ids: ["persona", "abilities"]'), "工具与能力应归入角色与工具分组");
+    assert.ok(settings.includes('<AbilitiesPage') && settings.includes("embedded"), "设置应内嵌能力页");
+    assert.ok(!new RegExp('\\{ id: "abilities", label:').test(sidebar), "侧栏不应再固定能力入口");
+    assert.ok(!app.includes("LazyPages.abilities") && !app.includes('"abilities", lazy'), "App 不应再注册独立能力页");
+    assert.ok(app.includes('dest.page === "abilities"') && app.includes('settingsTab: "abilities"'), "旧 abilities 导航应兼容重定向到设置");
+    const palette = read("components/CommandPalette.jsx");
+    assert.ok(palette.includes('dest: { page: "settings", settingsTab: "abilities", toolQuery: t.name }'), "命令面板工具结果应跳到设置的能力页签");
   });
 
   it("不再把能力包 / 任务 / 通道 / 生命 / 自主作为一级入口", () => {
@@ -55,7 +67,7 @@ describe("一级导航信息架构", () => {
 
 describe("能力页回归", () => {
   it("「查看全部」有真实展开逻辑，而不是无事件按钮", () => {
-    const pages = read("components/Pages.jsx");
+    const pages = read("components/AbilitiesPage.jsx");
     assert.ok(pages.includes("setExpanded"), "应维护展开状态");
     assert.ok(/查看全部\s*\$\{d\.count\}/.test(pages), "应显示真实的查看全部数量");
     assert.ok(/expanded\[d\.name\]\s*\?/.test(pages), "应按展开状态渲染全部工具");
@@ -87,9 +99,9 @@ describe("能力页回归", () => {
   });
 
   it("旧的无入口页面已移除", () => {
-    const pages = read("components/Pages.jsx");
+    const pages = read("components/AbilitiesPage.jsx");
     for (const dead of ["export function FilesPage", "export function EvolutionPage", "export function SystemPage"]) {
-      assert.ok(!pages.includes(dead), `Pages.jsx 不应保留无入口的 ${dead}`);
+      assert.ok(!pages.includes(dead), `AbilitiesPage.jsx 不应保留无入口的 ${dead}`);
     }
     assert.ok(!pages.includes("function Combobox("), "无用的 Combobox helper 应删除");
   });
