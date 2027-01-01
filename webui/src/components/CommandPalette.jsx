@@ -28,6 +28,7 @@ const SETTINGS = [
 ];
 
 const ACTIONS = [
+  { key: "act:refresh", label: "刷新界面", sub: "应用内刷新：保持当前页面、任务与已打开插件", icon: "refresh", keys: "刷新 刷新界面 同步 refresh f5", py: "shuaxin shuaxinjiemian tongbu refresh", dest: { softRefresh: true } },
   { key: "act:new-chat", label: "新建对话", sub: "清空当前对话并开启新会话", icon: "plus", keys: "新建 对话 会话 新会话", py: "xinjian duihua xinhuihua new chat", dest: { page: "chat", newChat: true } },
   { key: "act:toggle-theme", label: "切换主题", sub: "在 星穹黑 / 极地白 之间切换", icon: "palette", keys: "切换 主题 深色 浅色 外观", py: "qiehuan zhuti shense qianse waiguan theme", dest: { theme: "__toggle__" } },
   { key: "act:api-key", label: "配置 API Key", sub: "打开 设置 → 模型与网关 → API Key", icon: "key", keys: "api key 配置 模型 网关 密钥", py: "peizhi api key moxing wangguang miyao", dest: { page: "settings", settingsTab: "model", focusField: "api_key" } },

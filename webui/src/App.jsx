@@ -13,8 +13,10 @@ import { setEditorTarget, sendChatFromEditor, queuePluginCommand } from "./edito
 import { Icon } from "./components/icons.jsx";
 import { useOverlayExclusive } from "./overlayBus.js";
 import { usePoll } from "./usePoll.js";
-import { FlashProvider, ToastProvider } from "./components/FlashToast.jsx";
+import { FlashProvider, ToastProvider, FlashContext, ToastContext } from "./components/FlashToast.jsx";
 import DialogHost from "./components/DialogHost.jsx";
+import { emitSoftRefresh, onSoftRefresh } from "./softRefresh.js";
+import { loadUiSession, saveUiSession } from "./uiSession.js";
 import * as api from "./api.js";
 
 import { silentWarn } from "./quiet.js";
@@ -74,8 +76,21 @@ class ErrorBoundary extends React.Component {
   }
 }
 
+function SoftRefreshHost() {
+  const { flash } = React.useContext(FlashContext);
+  const { toast } = React.useContext(ToastContext);
+  React.useEffect(() => onSoftRefresh(() => {
+    try { flash && flash("已刷新界面", 1100); } catch { /* ignore */ }
+    try { toast && toast("应用内刷新完成 · 当前页面、任务与插件保持运行", 1800); } catch { /* ignore */ }
+  }), [flash, toast]);
+  return null;
+}
+
 export default function App() {
-  const [page, setPage] = React.useState("chat");
+  const bootUiRef = React.useRef(null);
+  if (!bootUiRef.current) bootUiRef.current = loadUiSession();
+  const bootUi = bootUiRef.current;
+  const [page, setPage] = React.useState(() => bootUi.page || "chat");
   const [theme, setTheme] = React.useState(() => {
     try {
       return localStorage.getItem(THEME_KEY) || "paperwhite";
@@ -126,11 +141,11 @@ export default function App() {
   // 角色页「开始对话」→ 切到该角色并新开会话
   const [openPersonaId, setOpenPersonaId] = React.useState(null);
   // 二级页面标签提到 App 层：设置/工作台跳转时能直达目标标签
-  const [createTab, setCreateTab] = React.useState("personas");
-  const [settingsTab, setSettingsTab] = React.useState("model");
+  const [createTab, setCreateTab] = React.useState(() => bootUi.createTab || "personas");
+  const [settingsTab, setSettingsTab] = React.useState(() => bootUi.settingsTab || "model");
   // 设置页目标字段（如 "api_key"）：从未配置提示/首启向导跳转后聚焦并高亮
   const [settingsFocus, setSettingsFocus] = React.useState(null);
-  const [workbenchTab, setWorkbenchTab] = React.useState("overview");
+  const [workbenchTab, setWorkbenchTab] = React.useState(() => bootUi.workbenchTab || "overview");
   const [abilitiesQuery, setAbilitiesQuery] = React.useState("");
   const [assetPath, setAssetPath] = React.useState("");
   // 插件工作标签：所有打开过的插件界面都常驻挂载；activePluginTab=null 时展示基础页面
@@ -149,6 +164,43 @@ export default function App() {
   }, []);
   React.useEffect(() => { loadInstalledPlugins(); }, [loadInstalledPlugins]);
   usePoll(loadInstalledPlugins, 15000);
+  // 恢复本标签页上次打开的插件工作标签（浏览器刷新后无需重新打开插件）
+  const tabsRestoredRef = React.useRef(false);
+  React.useEffect(() => {
+    if (tabsRestoredRef.current) return;
+    if (!bootUi.pluginTabs.length && !bootUi.activePluginTab) { tabsRestoredRef.current = true; return; }
+    if (!installedPlugins.length) return;
+    tabsRestoredRef.current = true;
+    const tabs = bootUi.pluginTabs
+      .map((id) => installedPlugins.find((p) => p && p.id === id && p.enabled !== false && p.ui && p.ui.url))
+      .filter(Boolean);
+    if (tabs.length) {
+      setPluginTabs(tabs);
+      if (bootUi.activePluginTab && tabs.some((t) => t.id === bootUi.activePluginTab)) {
+        setActivePluginTab(bootUi.activePluginTab);
+      }
+    }
+  }, [installedPlugins, bootUi]);
+  // 插件列表刷新后同步已打开标签的元信息（名称/版本/界面地址）
+  React.useEffect(() => {
+    if (!installedPlugins.length) return;
+    setPluginTabs((prev) => {
+      let changed = false;
+      const next = prev.map((t) => {
+        const fresh = installedPlugins.find((p) => p && p.id === t.id);
+        if (!fresh || !fresh.ui || !fresh.ui.url) return t;
+        const merged = { ...t, ...fresh };
+        if (merged.name !== t.name || merged.version !== t.version
+          || (merged.ui && merged.ui.url) !== (t.ui && t.ui.url)
+          || (merged.ui && merged.ui.title) !== (t.ui && t.ui.title)) {
+          changed = true;
+          return merged;
+        }
+        return t;
+      });
+      return changed ? next : prev;
+    });
+  }, [installedPlugins]);
   const togglePinnedPlugin = React.useCallback(async (pluginOrId) => {
     const id = typeof pluginOrId === "string" ? pluginOrId : (pluginOrId && pluginOrId.id);
     if (!id) return null;
@@ -187,6 +239,17 @@ export default function App() {
   React.useEffect(() => {
     try { localStorage.setItem("whaletalk.sidebar.collapsed", sidebarCollapsed ? "1" : "0"); } catch (e) { silentWarn(e, "App"); }
   }, [sidebarCollapsed]);
+  // 界面会话态持久化：当前页面 / 已打开插件标签 / 二级页签，供浏览器刷新后恢复
+  React.useEffect(() => {
+    saveUiSession({
+      page,
+      activePluginTab,
+      pluginTabs: pluginTabs.map((p) => p && p.id).filter(Boolean),
+      workbenchTab,
+      createTab,
+      settingsTab,
+    });
+  }, [page, activePluginTab, pluginTabs, workbenchTab, createTab, settingsTab]);
 
   React.useEffect(() => {
     // 主题：支持 "auto" 跟随系统浅色/深色；其它值直接对应 data-theme
@@ -412,6 +475,10 @@ export default function App() {
   // 全局导航：命令面板 / 待处理收件箱 / 后台任务条共用。
   const navigate = React.useCallback((dest) => {
     if (!dest || typeof dest !== "object") return;
+    if (dest.softRefresh) {
+      nativeRefreshRef.current?.({ source: "command" });
+      return;
+    }
     // 兼容旧入口：page=abilities 已收进「设置 → 工具与能力」
     if (dest.page === "abilities") {
       dest = { ...dest, page: "settings", settingsTab: "abilities" };
@@ -459,9 +526,46 @@ export default function App() {
   }, []);
   usePoll(loadRunningJobs, 5000);
 
+  // 应用内原生刷新：不重载文档、不卸载页面/插件 iframe、不打断正在运行的任务。
+  // 只重新拉取全局数据并通知各页面就地刷新各自的数据，同时保留当前页面与插件标签。
+  const [refreshing, setRefreshing] = React.useState(false);
+  const refreshingRef = React.useRef(false);
+  const refreshTimerRef = React.useRef(null);
+  const nativeRefresh = React.useCallback(async (opts = {}) => {
+    if (refreshingRef.current) return false;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    try {
+      await Promise.allSettled([loadInstalledPlugins(), loadRunningJobs()]);
+      emitSoftRefresh({ source: opts.source || "manual" });
+      return true;
+    } finally {
+      clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = setTimeout(() => {
+        refreshingRef.current = false;
+        setRefreshing(false);
+      }, 650);
+    }
+  }, [loadInstalledPlugins, loadRunningJobs]);
+  const nativeRefreshRef = React.useRef(nativeRefresh);
+  nativeRefreshRef.current = nativeRefresh;
+  React.useEffect(() => () => clearTimeout(refreshTimerRef.current), []);
+
   React.useEffect(() => {
     const onKey = (e) => {
       const key = String(e.key || "").toLowerCase();
+      // 原生刷新接管：Ctrl/⌘+R 与 F5 走应用内软刷新，保留页面/任务/插件；
+      // Shift+F5 / Ctrl+Shift+R 仍留给浏览器硬刷新（需要强制更新静态资源时使用）。
+      if ((e.ctrlKey || e.metaKey) && key === "r" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        nativeRefreshRef.current?.({ source: "shortcut" });
+        return;
+      }
+      if (key === "f5" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        nativeRefreshRef.current?.({ source: "f5" });
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && key === "k") {
         e.preventDefault();
         setCmdOpen((v) => !v);
@@ -511,9 +615,11 @@ export default function App() {
           <FlashProvider>
             <ToastProvider>
               <DialogHost />
+              <SoftRefreshHost />
               <ShortcutsHelp open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
               <div className="app">
                 <Sidebar page={page} onPage={goPage} onNavigate={navigate} runningCount={runningJobs.length}
+                  onRefresh={() => nativeRefresh({ source: "sidebar" })} refreshing={refreshing}
                   collapsed={sidebarCollapsed} onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
                   pinnedPlugins={pinnedPlugins} activePluginId={activePluginTab}
                   onOpenPlugin={openPluginApp}
@@ -586,6 +692,17 @@ export default function App() {
                           </div>
                         );
                       })}
+                      <button
+                        type="button"
+                        className={`plugin-tab-refresh ${refreshing ? "is-spinning" : ""}`}
+                        onClick={() => nativeRefresh({ source: "tabbar" })}
+                        disabled={refreshing}
+                        title="应用内刷新（Ctrl+R / F5）：保留当前页面、任务与已打开插件"
+                        aria-label="应用内刷新"
+                      >
+                        <Icon name="refresh" size={14} />
+                        <span>{refreshing ? "刷新中…" : "刷新"}</span>
+                      </button>
                     </div>
                   )}
                   <ErrorBoundary>

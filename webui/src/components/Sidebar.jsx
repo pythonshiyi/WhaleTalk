@@ -4,6 +4,7 @@ import { getStatus, getPermissions, savePermissions } from "../api.js";
 import { ModeContext } from "../App.jsx";
 import { Icon } from "./icons.jsx";
 import InboxButton from "./InboxButton.jsx";
+import { onSoftRefresh } from "../softRefresh.js";
 
 // 一级入口：会话 / 工作台 / 创作 / 插件中心 / 设置（共五个）。
 // 配置与系统管理类（接入通道、权限、可选能力、工具与能力）统一收进设置；
@@ -19,6 +20,7 @@ const NAV_ITEMS = [
 export default function Sidebar({
   page, onPage, onNavigate, runningCount = 0, collapsed = false, onToggleCollapse,
   pinnedPlugins = [], activePluginId = null, onOpenPlugin = null, onUnpinPlugin = null,
+  onRefresh = null, refreshing = false,
 }) {
   const { mode, switchMode } = React.useContext(ModeContext);
   const [status, setStatus] = React.useState(null);
@@ -43,6 +45,7 @@ export default function Sidebar({
     }
   }, []);
   usePoll(loadStatus, 10000);
+  React.useEffect(() => onSoftRefresh(() => { loadStatus(); }), [loadStatus]);
 
   React.useEffect(() => {
     if (!secOpen) return undefined;
@@ -200,6 +203,16 @@ export default function Sidebar({
             <span className="sb-status-sub">{isTaskMode ? "任务模式" : "对话模式"}</span>
           </button>
           <div className="sb-foot-row">
+            {onRefresh && (
+              <button
+                type="button"
+                className={`sb-icon-btn ${refreshing ? "is-spinning" : ""}`}
+                title="应用内刷新（Ctrl+R / F5）· 保持当前页面、任务与插件，不重置界面"
+                aria-label="应用内刷新"
+                disabled={refreshing}
+                onClick={onRefresh}
+              ><Icon name="refresh" size={16} /></button>
+            )}
             <button
               type="button"
               className={`sb-icon-btn ${secOpen ? "is-on" : ""}`}

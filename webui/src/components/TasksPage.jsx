@@ -6,6 +6,7 @@ import { SkeletonList } from "./Skeleton.jsx";
 import Overlay from "./Overlay.jsx";
 import { ToastContext } from "./FlashToast.jsx";
 import { usePoll } from "../usePoll.js";
+import { onSoftRefresh } from "../softRefresh.js";
 
 // ── 任务记录（执行历史）──
 // 一轮生成 = 一条作业记录：可查看步骤、跳回会话、重跑；也可收藏 / 置顶 / 忽略 / 删除，
@@ -174,6 +175,7 @@ export default function TasksPage({ onOpenSession, onRetry, embedded = false, fo
 
   React.useEffect(() => { load(); }, [load]);
   usePoll(load, 10000);
+  React.useEffect(() => onSoftRefresh(() => { load(); }), [load]);
   React.useEffect(() => { setSelected(new Set()); }, [view, status, debouncedQ]);
 
   const openDetail = async (job) => {

@@ -6,6 +6,7 @@ import { Icon } from "./icons.jsx";
 import { fmtDur } from "../timeFmt.js";
 
 import { silentWarn } from "../quiet.js";
+import { onSoftRefresh } from "../softRefresh.js";
 
 // ── 底部状态栏 ──────────────────────────────────────────────────────────
 // 分区：连接/模式/目录 │ 用量（可展开）与生成态 │ 告警（仅在触发时出现） │ 模型（悬停展开）
@@ -59,6 +60,7 @@ export default function StatusBar({ mode, onSwitchMode, generating, generatingTe
     } catch (e) { silentWarn(e, "StatusBar"); }
   }, []);
   usePoll(loadStatus, 8000);
+  React.useEffect(() => onSoftRefresh(() => { loadStatus(); }), [loadStatus]);
 
   const u = status?.usage_total || {};
   const budget = status?.monthly_budget || 0;

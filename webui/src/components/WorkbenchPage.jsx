@@ -5,6 +5,7 @@ import EmptyState from "./EmptyState.jsx";
 import { Icon } from "./icons.jsx";
 import TasksPage from "./TasksPage.jsx";
 import { silentWarn } from "../quiet.js";
+import { onSoftRefresh } from "../softRefresh.js";
 
 // ── 工作台（驾驶舱）──
 // 三层结构：
@@ -263,6 +264,7 @@ export function WorkbenchPage({ onApply, onPickSession, tab: tabProp, onTab, onO
   }, [loadSchedules]);
 
   usePoll(refresh, 15000);
+  React.useEffect(() => onSoftRefresh(() => { refresh(); loadSchedules(); }), [refresh, loadSchedules]);
 
   const u = (status && status.usage_total) || {};
   const runningProcs = Object.values(procs || {}).filter((p) => !p.exited);

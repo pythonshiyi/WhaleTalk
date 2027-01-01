@@ -1,6 +1,7 @@
 import React from "react";
 import * as api from "../api.js";
 import { takePendingPluginCommands } from "../editorBridge.js";
+import { onSoftRefresh } from "../softRefresh.js";
 
 /**
  * 插件应用容器：iframe + 鲸语桥（postMessage）。
@@ -88,6 +89,15 @@ export default function PluginAppFrame({ plugin, active, onClose }) {
     tick();
     return () => { alive = false; if (timer) clearTimeout(timer); };
   }, []);
+
+  // 应用内原生刷新：通知插件界面就地刷新数据（不重载 iframe、不丢界面状态/任务轮询）
+  React.useEffect(() => onSoftRefresh((d) => {
+    const w = frameRef.current && frameRef.current.contentWindow;
+    if (!w) return;
+    try {
+      w.postMessage({ type: "whale:event", event: "host:refresh", data: { ts: (d && d.ts) || Date.now() } }, "*");
+    } catch { /* iframe 已关闭 */ }
+  }), []);
 
   // 宿主 → 插件界面事件（window CustomEvent "whaletalk:plugin-event" {pluginId,event,data}）
   React.useEffect(() => {

@@ -27,6 +27,7 @@ import extractProducts from "../extractProducts.js";
 import { intentToRequest, readIntent } from "../intent.js";
 
 import { silentWarn } from "../quiet.js";
+import { onSoftRefresh } from "../softRefresh.js";
 import { useChatBusy, useChatMsgs, useChatGenState, useChatGenTps, useChatPrompt } from "../chatStore.js";
 import { createRuntimeManager } from "../chatRuntime.js";
 import { confirmDialog } from "../dialog.js";
@@ -1574,6 +1575,18 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     } catch (e) { silentWarn(e, "ChatPage.taskPlans"); }
     finally { setTaskCenterLoading(false); }
   }, []);
+
+  // 应用内原生刷新：只同步会话列表/任务计划与（非生成中的）当前会话消息，
+  // 绝不中断正在流式生成的 runtime，也不卸载聊天组件。
+  React.useEffect(() => onSoftRefresh(() => {
+    refreshSessionsRef.current?.();
+    refreshTaskPlans();
+    const rt = activeRtRef.current;
+    const sid = activeIdRef.current;
+    if (rt && sid && !rt.store.getState().busy) {
+      try { reloadRuntimeSession(rt, sid); } catch (e) { silentWarn(e, "ChatPage.softRefresh"); }
+    }
+  }), [refreshTaskPlans, reloadRuntimeSession]);
 
   const handlePlanControl = async (planId, action, step) => {
     try {

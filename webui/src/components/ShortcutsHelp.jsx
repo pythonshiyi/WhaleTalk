@@ -6,6 +6,7 @@ import { useFocusTrap } from "../useFocusTrap.js";
 const SHORTCUTS = [
   ["Ctrl / ⌘ + K", "全局命令面板（会话 / 工具 / 指令 / 角色 / 页面 / 设置）"],
   ["Ctrl / ⌘ + F", "会话内搜索：上一条 / 下一条命中消息（Enter / Shift+Enter）"],
+  ["Ctrl / ⌘ + R 或 F5", "应用内刷新：拉取最新数据，保留当前页面、任务与已打开插件（Shift+F5 为浏览器强制刷新）"],
   ["Ctrl / ⌘ + B", "折叠 / 展开左侧导航栏"],
   ["Enter", "发送消息（Shift+Enter 换行；输入法选词回车不发送）"],
   ["Esc", "关闭当前弹窗 / 浮层 / 取消搜索"],

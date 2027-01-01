@@ -2,6 +2,7 @@ import React from "react";
 import { getPlugins, installPlugin, pluginAction, exportPlugin, getConfig, saveConfig } from "../api.js";
 import { confirmDialog } from "../dialog.js";
 import { Icon } from "./icons.jsx";
+import { onSoftRefresh } from "../softRefresh.js";
 
 /**
  * 插件页（whaletalk.plugin/1）：独立扩展的安装 / 分享 / 启停 / 调用 / 配置 / 日志。
@@ -82,6 +83,7 @@ export default function PluginsPage({ embedded = false, onOpenApp = null, onTogg
     load();
     return () => { aliveRef.current = false; };
   }, [load]);
+  React.useEffect(() => onSoftRefresh(() => { load(); }), [load]);
 
   React.useEffect(() => {
     let alive = true;

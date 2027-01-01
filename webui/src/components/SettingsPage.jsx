@@ -12,6 +12,7 @@ import PermissionsPage from "./PermissionsPage.jsx";
 import { AbilitiesPage } from "./AbilitiesPage.jsx";
 
 import { silentWarn } from "../quiet.js";
+import { onSoftRefresh } from "../softRefresh.js";
 
 // ── 设置搜索：搜索词通过 Context 下发，Row / 大块按需过滤 ────────────
 const SearchCtx = React.createContext("");
@@ -1114,6 +1115,22 @@ export default function SettingsPage({ onGoPrompts, onGoPersona, onOpenSession, 
       alive = false;
     };
   }, []);
+
+  // 应用内原生刷新：就地重拉配置/状态/模型/角色，不重载文档
+  React.useEffect(() => onSoftRefresh(async () => {
+    const [d, s, r, m] = await Promise.all([
+      api.getConfig().catch(() => null),
+      api.getStatus().catch(() => null),
+      api.getRoles().catch(() => null),
+      api.getModels().catch(() => null),
+    ]);
+    if (d) {
+      setCfg((c) => ({ ...c, ...d, privacy_mode: s?.privacy ?? c?.privacy_mode ?? false }));
+      if (r?.roles) setRoles(r.roles);
+      if (m?.models) setModels(m.models);
+      setLoadErr("");
+    }
+  }), []);
 
   // 来自「未配置 Key / 预算已用完」等深链：定位并聚焦目标输入框。
   // focusField 可为 api_key（模型与网关）或 monthly_budget（通知、安全与权限）；
