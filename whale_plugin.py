@@ -28,6 +28,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import queue
 import re
 import sys
 import threading
@@ -473,6 +474,9 @@ class Plugin:
         self._pending_lock = threading.Lock()
         self._pending = {}
         self._stream_cbs = {}
+        # 流式回调专用队列：host.stream 不能在协议读循环里同步执行回调，
+        # 否则回调里再 _call_host（如 job.update 上报进度）会与宿主写管道互相等待死锁。
+        self._stream_q = queue.Queue()
         self._seq = 0
         self.config = self._load_config()
         self._running = False
@@ -655,6 +659,14 @@ class Plugin:
             except Exception as e:  # noqa: BLE001 - 流式回调异常不影响最终响应
                 self.log(f"流式回调异常：{type(e).__name__}: {e}", level="warning")
 
+    def _stream_worker(self):
+        """按到达顺序串行执行流式回调；与协议读循环解耦，回调内可安全再调用宿主。"""
+        while True:
+            msg = self._stream_q.get()
+            if msg is None:
+                return
+            self._handle_host_stream(msg)
+
     # ── 请求处理 ──
     def _handle_call(self, msg):
         rid = msg.get("id")
@@ -697,6 +709,8 @@ class Plugin:
                     "params": {"protocol": PROTOCOL, "plugin_id": self.plugin_id,
                                "actions": sorted(self._actions),
                                "action_meta": dict(self._action_meta)}})
+        threading.Thread(target=self._stream_worker, name="plugin-stream-dispatch",
+                         daemon=True).start()
         try:
             for raw in sys.stdin:
                 line = str(raw or "").strip()
@@ -711,7 +725,8 @@ class Plugin:
                     continue
                 method = str(msg.get("method") or "")
                 if method == "host.stream":
-                    self._handle_host_stream(msg)
+                    # 入队即返回：读循环继续处理宿主响应，回调在专用线程按序执行
+                    self._stream_q.put(msg)
                     continue
                 if "id" in msg and "method" not in msg and ("ok" in msg or "result" in msg or "error" in msg):
                     self._finish_host_response(msg)
@@ -723,6 +738,7 @@ class Plugin:
                     break
         except KeyboardInterrupt:  # silent-except: Ctrl+C 正常退出协议循环
             pass
+        self._stream_q.put(None)
         for fn in self._stop_hooks:
             try:
                 fn(PluginContext(self, trigger="stop", action="on_stop"))

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 
 from whale_plugin import Plugin
@@ -18,7 +19,7 @@ import prompts as prompts_mod
 
 plugin = Plugin()
 
-PLUGIN_VERSION = "1.4.0"
+PLUGIN_VERSION = "1.4.1"
 
 # ── 常量 ──────────────────────────────────────────────────────────────────
 
@@ -1017,18 +1018,27 @@ def _analyze_impl(ctx, args, job=None):
 
     _set_step(steps, 2, "running")
     _job_update(job, steps=steps, phase="generating", message="AI 正在自主分析需求并撰写鲸语指令…", progress=2, output="")
+    # 流式回调只做内存追加，绝不在回调线程里直接调宿主 RPC（job.update）：
+    # 进度上报由独立线程节流完成，避免与宿主写管道互等造成卡死/断连。
     stream_parts = []
-    last_push = [0.0]
+    stream_lock = threading.Lock()
+    stream_stop = threading.Event()
+    stream_last_len = [0]
 
     def _on_chunk(chunk):
         s = str(chunk or "")
         if not s:
             return
-        stream_parts.append(s)
-        now = time.time()
-        if now - last_push[0] >= 0.12:
-            last_push[0] = now
-            text = "".join(stream_parts)
+        with stream_lock:
+            stream_parts.append(s)
+
+    def _stream_flusher():
+        while not stream_stop.wait(0.15):
+            with stream_lock:
+                text = "".join(stream_parts)
+            if len(text) == stream_last_len[0]:
+                continue
+            stream_last_len[0] = len(text)
             _job_update(
                 job,
                 phase="generating",
@@ -1036,11 +1046,31 @@ def _analyze_impl(ctx, args, job=None):
                 output=text[-40000:],
             )
 
-    obj, meta = _call_model(
-        ctx, requirement, context=context, kind=profile["kind"],
-        extra="\n".join(extra_parts), profile=profile,
-        on_chunk=_on_chunk if job is not None else None,
-    )
+    flusher = None
+    if job is not None:
+        flusher = threading.Thread(target=_stream_flusher, name="wish-master-stream", daemon=True)
+        flusher.start()
+    try:
+        obj, meta = _call_model(
+            ctx, requirement, context=context, kind=profile["kind"],
+            extra="\n".join(extra_parts), profile=profile,
+            on_chunk=_on_chunk if job is not None else None,
+        )
+    finally:
+        stream_stop.set()
+        if flusher is not None:
+            flusher.join(timeout=1.0)
+        if job is not None:
+            with stream_lock:
+                final_text = "".join(stream_parts)
+            if final_text and len(final_text) != stream_last_len[0]:
+                stream_last_len[0] = len(final_text)
+                _job_update(
+                    job,
+                    phase="generating",
+                    message=f"模型正在流式输出…（已 {len(final_text)} 字）",
+                    output=final_text[-40000:],
+                )
     if job is not None and hasattr(job, "check_cancelled"):
         job.check_cancelled()
     degraded = obj is None
