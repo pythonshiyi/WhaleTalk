@@ -181,38 +181,12 @@
         <label for="ctx">补充背景（可选）</label>
         <textarea id="ctx" style="min-height:64px" placeholder="例如：给老板看的，周五前要，放在 data/workspace/report 目录"></textarea>
 
-        <div class="row">
-          <div>
-            <label for="level">详细度</label>
-            <select id="level">
-              <option value="auto">自动</option>
-              <option value="lite">精简</option>
-              <option value="standard">标准</option>
-              <option value="deep">深入</option>
-            </select>
-          </div>
-          <div>
-            <label for="qmax">澄清问题数</label>
-            <select id="qmax">
-              <option value="0">不需要</option>
-              <option value="3">3 条</option>
-              <option value="5" selected>5 条</option>
-              <option value="8">8 条</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="switch">
-          <input type="checkbox" id="clarify" checked>
-          <span>需要澄清要点</span>
-        </div>
-
         <div class="actions">
           <button id="go" class="primary">生成鲸语提示词</button>
           <button id="clear" class="mini">清空</button>
         </div>
         <div id="status" class="status"></div>
-        <div class="hint">提示：生成后结果在右侧，可直接复制提示词发给鲸语。</div>
+        <div class="hint">提示：AI 会自己判断需求要多详细、是否需要向你确认关键点——生成后结果在右侧，可直接复制提示词发给鲸语。</div>
       </div>
 
       <div class="card" style="margin-top:16px">
@@ -257,7 +231,6 @@
   ];
 
   var INTENT_NAMES = { vague: "模糊", simple: "简单", clear: "清晰", detailed: "详细" };
-  var LEVEL_NAMES = { auto: "自动", lite: "精简", standard: "标准", deep: "深入" };
 
   function parseResult(res) {
     var cur = res;
@@ -321,10 +294,7 @@
       parts.push('<span class="tag">类型：<b>' + esc(d.kind_name || d.kind) + "</b></span>");
     }
     if (d.intent_level) {
-      parts.push('<span class="tag">清晰度：<b>' + esc(INTENT_NAMES[d.intent_level] || d.intent_level) + "</b></span>");
-    }
-    if (d.detail_level) {
-      parts.push('<span class="tag">档位：<b>' + esc(LEVEL_NAMES[d.detail_level] || d.detail_level) + "</b></span>");
+      parts.push('<span class="tag">AI 判断的清晰度：<b>' + esc(INTENT_NAMES[d.intent_level] || d.intent_level) + "</b></span>");
     }
     var chars = typeof d.prompt_chars === "number" ? d.prompt_chars : String(d.prompt || "").length;
     parts.push('<span class="tag">提示词：<b>' + chars + " 字</b></span>");
@@ -609,7 +579,6 @@
           if (!it) return;
           $("req").value = it.requirement || "";
           $("ctx").value = it.context || "";
-          if (it.detail_level && LEVEL_NAMES[it.detail_level]) $("level").value = it.detail_level;
           render(it);
           setStatus("已恢复历史记录", "ok");
           try { $("out").scrollIntoView({ block: "nearest" }); } catch (e) {}
@@ -643,7 +612,7 @@
     $("go").disabled = true;
     $("go").textContent = "分析中…";
     startTimer();
-    var waitSteps = ["识别需求画像", "读取鲸语宿主能力", "调用鲸语模型深度分析", "整理结构并生成提示词", "保存历史记录"];
+    var waitSteps = ["理解需求与判断复杂度", "读取鲸语宿主能力", "AI 自主分析与撰写指令", "整理结构并生成提示词", "保存历史记录"];
     renderJob({
       running: true, message: "正在启动分析任务…", progress: 0, total: waitSteps.length,
       steps: waitSteps.map(function (name, idx) {
@@ -655,9 +624,6 @@
     invoke("analyze", {
       requirement: req,
       context: $("ctx").value.trim(),
-      detail_level: $("level").value,
-      clarify: $("clarify").checked,
-      max_questions: parseInt($("qmax").value, 10) || 0,
       async: true
     }).then(function (res) {
       if (!busy) return;

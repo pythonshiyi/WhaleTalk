@@ -125,13 +125,13 @@ class TestProfile:
         assert p["has"]["constraint"] is True
         assert p["complexity"] == "high"
 
-    def test_pick_detail_level(self):
-        p_vague = m.profile_requirement(SAMPLES["vague"])
-        assert m.pick_detail_level(p_vague, "auto") == "lite"
-        p_det = m.profile_requirement(SAMPLES["detailed"])
-        assert m.pick_detail_level(p_det, "auto") == "deep"
-        assert m.pick_detail_level(p_det, "lite") == "lite"
-        assert m.pick_detail_level(p_vague, "deep") == "deep"
+    def test_detail_concept_removed(self):
+        # v1.4：不再有详细度档位选择，画像只保留客观的清晰度/复杂度判断
+        assert not hasattr(m, "pick_detail_level")
+        assert not hasattr(prompts_mod, "DETAIL_LEVELS")
+        p = m.profile_requirement(SAMPLES["vague"])
+        assert p["complexity"] == "low"
+        assert m.profile_requirement(SAMPLES["detailed"])["complexity"] == "high"
 
 
 class TestHeuristicQuestions:
@@ -159,8 +159,7 @@ class TestMergeResult:
             "acceptance": ["能运行"],
             "next_actions": ["发给鲸语"],
         }
-        data = m.merge_result(obj, profile, requirement=SAMPLES["clear"], context="",
-                              detail_level="standard", clarify=True, max_questions=5)
+        data = m.merge_result(obj, profile, requirement=SAMPLES["clear"], context="")
         assert data["kind"] == "plugin"
         assert data["prompt"].startswith("# 任务")
         assert data["deliverables"][0]["name"] == "插件"
@@ -169,8 +168,7 @@ class TestMergeResult:
     def test_missing_prompt_falls_back_to_markdown(self):
         profile = m.profile_requirement(SAMPLES["simple"])
         obj = {"kind": "content", "title": "奶茶店文案", "goals": ["吸引路人"], "prompt": ""}
-        data = m.merge_result(obj, profile, requirement=SAMPLES["simple"], context="",
-                              detail_level="lite", clarify=False, max_questions=5)
+        data = m.merge_result(obj, profile, requirement=SAMPLES["simple"], context="")
         assert data["prompt"].startswith("# 任务：奶茶店文案")
         assert "任务目标" in data["prompt"]
         assert "执行步骤" in data["prompt"]
@@ -182,7 +180,6 @@ class TestMergeResult:
         data = m.merge_result(
             {"prompt": "提示词：\n```markdown\n# 任务：AI 新闻插件\n\n## 任务目标\n- 做插件\n```"},
             profile, requirement=SAMPLES["clear"], context="",
-            detail_level="standard", clarify=True, max_questions=5,
         )
         assert data["prompt"] == "# 任务：AI 新闻插件\n\n## 任务目标\n- 做插件"
         assert data["risks"] == []
@@ -193,24 +190,29 @@ class TestMergeResult:
             {"kind": "automation", "title": "自动汇总", "risks": ["数据源不稳定", "重复抓取"],
              "questions": ["几点运行？"]},
             profile, requirement=SAMPLES["vague"], context="",
-            detail_level="lite", clarify=True, max_questions=5,
         )
         assert data["risks"] == ["数据源不稳定", "重复抓取"]
         assert data["questions"] == ["几点运行？"]
 
+    def test_ai_empty_questions_not_overridden(self):
+        """AI 判断不需要澄清时，即使需求很短也不强行塞本地题库问题。"""
+        profile = m.profile_requirement(SAMPLES["vague"])
+        data = m.merge_result({"kind": "plugin", "prompt": "x", "questions": []},
+                              profile, requirement=SAMPLES["vague"], context="")
+        assert data["questions"] == []
+
+    def test_ai_questions_preserved_and_safely_capped(self):
+        profile = m.profile_requirement(SAMPLES["vague"])
+        many = [f"问题{i}" for i in range(12)]
+        data = m.merge_result({"kind": "plugin", "prompt": "x", "questions": many},
+                              profile, requirement=SAMPLES["vague"], context="")
+        assert data["questions"] == many[:8]
+
     def test_no_goals_gets_fallback_and_assumption(self):
         profile = m.profile_requirement(SAMPLES["vague"])
-        data = m.merge_result({}, profile, requirement=SAMPLES["vague"], context="",
-                              detail_level="lite", clarify=True, max_questions=3)
+        data = m.merge_result({}, profile, requirement=SAMPLES["vague"], context="")
         assert data["goals"]
         assert data["assumptions"]
-        assert len(data["questions"]) <= 3
-
-    def test_questions_respect_clarify_false(self):
-        profile = m.profile_requirement(SAMPLES["vague"])
-        obj = {"kind": "general", "prompt": "x", "questions": ["问1", "问2"]}
-        data = m.merge_result(obj, profile, requirement=SAMPLES["vague"], context="",
-                              detail_level="lite", clarify=False, max_questions=5)
         assert data["questions"] == []
 
 
@@ -219,8 +221,7 @@ class TestRender:
         profile = m.profile_requirement(SAMPLES["clear"])
         data = m.merge_result({"kind": "plugin", "title": "T", "prompt": "# P",
                                "goals": ["g"], "questions": ["q"], "acceptance": ["a"]},
-                              profile, requirement=SAMPLES["clear"], context="",
-                              detail_level="standard", clarify=True, max_questions=5)
+                              profile, requirement=SAMPLES["clear"], context="")
         txt = m.render_text(data)
         for token in ("许愿大师", "核心目标", "需要澄清的要点", "验收标准", "可直接复制的鲸语提示词"):
             assert token in txt
@@ -230,19 +231,28 @@ class TestRender:
 class TestFallbackPrompt:
     def test_has_structure(self):
         p = m.profile_requirement(SAMPLES["vague"])
-        txt = m._fallback_prompt(SAMPLES["vague"], p, "lite", ["问题1"])
+        txt = m._fallback_prompt(SAMPLES["vague"], p, ["问题1"])
         for token in ("## 任务目标", "## 执行步骤", "## 输出格式", "## 验收标准"):
             assert token in txt
 
 
 class TestPromptTemplate:
     def test_build_user_prompt(self):
-        up = prompts_mod.build_user_prompt(SAMPLES["clear"], context="背景", detail_level="deep",
-                                           kind="plugin", clarify=True, max_questions=4)
+        up = prompts_mod.build_user_prompt(SAMPLES["clear"], context="背景", kind="plugin",
+                                           extra="当前工作区（workspace_dir）：D:/wt/data/workspace")
         assert "用户原始需求" in up
         assert "补充背景" in up
-        assert "deep" in up
-        assert "4 条关键问题" in up
+        assert "workspace_dir" in up
+        assert "由你自主判断" in up
+        # 不再要求固定详细度档位，也不限制澄清问题条数
+        assert "详细度要求" not in up and "strict" not in up.lower()
+        assert "最多给出" not in up
+
+    def test_system_prompt_adapted_to_whale(self):
+        sp = prompts_mod.SYSTEM_PROMPT
+        for token in ("鲸语 AI", "真实工具", "并行", "workspace_dir", "由你决定", "questions", "空数组"):
+            assert token in sp, token
+        assert "lite" not in sp and "standard" not in sp and "deep" not in sp
 
     def test_messages_roles(self):
         msgs = prompts_mod.build_messages(SAMPLES["clear"])
@@ -259,8 +269,7 @@ class TestAnalyzeHeuristicEndToEnd:
             self.reply = reply
             self.raise_err = raise_err
             self.saved = {}
-            self.config = {"detail_level": "auto", "ask_questions_max": 5,
-                           "model_timeout": 90, "temperature": 0.4, "history_limit": 20}
+            self.config = {"model_timeout": 90, "temperature": 0.4, "history_limit": 20}
             self.logs = []
             self.notified = []
 
@@ -282,7 +291,11 @@ class TestAnalyzeHeuristicEndToEnd:
 
         def list_tools(self):
             return {"ok": True, "tools": [
-                {"name": "web_crawl"}, {"name": "read_file"}, {"name": "create_plugin"},
+                {"name": "web_crawl", "description": "抓取网页正文并提取为 Markdown"},
+                {"name": "read_file", "description": "读取本地文本文件内容"},
+                {"name": "create_plugin", "description": "按鲸语插件规范创建或修改插件"},
+                {"name": "run_python", "description": "执行 Python 代码并返回输出"},
+                {"name": "notify_desktop", "description": "发送系统桌面通知"},
             ]}
 
         def start_job(self, kind, fn, meta=None, resume_action=None):
@@ -366,15 +379,32 @@ class TestAnalyzeHeuristicEndToEnd:
         assert cleared["ok"]
         assert m.history(ctx, {})["count"] == 0
 
-    def test_detail_level_forced(self):
+    def test_ai_autonomous_legacy_args_ignored(self):
+        """旧参数（详细度/是否澄清/问题数）不再控制行为：AI 返回的问题照常保留。"""
         ctx = self._Ctx(reply=self.GOOD)
-        out = m.analyze(ctx, {"requirement": SAMPLES["clear"], "detail_level": "lite"})
-        assert out["detail_level"] == "lite"
+        out = m.analyze(ctx, {"requirement": SAMPLES["clear"], "detail_level": "lite",
+                              "clarify": False, "max_questions": 0})
+        assert "detail_level" not in out
+        assert out["questions"] == ["是否需要推送？"]
+        assert "detail_level" not in ctx.saved["history"][0]
 
-    def test_clarify_false(self):
-        ctx = self._Ctx(reply=self.GOOD)
-        out = m.analyze(ctx, {"requirement": SAMPLES["vague"], "clarify": False})
+    def test_ai_empty_questions_kept_empty_for_vague(self):
+        reply = json.dumps({
+            "kind": "content", "title": "奶茶店文案", "summary": "写开业文案",
+            "questions": [], "prompt": "# 任务：写开业文案\n\n请写一段 150 字朋友圈文案。",
+            "acceptance": ["字数约 150 字"],
+        }, ensure_ascii=False)
+        ctx = self._Ctx(reply=reply)
+        out = m.analyze(ctx, {"requirement": SAMPLES["vague"]})
+        assert out["degraded"] is False
         assert out["questions"] == []
+
+    def test_degraded_fallback_keeps_local_questions(self):
+        ctx = self._Ctx(raise_err=True)
+        out = m.analyze(ctx, {"requirement": SAMPLES["vague"]})
+        assert out["degraded"] is True
+        assert out["questions"]
+        assert len(out["questions"]) <= 4
 
     def test_raw_markdown_reply_is_salvaged(self):
         raw = "# 任务：AI 新闻插件\n\n## 任务目标\n- 每天汇总 5 条 AI 新闻\n\n## 验收标准\n- 输出文件可直接打开"
@@ -438,10 +468,21 @@ class TestAnalyzeHeuristicEndToEnd:
 
     def test_host_capabilities_are_injected(self):
         ctx = self._Ctx(reply=self.GOOD)
-        m.analyze(ctx, {"requirement": SAMPLES["clear"]})
+        m.analyze(ctx, {"requirement": "帮我写一个抓取网页并生成文档的插件"})
         user_msg = ctx.last_messages[1]["content"]
         assert "web_crawl" in user_msg and "create_plugin" in user_msg
         assert "test-model" in user_msg
+        assert "E:/wt/data/workspace" in user_msg
+        # 工具简介和宿主工作区一起提供给模型，便于写出贴合鲸语的指令
+        assert "抓取网页正文" in user_msg
+        assert "workspace_dir" in user_msg
+
+    def test_tool_lines_prefers_relevant_tools(self):
+        tools = [{"name": f"tool_{i}", "description": "无关工具"} for i in range(30)]
+        tools += [{"name": "web_crawl", "description": "抓取网页正文并提取为 Markdown"}]
+        lines = m._tool_lines(tools, "请帮我抓取网页内容", max_tools=5)
+        assert any("web_crawl" in ln for ln in lines)
+        assert any("抓取网页正文" in ln for ln in lines)
 
     def test_degraded_reason_timeout_and_key(self):
         assert m._classify_degraded("timeout") == "timeout"
@@ -468,11 +509,20 @@ class TestAnalyzeHeuristicEndToEnd:
         man = _json.load(open(manifest_path, encoding="utf-8"))
         assert man["version"] == m.PLUGIN_VERSION
         assert man["selftest"]["action"] == "health"
-        assert "notify_on_done" in man["config_schema"]["properties"]
+        props = man["config_schema"]["properties"]
+        assert "notify_on_done" in props
+        # v1.4：详细度 / 澄清问题数设置已移除
+        assert "detail_level" not in props and "ask_questions_max" not in props
+        cap_params = man["contributes"]["capabilities"][0]["parameters"]["properties"]
+        assert set(cap_params) == {"requirement", "context"}
         ui = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui", "index.html"),
                   encoding="utf-8").read()
         for token in ("whale.on", "job.progress", "job.done"):
             assert token in ui, token
+        # UI 不再暴露三个设置控件，也不再向 analyze 传旧参数
+        for removed in ('id="level"', 'id="qmax"', 'id="clarify"', "详细度", "澄清问题数", "需要澄清要点",
+                        "detail_level", "max_questions", "LEVEL_NAMES"):
+            assert removed not in ui, removed
 
     def test_async_job_declares_resume_and_notifies(self):
         ctx = self._Ctx(reply=self.GOOD)
@@ -485,6 +535,7 @@ class TestAnalyzeHeuristicEndToEnd:
         assert "提示词已生成" in ctx.notified[0][1]
 
         ctx2 = self._Ctx(reply=self.GOOD)
+        # 兼容旧任务账本：meta 里残留 detail_level / clarify / max_questions 也能正常恢复
         res = m.resume(ctx2, {"job_id": "job_old", "meta": {
             "requirement": SAMPLES["clear"], "context": "补充背景",
             "detail_level": "standard", "clarify": True, "max_questions": 3,

@@ -18,7 +18,7 @@ import prompts as prompts_mod
 
 plugin = Plugin()
 
-PLUGIN_VERSION = "1.3.0"
+PLUGIN_VERSION = "1.4.0"
 
 # ── 常量 ──────────────────────────────────────────────────────────────────
 
@@ -372,24 +372,8 @@ def profile_requirement(text, context=""):
     }
 
 
-def pick_detail_level(profile, requested="auto"):
-    """按画像决定详细度档位。"""
-    requested = str(requested or "auto").strip().lower()
-    if requested in ("lite", "standard", "deep"):
-        return requested
-    intent = profile.get("intent_level")
-    complexity = profile.get("complexity")
-    if intent in ("simple", "vague") and complexity == "low":
-        return "lite"
-    if complexity == "high":
-        return "deep"
-    if complexity == "medium":
-        return "standard"
-    return "lite" if intent != "detailed" else "deep"
-
-
-def heuristic_questions(profile, kind, limit=5):
-    """没有模型时的兜底澄清问题：按缺失项 + 类型题库组合。"""
+def heuristic_questions(profile, kind, limit=4):
+    """模型不可用时的本地兜底澄清问题：按缺失项 + 类型题库组合。"""
     limit = max(0, int(limit))
     if limit <= 0:
         return []
@@ -408,8 +392,68 @@ def heuristic_questions(profile, kind, limit=5):
 
 # ── 宿主能力与错误分类 ────────────────────────────────────────────────────
 
-def _host_context(ctx):
-    """读取宿主真实工具/能力清单，供提示词引用真实工具名，避免臆造。"""
+# 写提示词时最常被引用的鲸语核心工具：尽量保证它们出现在宿主环境清单里
+_PRIORITY_TOOLS = (
+    "read_file", "write_file", "edit_file", "list_files", "run_command", "run_python",
+    "search_web", "fetch_url", "create_plugin", "plugin_manage", "ask_user",
+    "task_checkpoint_save", "task_checkpoint_load", "notify_desktop",
+)
+
+
+def _tool_lines(tools, requirement="", *, max_tools=80, char_budget=5200):
+    """把宿主工具清单压缩成「工具名：简介」，按需求关键词相关性 + 核心工具优先排序。"""
+    entries = []
+    for item in tools or []:
+        if isinstance(item, dict):
+            name = str(item.get("name") or "").strip()
+            desc = re.sub(r"\s+", " ", str(item.get("description") or "")).strip()
+        else:
+            name, desc = str(item or "").strip(), ""
+        if name:
+            entries.append((name, desc))
+    if not entries:
+        return []
+
+    req = str(requirement or "").lower()
+    tokens = set(re.findall(r"[a-z0-9_]{3,}", req))
+    for word in re.findall(r"[\u4e00-\u9fff]+", req):
+        for i in range(len(word) - 1):
+            tokens.add(word[i:i + 2])
+
+    def score(entry):
+        name, desc = entry
+        hay = (name + " " + desc).lower()
+        return sum(1 for t in tokens if t and t in hay)
+
+    by_name = {name: (name, desc) for name, desc in entries}
+    ordered, seen = [], set()
+
+    def add(entry):
+        if entry and entry[0] not in seen:
+            seen.add(entry[0])
+            ordered.append(entry)
+
+    if tokens:
+        for entry in sorted(entries, key=lambda e: (-score(e), e[0])):
+            if score(entry) > 0:
+                add(entry)
+    for name in _PRIORITY_TOOLS:
+        add(by_name.get(name))
+    for entry in sorted(entries, key=lambda e: e[0]):
+        add(entry)
+
+    lines, used = [], 0
+    for name, desc in ordered[:max_tools]:
+        line = f"- {name}：{_clip(desc, 56)}" if desc else f"- {name}"
+        if used + len(line) + 1 > char_budget and lines:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return lines
+
+
+def _host_context(ctx, requirement=""):
+    """读取宿主真实环境/工具清单，供提示词引用真实工具名与路径，避免臆造。"""
     parts = []
     try:
         info = ctx.host_info() if hasattr(ctx, "host_info") else None
@@ -417,27 +461,22 @@ def _host_context(ctx):
             if info.get("model"):
                 parts.append(f"宿主当前模型：{info['model']}")
             if info.get("workspace_dir"):
-                parts.append(f"宿主工作区：{info['workspace_dir']}")
+                parts.append(f"当前工作区（workspace_dir，相对路径以它为根）：{info['workspace_dir']}")
+            if info.get("active_dir"):
+                parts.append(f"当前活动目录：{info['active_dir']}")
     except Exception:  # noqa: BLE001 - 宿主能力发现失败不影响生成
         pass
     try:
         tools_res = ctx.list_tools() if hasattr(ctx, "list_tools") else None
         tools = tools_res.get("tools") if isinstance(tools_res, dict) else None
         if isinstance(tools, list) and tools:
-            names = []
-            for item in tools:
-                if isinstance(item, dict):
-                    name = str(item.get("name") or "").strip()
-                else:
-                    name = str(item or "").strip()
-                if name:
-                    names.append(name)
-            if names:
-                shown = "、".join(names[:120])
-                more = f" 等共 {len(names)} 个" if len(names) > 120 else ""
+            lines = _tool_lines(tools, requirement)
+            if lines:
+                total = len(tools)
                 parts.append(
-                    "当前鲸语真实可用工具名单（可在 prompt 中引用；未列出的工具名不要编造）："
-                    f"{shown}{more}"
+                    "鲸语真实可用工具（只可引用这里出现的工具名；未列出的不要编造，可用通用工具实现）：\n"
+                    + "\n".join(lines)
+                    + (f"\n（共 {total} 个工具，已按与当前需求的相关性筛选展示）" if total > len(lines) else "")
                 )
     except Exception:  # noqa: BLE001 - 能力清单缺失时退回通用提示
         pass
@@ -458,22 +497,22 @@ def _classify_degraded(error_text, meta=None):
 
 # ── 模型调用 ──────────────────────────────────────────────────────────────
 
-def _call_model(ctx, requirement, *, context="", detail_level="auto", kind="general",
-                clarify=True, max_questions=5, extra="", profile=None, on_chunk=None):
-    """调用鲸语当前模型拿结构化 JSON。返回 (obj | None, meta)。"""
+def _call_model(ctx, requirement, *, context="", kind="general",
+                extra="", profile=None, on_chunk=None):
+    """调用鲸语当前模型拿结构化 JSON。返回 (obj | None, meta)。
+
+    详略、结构、是否需要澄清均由模型自主判断，插件不再传详细度档位或问题数量。
+    """
     timeout = float(ctx.cfg("model_timeout", 240) or 240)
     temperature = float(ctx.cfg("temperature", 0.4) or 0.4)
     max_tokens = None
     try:
-        target = {"deep": 5200, "standard": 3600, "lite": 2400}.get(detail_level, 4200)
-        max_tokens = ctx.ai_budget(target, json_output=True)
+        max_tokens = ctx.ai_budget(6400, json_output=True)
     except Exception:  # noqa: BLE001 - 预算辅助不可用则用默认
         max_tokens = None
 
     messages = prompts_mod.build_messages(
-        requirement, context=context, detail_level=detail_level,
-        kind=kind, clarify=clarify, max_questions=max_questions, extra=extra,
-        profile=profile,
+        requirement, context=context, kind=kind, extra=extra, profile=profile,
     )
     meta = {"ok": False, "error": "", "truncated": False, "elapsed_ms": 0, "parse_mode": "json"}
     try:
@@ -677,7 +716,7 @@ def build_prompt_markdown(data, *, requirement="", context="", profile=None):
     return "\n".join(lines).strip()
 
 
-def merge_result(obj, profile, *, requirement, context, detail_level, clarify, max_questions):
+def merge_result(obj, profile, *, requirement, context):
     """把模型 JSON 与本地画像合并成最终结构；缺字段自动补齐。"""
     obj = obj if isinstance(obj, dict) else {}
     raw_prompt = str(obj.get("_raw_prompt") or "").strip()
@@ -689,7 +728,8 @@ def merge_result(obj, profile, *, requirement, context, detail_level, clarify, m
     deliverables = _as_deliverables(obj.get("deliverables"), 8)
     constraints = _as_str_list(obj.get("constraints"), 8)
     assumptions = _as_str_list(obj.get("assumptions"), 6)
-    questions = _as_str_list(obj.get("questions"), max_questions) if clarify else []
+    # 是否需要澄清、给几条完全由模型判断：这里只做数量安全上限，不做“模糊就硬塞问题”
+    questions = _as_str_list(obj.get("questions"), 8)
     risks = _as_str_list(obj.get("risks"), 5)
     acceptance = _as_str_list(obj.get("acceptance"), 6)
     next_actions = _as_str_list(obj.get("next_actions"), 4)
@@ -698,8 +738,6 @@ def merge_result(obj, profile, *, requirement, context, detail_level, clarify, m
         goals = [f"完成用户需求：{_clip(_norm_space(requirement), 60)}"]
         if not raw_prompt:
             assumptions.append("模型未返回目标，已用原始需求兜底，建议人工确认。")
-    if not questions and clarify and profile.get("intent_level") in ("vague", "simple"):
-        questions = heuristic_questions(profile, kind, max_questions)
     if not acceptance:
         acceptance = _default_acceptance(kind)
 
@@ -726,7 +764,6 @@ def merge_result(obj, profile, *, requirement, context, detail_level, clarify, m
         "acceptance": acceptance,
         "next_actions": next_actions,
         "prompt": _clean_prompt(raw_prompt or obj.get("prompt") or ""),
-        "detail_level": detail_level,
         "profile": profile,
     }
     data["prompt"] = build_prompt_markdown(
@@ -742,8 +779,7 @@ def render_text(data):
         f"# 🧞 许愿大师 · {d['title']}",
         "",
         f"- **需求类型**：{d['kind_name']}（{d['kind']}）",
-        f"- **清晰度判断**：{d['intent_level']}",
-        f"- **提示词档位**：{d['detail_level']}",
+        f"- **需求清晰度**：{d['intent_level']}",
         f"- **理解摘要**：{d['summary']}",
         "",
         "## 可直接复制的鲸语提示词",
@@ -797,9 +833,9 @@ def _history_save(ctx, item):
 # ── 核心动作 ──────────────────────────────────────────────────────────────
 
 _PIPELINE_STEPS = (
-    "识别需求画像",
+    "理解需求与判断复杂度",
     "读取鲸语宿主能力",
-    "调用鲸语模型深度分析",
+    "AI 自主分析与撰写指令",
     "整理结构并生成提示词",
     "保存历史记录",
 )
@@ -860,9 +896,6 @@ def _job_meta(req_args):
     return {
         "requirement": str(req_args.get("requirement") or ""),
         "context": str(req_args.get("context") or "")[:8000],
-        "detail_level": str(req_args.get("detail_level") or "auto"),
-        "clarify": req_args.get("clarify", True),
-        "max_questions": req_args.get("max_questions"),
         "extra": str(req_args.get("extra") or "")[:600],
         "notify": bool(req_args.get("notify", True)),
     }
@@ -892,7 +925,10 @@ def health(ctx, args):
     """轻量自检/版本探针（manifest.selftest 使用）。"""
     return {
         "ok": True, "plugin": "wish_master", "version": PLUGIN_VERSION,
-        "features": ["async_job", "resume_action", "job_ui_events", "desktop_notify"],
+        "features": [
+            "async_job", "resume_action", "job_ui_events", "desktop_notify",
+            "ai_autonomous_depth", "ai_autonomous_clarify", "host_tool_aware",
+        ],
         "resume_action": "resume",
     }
 
@@ -902,9 +938,8 @@ def resume(ctx, args):
     """宿主恢复被中断/失败的 async analyze 任务：用账本 meta 重新发起分析。"""
     args = args if isinstance(args, dict) else {}
     meta = args.get("meta") if isinstance(args.get("meta"), dict) else {}
-    req_args = {k: meta.get(k) for k in (
-        "requirement", "context", "detail_level", "clarify", "max_questions", "extra", "notify",
-    ) if meta.get(k) is not None}
+    req_args = {k: meta.get(k) for k in ("requirement", "context", "extra", "notify")
+                if meta.get(k) is not None}
     req_args["async"] = True
     if not _norm_space(req_args.get("requirement") or ""):
         return {"ok": False, "error": "原任务缺少需求内容，无法恢复"}
@@ -947,52 +982,41 @@ def _analyze_impl(ctx, args, job=None):
     context = _norm_space(args.get("context") or "")
     if len(context) > 8000:
         context = context[:8000]
-    detail_level = str(args.get("detail_level") or ctx.cfg("detail_level", "auto") or "auto").lower()
-    if detail_level not in prompts_mod.DETAIL_LEVELS:
-        detail_level = "auto"
-    clarify = args.get("clarify", True)
-    clarify = bool(clarify) if not isinstance(clarify, str) else clarify.lower() not in ("0", "false", "no")
-    raw_max_q = args.get("max_questions")
-    if raw_max_q is None:
-        raw_max_q = ctx.cfg("ask_questions_max", 5)
-    try:
-        max_questions = int(raw_max_q)
-    except (TypeError, ValueError):
-        max_questions = 5
-    max_questions = max(0, min(8, max_questions))
+    # 详略、澄清问题数量与是否需要澄清，全部由 AI 自主判断；旧参数（detail_level /
+    # clarify / max_questions）仅为兼容旧调用方保留入口，不再影响任何行为。
 
     steps = _new_steps()
-    _job_update(job, steps=steps, phase="profile", message="正在识别需求画像…", progress=0, output="")
+    _job_update(job, steps=steps, phase="profile", message="正在理解需求并判断复杂度…", progress=0, output="")
     _set_step(steps, 0, "running")
     _job_update(job, steps=steps)
 
     profile = profile_requirement(requirement, context)
-    used_level = pick_detail_level(profile, detail_level)
     coverage_pct = int(round(float(profile.get("coverage") or 0) * 100))
     _set_step(steps, 0, "done", f"{prompts_mod._KIND_NAMES.get(profile['kind'], '通用任务')} · {profile['intent_level']} · 完整度 {coverage_pct}%")
     _job_update(job, steps=steps, phase="profile", message=f"已识别：{prompts_mod._KIND_NAMES.get(profile['kind'], '通用任务')}", progress=1)
 
     ctx.log(
         f"analyze: kind={profile['kind']} intent={profile['intent_level']} "
-        f"level={used_level} coverage={profile.get('coverage')}"
+        f"coverage={profile.get('coverage')}"
     )
 
     _set_step(steps, 1, "running")
-    _job_update(job, steps=steps, phase="host", message="正在读取鲸语宿主能力与工具清单…", progress=1)
+    _job_update(job, steps=steps, phase="host", message="正在读取鲸语宿主环境与真实工具清单…", progress=1)
     extra_parts = []
     if args.get("extra"):
         extra_parts.append(_clip(str(args.get("extra") or ""), 600))
-    host_ctx = _host_context(ctx)
+    host_ctx = _host_context(ctx, requirement)
     if host_ctx:
         extra_parts.append(host_ctx)
     _set_step(steps, 1, "done", "已读取真实可用工具" if host_ctx else "未读取到工具清单，按通用能力生成")
     _job_update(job, steps=steps, phase="host", message="宿主能力读取完成", progress=2)
     missing = profile.get("missing") or []
     if missing:
-        extra_parts.append("本地检查到以下信息可能缺失，请在不阻塞交付的前提下做合理假设，并把真正影响结果的问题放进 questions：" + "、".join(missing))
+        extra_parts.append("本地检查到以下信息可能缺失（仅供参考，由你自主判断）：能合理默认的写进 assumptions，"
+                           "真正影响结果且无法默认的才放进 questions；不要为了凑数硬问。" + "、".join(missing))
 
     _set_step(steps, 2, "running")
-    _job_update(job, steps=steps, phase="generating", message="正在调用鲸语模型深度分析需求…", progress=2, output="")
+    _job_update(job, steps=steps, phase="generating", message="AI 正在自主分析需求并撰写鲸语指令…", progress=2, output="")
     stream_parts = []
     last_push = [0.0]
 
@@ -1013,8 +1037,7 @@ def _analyze_impl(ctx, args, job=None):
             )
 
     obj, meta = _call_model(
-        ctx, requirement, context=context, detail_level=used_level,
-        kind=profile["kind"], clarify=clarify, max_questions=max_questions,
+        ctx, requirement, context=context, kind=profile["kind"],
         extra="\n".join(extra_parts), profile=profile,
         on_chunk=_on_chunk if job is not None else None,
     )
@@ -1038,7 +1061,8 @@ def _analyze_impl(ctx, args, job=None):
             if degraded_reason == "no_api_key":
                 err = "模型未配置可用 API Key（设置 → 模型与网关）"
             assumptions.append(f"模型错误：{err}")
-        fallback_qs = heuristic_questions(profile, profile["kind"], max_questions) if clarify else []
+        # 仅当模型不可用时，才由本地题库生成兜底澄清问题
+        fallback_qs = heuristic_questions(profile, profile["kind"], 4)
         obj = {
             "kind": profile["kind"],
             "title": _clip(requirement, 24),
@@ -1050,7 +1074,7 @@ def _analyze_impl(ctx, args, job=None):
             "assumptions": assumptions,
             "questions": fallback_qs,
             "risks": ["未配置模型时分析较粗，缺少针对当前环境的细节校验。"],
-            "prompt": _fallback_prompt(requirement, profile, used_level, fallback_qs, context=context),
+            "prompt": _fallback_prompt(requirement, profile, fallback_qs, context=context),
             "acceptance": _default_acceptance(profile["kind"]),
             "next_actions": ["确认澄清要点后把提示词发给鲸语执行", "如已配置模型，重试可获得更深入的分析与提示词"],
         }
@@ -1061,7 +1085,6 @@ def _analyze_impl(ctx, args, job=None):
     _job_update(job, steps=steps)
     data = merge_result(
         obj, profile, requirement=requirement, context=context,
-        detail_level=used_level, clarify=clarify, max_questions=max_questions,
     )
     data["requirement"] = requirement
     data["context"] = context
@@ -1091,7 +1114,7 @@ def _analyze_impl(ctx, args, job=None):
             k: data.get(k) for k in (
                 "id", "kind", "kind_name", "title", "summary", "intent_level",
                 "goals", "deliverables", "constraints", "assumptions", "questions",
-                "risks", "acceptance", "next_actions", "prompt", "detail_level",
+                "risks", "acceptance", "next_actions", "prompt",
                 "prompt_chars", "degraded", "degraded_reason", "model", "created_at",
             )
         }
@@ -1108,7 +1131,7 @@ def _analyze_impl(ctx, args, job=None):
     return data
 
 
-def _fallback_prompt(requirement, profile, level, questions, context=""):
+def _fallback_prompt(requirement, profile, questions, context=""):
     """模型不可用时的兜底提示词（仍然结构完整、可执行）。"""
     kind = profile["kind"]
     missing = profile.get("missing") or []
@@ -1127,8 +1150,6 @@ def _fallback_prompt(requirement, profile, level, questions, context=""):
     lines = [build_prompt_markdown(data, requirement=requirement, context=context, profile=profile)]
     if questions:
         lines += ["", "## 待确认问题", *[f"- {q}" for q in questions]]
-    if level == "deep":
-        lines += ["", "## 补充要求", "- 先给出至少两种可行方案及取舍理由，再执行更稳妥的一种。", "- 记录关键假设与验证结果，便于复盘。"]
     return "\n".join(lines)
 
 
