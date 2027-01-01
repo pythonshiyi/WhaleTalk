@@ -215,14 +215,6 @@ export default function Sidebar({
             )}
             <button
               type="button"
-              className={`sb-icon-btn ${secOpen ? "is-on" : ""}`}
-              title={cautiousOn ? "谨慎模式已开启 · 点击查看安全状态" : "安全状态速览（谨慎模式 / 黑名单 / 审批动作）"}
-              aria-label="安全状态速览"
-              aria-expanded={secOpen}
-              onClick={() => setSecOpen((v) => !v)}
-            ><Icon name="shield" size={16} /></button>
-            <button
-              type="button"
               className="sb-icon-btn"
               title={`当前模型：${status ? status.model : statusErr ? "未连接" : "连接中"} · 打开设置`}
               aria-label="打开设置"
