@@ -845,6 +845,27 @@ def test_bundled_plugins_auto_sync_update_and_protect_uninstall(tmp_path, monkey
     assert os.path.isdir(ps.plugin_dir("bundled_demo"))
 
 
+def test_stale_bundled_plugin_becomes_private_and_uninstallable(tmp_path, monkeypatch):
+    """自带源已下架的历史插件：不再显示为自带，且允许卸载。"""
+    bundled = tmp_path / "bundled_plugins"
+    bundled.mkdir()
+    monkeypatch.setattr(ps, "_BUNDLED_DIR", str(bundled))
+    src = _write_plugin(tmp_path / "stale_src", _manifest(pid="stale_demo"), DEMO_MAIN)
+    # 模拟旧版本从自带目录安装后，bundled_plugins/stale_demo 已从仓库移除
+    res = ps.install_directory(str(src), overwrite=True, enable=True, source="bundled",
+                               origin=str(bundled / "stale_demo"))
+    assert res["ok"], res
+    info = ps.plugin_info("stale_demo")
+    assert info["bundled"] is False
+    summary = ps.sync_bundled_plugins()
+    assert "stale_demo" in summary["unmanaged"], summary
+    state = ps._load_state()
+    assert state["stale_demo"]["bundled"] is False and state["stale_demo"]["origin"] == ""
+    removed = ps.uninstall_plugin("stale_demo")
+    assert removed["ok"], removed
+    assert ps.plugin_info("stale_demo") is None
+
+
 def test_bundled_weaver_is_second_default_plugin_and_valid():
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     root = os.path.join(repo, "bundled_plugins")
@@ -855,7 +876,7 @@ def test_bundled_weaver_is_second_default_plugin_and_valid():
     assert manifest["id"] == "weaver" and manifest["version"] == "2.5.0"
     okw, errsw, mw = ps.validate_plugin_dir(os.path.join(root, "wechat_pub"))
     assert okw, errsw
-    assert mw["id"] == "wechat_pub" and mw["version"] == "4.1.0"
+    assert mw["id"] == "wechat_pub" and mw["version"] == "4.2.0"
     caps = manifest["contributes"]["capabilities"]
     names = {c["name"] for c in caps}
     assert {"p_weaver_fetch", "p_weaver_run", "p_weaver_query", "p_weaver_login", "p_weaver_diff"} <= names

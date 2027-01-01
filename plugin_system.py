@@ -152,6 +152,19 @@ def _is_bundled_origin(origin):
         return False
 
 
+def _has_bundled_source(plugin_id):
+    """bundled_plugins/<id>/plugin.json 是否仍存在。
+
+    历史状态里 entry.bundled=True 的插件可能已从自带目录下架（例如改为本地私有插件），
+    旧实现只看 state 标记，会永久显示为「自带」且不可卸载。判定自带时必须同时核对源仍在。
+    """
+    try:
+        src = os.path.join(bundled_plugins_root(), _safe_id(plugin_id), "plugin.json")
+        return os.path.isfile(src)
+    except (OSError, ValueError):
+        return False
+
+
 def _dir_fingerprint(path):
     """目录内容指纹（忽略缓存/锁文件），用于判断自带插件是否需要同步。"""
     root = os.path.abspath(str(path or ""))
@@ -1911,8 +1924,10 @@ def sync_bundled_plugins():
         "unchanged": [], "errors": [],
     }
     if not root or not os.path.isdir(root):
+        out["unmanaged"] = _reconcile_stale_bundled(set())
         return out
     os.makedirs(plugins_root(), exist_ok=True)
+    bundled_ids = set()
     for name in sorted(os.listdir(root)):
         if not _ID_RE.match(name):
             continue
@@ -1931,6 +1946,7 @@ def sync_bundled_plugins():
             out["errors"].append(msg)
             out["ok"] = False
             continue
+        bundled_ids.add(pid)
         target = plugin_dir(pid)
         existed = os.path.isdir(target)
         src_sig = _dir_fingerprint(src)
@@ -1962,7 +1978,29 @@ def sync_bundled_plugins():
             out["errors"].append(f"{pid}: {res.get('error') or '同步失败'}")
             continue
         (out["updated"] if existed else out["installed"]).append(pid)
+    out["unmanaged"] = _reconcile_stale_bundled(bundled_ids)
     return out
+
+
+def _reconcile_stale_bundled(bundled_ids):
+    """清除已不在 bundled_plugins/ 中的历史自带标记，让它们恢复为可卸载的普通插件。"""
+    unmanaged = []
+    state = _load_state()
+    changed = False
+    for pid, entry in list(state.items()):
+        if not isinstance(entry, dict) or not entry.get("bundled") or pid in bundled_ids:
+            continue
+        entry = dict(entry)
+        origin = str(entry.get("origin") or "").strip()
+        if origin and (_is_bundled_origin(origin) or not os.path.isdir(origin)):
+            entry["origin"] = ""
+        entry["bundled"] = False
+        state[pid] = entry
+        changed = True
+        unmanaged.append(pid)
+    if changed:
+        _save_state(state)
+    return unmanaged
 
 
 def load_all():
@@ -2315,7 +2353,7 @@ def uninstall_plugin(plugin_id, *, keep_data=False):
             return {"ok": False, "error": f"插件不存在：{pid}"}
         state0 = _load_state()
         entry0 = state0.get(pid) if isinstance(state0.get(pid), dict) else {}
-        if entry0.get("bundled"):
+        if entry0.get("bundled") and _has_bundled_source(pid):
             return {"ok": False, "error": f"自带插件不可卸载：{pid}（可停用；随版本更新自动同步）"}
         backup_dir = ""
         if not keep_data:
@@ -2396,7 +2434,7 @@ def plugin_info(plugin_id, *, include_logs=True):
         "author": str(manifest.get("author") or ""),
         "api": str(manifest.get("api") or ""),
         "source_dir": origin if origin and os.path.isdir(origin) else "",
-        "bundled": bool(entry.get("bundled")),
+        "bundled": bool(entry.get("bundled")) and _has_bundled_source(pid),
         "pinned": bool(entry.get("pinned")),
         "pinned_at": float(entry.get("pinned_at") or 0),
         "valid": ok,
