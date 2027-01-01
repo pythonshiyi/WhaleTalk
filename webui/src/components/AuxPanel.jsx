@@ -8,6 +8,7 @@ import Group from "./CollapsibleGroup.jsx";
 import formatToolResult from "../formatToolResult.js";
 
 import { silentWarn } from "../quiet.js";
+import { getSelectedText, writeClipboard } from "../selectionText.js";
 
 // ── 启动即预取（不等打开面板才加载）──────────────────
 const PREFETCHED = {
@@ -72,8 +73,9 @@ function TglRow({ label, hint, on, onClick }) {
 
 function copyText(text) {
   const s = String(text == null ? "" : text);
-  if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(s);
-  return Promise.reject(new Error("clipboard unavailable"));
+  return writeClipboard(s).then((ok) => {
+    if (!ok) throw new Error("clipboard unavailable");
+  });
 }
 
 function fmtRel(m) {
@@ -1461,6 +1463,7 @@ export function DeliverablesSection({ products, items, onGoFiles, onInject, onPr
 function ActivityTab({ activity, products, onGoFiles, onInject, active, sessionId, onPreview }) {
   const [fullResult, setFullResult] = React.useState({});
   const [copied, setCopied] = React.useState("");
+  const stepSelRef = React.useRef({ key: "", text: "" });
   const [expanded, setExpanded] = React.useState(null);
   const [statusFilter, setStatusFilter] = React.useState("all");
   const [toolFilter, setToolFilter] = React.useState("");
@@ -1529,7 +1532,12 @@ function ActivityTab({ activity, products, onGoFiles, onInject, active, sessionI
 
   const prodList = Array.isArray(products) ? products : [];
   const flashCopy = (key) => { setCopied(key); setTimeout(() => setCopied(""), 1500); };
-  const copyStep = (s, key) => copyText(`# ${s.tool}\n参数：${s.argsText || "—"}\n结果：\n${s.result == null ? "" : String(s.result)}`).then(() => flashCopy(key)).catch(() => {});
+  const copyStep = (s, key) => {
+    const full = `# ${s.tool}\n参数：${s.argsText || "—"}\n结果：\n${s.result == null ? "" : String(s.result)}`;
+    const captured = stepSelRef.current.key === key ? stepSelRef.current.text : "";
+    stepSelRef.current = { key: "", text: "" };
+    return copyText(captured || full).then(() => flashCopy(key)).catch(() => {});
+  };
   const copyAll = () => copyText(turns.map((t) => `## 轮次 ${t.taskId + 1}${t.time ? ` (${t.time})` : ""}\n` + t.steps.map((s) => `[${s.status}] ${s.tool}${s.duration ? ` (${s.duration}s)` : ""}\n  ${s.argsText || ""}\n  ${s.result == null ? "" : String(s.result)}`).join("\n\n")).join("\n\n")).then(() => flashCopy("all")).catch(() => {});
 
   const toggleTurn = (id) => {
@@ -1674,7 +1682,15 @@ function ActivityTab({ activity, products, onGoFiles, onInject, active, sessionI
                                           {fullResult[stepKey] ? "收起" : `展开全部（${raw.length} 字）`}
                                         </button>
                                       )}
-                                      <button className="msg-op" onClick={() => copyStep(s, stepKey)}>{copied === stepKey ? "已复制" : "复制"}</button>
+                                      <button
+                                        className="msg-op"
+                                        title="复制选中内容；未选中则复制完整步骤"
+                                        onMouseDown={(e) => {
+                                          const box = e.currentTarget.closest && e.currentTarget.closest(".act-step");
+                                          stepSelRef.current = { key: stepKey, text: box ? getSelectedText(box) : "" };
+                                        }}
+                                        onClick={() => copyStep(s, stepKey)}
+                                      >{copied === stepKey ? "已复制" : "复制"}</button>
                                     </div>
                                   </>
                                 )}

@@ -4,6 +4,9 @@ import { initialRailOpen, normalizeRailView, railPreview, readRailPref, writeRai
 import { useRailView } from "../useRailView.js";
 import * as api from "../api.js";
 import { unwrapLongText } from "../longTextUtil.js";
+import {
+  captureSelectionOnMouseDown, getSelectedText, normalizeSelectedText, resolveCopyText, writeClipboard,
+} from "../selectionText.js";
 import { cleanForSpeech, speakText, stopSpeak, primeAudio } from "../ttsUtil.js";
 import { extractTurnArtifacts } from "../extractProducts.js";
 import { buildTurnFlow } from "../segmentNotes.js";
@@ -373,6 +376,9 @@ function TeamRunSteps({ result }) {
 function Step({ t, index }) {
   const status = t.status === "failed" ? "fail" : t.status === "running" ? "run" : "done";
   const [open, setOpen] = React.useState(status === "fail");
+  const [copied, setCopied] = React.useState(false);
+  const stepRef = React.useRef(null);
+  const selRef = React.useRef("");
   const argsText = React.useMemo(() => {
     try { return JSON.stringify(t.args || {}, null, 2); } catch (e) { return String(t.args || ""); }
   }, [t.args]);
@@ -382,8 +388,17 @@ function Step({ t, index }) {
     return parts.join("  ") || "";
   }, [t.args]);
   const result = t.result == null ? "" : String(t.result);
+  const copyStep = async () => {
+    const full = `# ${t.tool}\n参数：${argsText}\n结果：\n${String(result).replace(/__TEAM_JSON__\{.*\}/, "").trim()}`;
+    const text = resolveCopyText(stepRef.current, selRef.current, full);
+    selRef.current = "";
+    if (await writeClipboard(text)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    }
+  };
   return (
-    <div className={`step step-${status} ${open ? "step-open" : ""}`}>
+    <div ref={stepRef} className={`step step-${status} ${open ? "step-open" : ""}`}>
       <span className="step-node">{status === "done" ? "✓" : status === "fail" ? "✕" : index}</span>
       <div className="step-row" role="button" tabIndex={0} aria-expanded={open}
         onClick={() => setOpen(!open)}
@@ -407,7 +422,7 @@ function Step({ t, index }) {
           </div>}
           {!result && status === "run" && <div className="sd-result"><span className="sd-lbl">结果</span>等待中…</div>}
           <div className="sd-ops">
-            <button className="msg-op" onClick={(e) => { e.stopPropagation(); navigator.clipboard?.writeText(`# ${t.tool}\n参数：${argsText}\n结果：\n${String(result).replace(/__TEAM_JSON__\{.*\}/, "").trim()}`).catch(() => {}); }}>复制</button>
+            <button className="msg-op" title="复制选中内容；未选中则复制完整步骤" onMouseDown={captureSelectionOnMouseDown(stepRef, selRef)} onClick={(e) => { e.stopPropagation(); copyStep(); }}>{copied ? "已复制" : "复制"}</button>
           </div>
         </div>
       )}
@@ -550,12 +565,24 @@ function SegNote({ n }) {
 function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQuote, onFork, onEdit, onRegenerate, onContinue, onFocusActivity, onPlanControl, onCompactRetry, onNewChat, onGoSettings, onExport, onPreview, onInsertEditor }) {
   const [copied, setCopied] = React.useState(false);
   const [diagMsg, setDiagMsg] = React.useState("");
+  const rootRef = React.useRef(null);
+  const selRef = React.useRef("");
+  const takeSelection = () => {
+    const sel = normalizeSelectedText(selRef.current) || getSelectedText(rootRef.current);
+    selRef.current = "";
+    return sel;
+  };
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(unwrapLongText(msg.text || ""));
+    const text = resolveCopyText(rootRef.current, selRef.current, unwrapLongText(msg.text || ""));
+    selRef.current = "";
+    if (await writeClipboard(text)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1200);
-    } catch (e) { silentWarn(e, "Message"); }
+    }
+  };
+  const quote = () => {
+    const selected = takeSelection();
+    if (onQuote) onQuote(selected);
   };
 
   const [speaking, setSpeaking] = React.useState(false);
@@ -604,7 +631,7 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
   if (msg.role === "user") {
     const hasAtt = (msg.images && msg.images.length) || (msg.files && msg.files.length);
     return (
-      <div className={`msg msg-user${enter ? " msg-enter" : ""}`}>
+      <div ref={rootRef} className={`msg msg-user${enter ? " msg-enter" : ""}`}>
         <div className="msg-user-bubble">
           {isPinned && <span className="msg-flag msg-flag-pin" aria-hidden="true"><Icon name="pin" size={12} fill="currentColor" /></span>}
           {hasAtt ? <UserAttachments images={msg.images} files={msg.files} /> : null}
@@ -613,11 +640,11 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
         <div className="msg-user-avatar">我</div>
         <div className="msg-ops">
           {time && <span className="msg-time">{time}</span>}
-          <button className="msg-op" title="复制" aria-label="复制" onClick={copy}><Icon name="copy" size={14} /></button>
+          <button className="msg-op" title="复制（有选区时只复制选中内容）" aria-label="复制" onMouseDown={captureSelectionOnMouseDown(rootRef, selRef)} onClick={copy}><Icon name={copied ? "check" : "copy"} size={14} /></button>
           <button className="msg-op" title={isPinned ? "取消固定" : "固定（压缩时保留进摘要）"} aria-label="固定" onClick={() => onPin && onPin()}><Icon name="pin" size={14} fill={isPinned ? "currentColor" : "none"} /></button>
           <button className="msg-op" title="从此分叉为新会话" aria-label="分叉" onClick={() => onFork && onFork()}><Icon name="git-branch" size={14} /></button>
           <button className="msg-op" title="编辑并重发" aria-label="编辑" onClick={() => onEdit && onEdit()}><Icon name="pencil" size={14} /></button>
-          <button className="msg-op" title="引用此消息回复" aria-label="引用" onClick={() => onQuote && onQuote()}><Icon name="quote" size={14} /></button>
+          <button className="msg-op" title="引用选中内容；未选中则引用整条消息" aria-label="引用" onMouseDown={captureSelectionOnMouseDown(rootRef, selRef)} onClick={quote}><Icon name="quote" size={14} /></button>
           <button className="msg-op" title="重新发送（保留原附件）" aria-label="重新发送" onClick={() => onResend && onResend(msg.text, [
             ...(msg.images || []).map((p) => ({ path: p, kind: "image" })),
             ...(msg.files || []).map((f) => ({ path: f.path, name: f.name, size: f.size, kind: "file" })),
@@ -647,7 +674,7 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
   };
 
   return (
-    <div className={`msg msg-assistant${enter ? " msg-enter" : ""}${msg.streaming ? " msg-streaming" : ""}`}>
+    <div ref={rootRef} className={`msg msg-assistant${enter ? " msg-enter" : ""}${msg.streaming ? " msg-streaming" : ""}`}>
       <div className="msg-avatar" aria-hidden="true">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M3 12c1.5-4 4-6 7-6 3.5 0 5.5 2 9 2 1.6 0 2.8-.6 4-1.5-1 3-3 4.5-5 4.8.6 1.4.9 2.9.9 4.5 0 .8-.1 1.6-.3 2.3-1-.4-1.8-1-2.2-1.8-.9 1-2.4 1.7-4.2 1.7s-3.3-.7-4.2-1.7c-.4.8-1.2 1.4-2.2 1.8A11 11 0 015 15c0-1.6.3-3.1.9-4.5C4.7 10.2 3.3 8.7 3 12z" />
@@ -795,7 +822,7 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
                 <Icon name="pencil" size={14} /> 插入到编辑器
               </button>
             )}
-            <button className="msg-op" title="复制回复" aria-label="复制" onClick={copy}>
+            <button className="msg-op" title="复制（有选区时只复制选中内容）" aria-label="复制" onMouseDown={captureSelectionOnMouseDown(rootRef, selRef)} onClick={copy}>
               <Icon name={copied ? "check" : "copy"} size={14} />
             </button>
             {onExport && (
@@ -809,7 +836,7 @@ function Message({ msg, enter = false, onOpenTrace, onResend, onStar, onPin, onQ
             <button className="msg-op" title={isStarred ? "取消收藏" : "收藏"} aria-label="收藏" onClick={() => onStar && onStar()}>
               <Icon name="star" size={14} fill={isStarred ? "currentColor" : "none"} />
             </button>
-            <button className="msg-op" title="引用此消息回复" aria-label="引用" onClick={() => onQuote && onQuote()}><Icon name="quote" size={14} /></button>
+            <button className="msg-op" title="引用选中内容；未选中则引用整条消息" aria-label="引用" onMouseDown={captureSelectionOnMouseDown(rootRef, selRef)} onClick={quote}><Icon name="quote" size={14} /></button>
             <button className="msg-op" title="重新生成（旧版存变体）" aria-label="重新生成" onClick={() => onRegenerate && onRegenerate()}><Icon name="rotate" size={14} /></button>
             <button className="msg-op" title="继续生成（Beta 续写）" aria-label="继续" onClick={() => onContinue && onContinue()}><Icon name="play" size={14} /> 继续</button>
             <button className="msg-op" title="从此分叉为新会话" aria-label="分叉" onClick={() => onFork && onFork()}><Icon name="git-branch" size={14} /></button>

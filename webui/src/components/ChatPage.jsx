@@ -17,6 +17,7 @@ import { FlashContext, ToastContext } from "./FlashToast.jsx";
 import { ModeContext, DisplayContext } from "../App.jsx";
 import * as api from "../api.js";
 import { unwrapLongText } from "../longTextUtil.js";
+import { getSelectedText, normalizeSelectedText, writeClipboard } from "../selectionText.js";
 import { buildHistory, withAttachRefs, withSegmentBreak } from "../chatChain.js";
 import { speakText, getVoiceConfig, onSpeechState, stopSpeak, resumeSpeak } from "../ttsUtil.js";
 import { nowClock } from "../timeFmt.js";
@@ -549,7 +550,7 @@ const ChatMessages = React.forwardRef(function ChatMessages({
                 onResend={onSend}
                 onStar={() => onStarMsg(gi)}
                 onPin={() => onPinMsg(gi)}
-                onQuote={() => onQuoteMsg(gi)}
+                onQuote={(selected) => onQuoteMsg(gi, selected)}
                 onFork={() => onForkMsg(gi)}
                 onEdit={() => onEditMsg(gi)}
                 onRegenerate={m.role === "assistant" ? onRegenerate : undefined}
@@ -1868,12 +1869,25 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     if (!m || m.streaming) return;
     const isUser = m.role === "user";
     const isLast = gi === cur.length - 1;
+    // 在菜单打开瞬间捕获选区：点菜单项时浏览器可能已清空选区
+    const wrap = e && e.currentTarget;
+    const selected = wrap ? getSelectedText(wrap) : "";
+    const fullText = unwrapLongText(m.text || "");
+    const copyText = async (text, okMsg) => {
+      const ok = await writeClipboard(text);
+      toast(ok ? okMsg : "复制失败（剪贴板不可用）");
+    };
     msgMenu.open(e, [
-      { label: "复制", icon: "copy", onClick: () => { try { navigator.clipboard?.writeText(unwrapLongText(m.text || "")); } catch (err) { silentWarn(err, "ChatPage"); } } },
+      {
+        label: selected ? "复制选中内容" : "复制",
+        icon: "copy",
+        onClick: () => copyText(selected || fullText, selected ? "已复制选中内容" : "已复制整条消息"),
+      },
+      selected ? { label: "复制整条消息", icon: "copy", onClick: () => copyText(fullText, "已复制整条消息") } : null,
       isUser
         ? { label: m.pinned ? "取消固定" : "固定", icon: "pin", onClick: () => onPinMsg(gi) }
         : { label: m.starred ? "取消收藏" : "收藏", icon: "star", onClick: () => onStarMsg(gi) },
-      { label: "引用", icon: "quote", onClick: () => onQuoteMsg(gi) },
+      { label: selected ? "引用选中内容" : "引用", icon: "quote", onClick: () => onQuoteMsg(gi, selected) },
       isUser
         ? { label: "编辑并重发", icon: "pencil", onClick: () => onEditMsg(gi) }
         : (isLast ? { label: "重新生成", icon: "rotate", onClick: () => onRegenerate() } : null),
@@ -1907,10 +1921,15 @@ export default function ChatPage({ onGoWorkbench, onGoSettings, onGoCreate, appl
     markMsg(idx, { pinned });
   };
 
-  const onQuoteMsg = (idx) => {
+  const onQuoteMsg = (idx, selected) => {
     const m = getMsgs()[idx];
     if (!m) return;
-    const lines = (m.text || "").split("\n").slice(0, 8);
+    const picked = normalizeSelectedText(selected);
+    const all = (picked || m.text || "").split("\n");
+    // 主动选中的段落尽量完整引用；整条消息仍沿用最多 8 行的旧约束
+    const maxLines = picked ? 40 : 8;
+    const lines = all.slice(0, maxLines);
+    if (all.length > maxLines) lines.push("…");
     const quote = lines.map((l) => `> ${l}`).join("\n");
     composerRef.current?.insertText(`请结合以下内容回答：\n${quote}\n\n`);
   };

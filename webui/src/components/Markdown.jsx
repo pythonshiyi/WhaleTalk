@@ -5,6 +5,7 @@ import { parseInline } from "../mdInline.js";
 import { highlight } from "../mdHighlight.js";
 import { parseMath, mathToReact } from "../mdMath.js";
 import { streamGateDelay } from "../renderBudget.js";
+import { captureSelectionOnMouseDown, resolveCopyText, writeClipboard } from "../selectionText.js";
 
 import { silentWarn } from "../quiet.js";
 // ── 世界级 Markdown 渲染器（手写 · 零依赖 · 流式安全）────────────────
@@ -120,22 +121,30 @@ const Inline = React.memo(({ text }) => <Tokens tokens={parseInline(text)} />);
 // ── 代码块（高亮 + 复制）────────────────────────
 function CodeBlockImpl({ lang, code }) {
   const [copied, setCopied] = React.useState(false);
+  const preRef = React.useRef(null);
+  const selRef = React.useRef("");
   const html = useMemo(() => highlight(code, lang), [code, lang]);
+  const copyCode = async () => {
+    const text = resolveCopyText(preRef.current, selRef.current, code);
+    selRef.current = "";
+    try {
+      if (await writeClipboard(text)) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1200);
+      }
+    } catch (e) { silentWarn(e, "Markdown"); }
+  };
   return (
     <div className="md-code-wrap">
-      <pre className="md-code">
+      <pre className="md-code" ref={preRef}>
         {lang && <span className="md-code-lang">{lang}</span>}
         <code dangerouslySetInnerHTML={{ __html: html }} />
       </pre>
       <button
         className="md-code-copy"
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(code);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1200);
-          } catch (e) { silentWarn(e, "Markdown"); }
-        }}
+        title="复制选中内容；未选中则复制整段代码"
+        onMouseDown={captureSelectionOnMouseDown(preRef, selRef)}
+        onClick={copyCode}
       >
         {copied ? "✓ 已复制" : "复制"}
       </button>
