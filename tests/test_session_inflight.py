@@ -79,3 +79,79 @@ def test_new_turn_after_crash_preserves_partial(tmp_path, monkeypatch):
     data = _read(tmp_path, "sU3")
     assert [m["content"] for m in data["messages"]] == ["第一问", "部分…", "第二问", "第二答"]
     assert "turn_id" not in data  # 非 upsert 保存清除标记
+
+
+def test_completed_turn_saved_twice_with_same_turn_id_not_duplicated(tmp_path, monkeypatch):
+    """后台兜底落盘完整回合后，前端又保存同一 turn_id 的聚合回合：不得追加第二遍。"""
+    _setup(tmp_path, monkeypatch)
+    h = _H()
+    user = {"role": "user", "content": "写专辑企划"}
+    final_text = "已完成企划"
+    api_server._Handler._save_session(h, {
+        "id": "sU4", "messages": [user], "turn_upsert": True, "turn_id": "T4"})
+    # 作业 finally 兜底：完整工具回合（无订阅者时）
+    full_turn = [
+        user,
+        {"role": "assistant", "content": None, "reasoning_content": "思考",
+         "tool_calls": [{"id": "call_1", "type": "function",
+                         "function": {"name": "write_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "已写入"},
+        {"role": "assistant", "content": final_text, "reasoning_content": "总结"},
+    ]
+    api_server._Handler._save_session(h, {
+        "id": "sU4", "append": True, "turn_id": "T4", "messages": full_turn})
+    # 前端最终保存：聚合后的 [user, assistant] + usage
+    api_server._Handler._save_session(h, {
+        "id": "sU4", "append": True, "turn_id": "T4",
+        "messages": [user, {"role": "assistant", "content": final_text,
+                            "usage": {"prompt": 100, "completion": 20}}]})
+    data = _read(tmp_path, "sU4")
+    assert len(data["messages"]) == len(full_turn)  # 没有重复追加
+    assert [m["role"] for m in data["messages"]] == ["user", "assistant", "tool", "assistant"]
+    assert data["messages"][-1]["content"] == final_text
+    usage = data["messages"][-1]["usage"]
+    assert usage["prompt"] == 100 and usage["completion"] == 20  # 用量信息合并保留
+    assert data["messages"][-1]["reasoning_content"] == "总结"
+    assert data["last_turn_id"] == "T4" and data["last_turn_len"] == len(full_turn)
+
+
+def test_frontend_final_first_then_fallback_full_turn_keeps_richer(tmp_path, monkeypatch):
+    """前端聚合回合先落盘、后台完整回合后到：用更完整的版本替换尾部，不追加。"""
+    _setup(tmp_path, monkeypatch)
+    h = _H()
+    user = {"role": "user", "content": "写专辑企划"}
+    final_text = "已完成企划"
+    api_server._Handler._save_session(h, {
+        "id": "sU5", "append": True, "turn_id": "T5",
+        "messages": [user, {"role": "assistant", "content": final_text,
+                            "usage": {"prompt": 10, "completion": 5}}]})
+    full_turn = [
+        user,
+        {"role": "assistant", "content": None,
+         "tool_calls": [{"id": "call_1", "type": "function",
+                         "function": {"name": "write_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "已写入"},
+        {"role": "assistant", "content": final_text},
+    ]
+    api_server._Handler._save_session(h, {
+        "id": "sU5", "append": True, "turn_id": "T5", "messages": full_turn})
+    data = _read(tmp_path, "sU5")
+    assert len(data["messages"]) == len(full_turn)
+    usage = data["messages"][-1]["usage"]
+    assert usage["prompt"] == 10 and usage["completion"] == 5
+
+
+def test_different_turn_id_same_prompt_still_appends(tmp_path, monkeypatch):
+    """用户合法地再次发送同样内容（新的 turn_id）：仍作为新回合追加。"""
+    _setup(tmp_path, monkeypatch)
+    h = _H()
+    user = {"role": "user", "content": "写首诗"}
+    api_server._Handler._save_session(h, {
+        "id": "sU6", "append": True, "turn_id": "T6a",
+        "messages": [user, {"role": "assistant", "content": "床前明月光"}]})
+    api_server._Handler._save_session(h, {
+        "id": "sU6", "append": True, "turn_id": "T6b",
+        "messages": [user, {"role": "assistant", "content": "疑是地上霜"}]})
+    data = _read(tmp_path, "sU6")
+    assert len(data["messages"]) == 4
+    assert data["last_turn_id"] == "T6b"

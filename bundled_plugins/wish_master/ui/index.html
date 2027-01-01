@@ -164,7 +164,7 @@
 <body>
 <header>
   <h1>许愿大师</h1>
-  <span class="sub">把模糊需求变成鲸语的清晰指令</span>
+  <span class="sub">只输出干净的鲸语提示词</span>
   <span class="spacer"></span>
   <span id="conn" class="badge">连接中…</span>
 </header>
@@ -186,7 +186,7 @@
           <button id="clear" class="mini">清空</button>
         </div>
         <div id="status" class="status"></div>
-        <div class="hint">提示：AI 会自己判断需求要多详细、是否需要向你确认关键点——生成后结果在右侧，可直接复制提示词发给鲸语。</div>
+        <div class="hint">提示：只生成提示词本身，不附加分析报告或执行要求；鲸语 AI 自己知道怎么执行。</div>
       </div>
 
       <div class="card" style="margin-top:16px">
@@ -202,7 +202,6 @@
       <div class="out-head">
         <h2>生成结果</h2>
         <span class="spacer"></span>
-        <button id="refill" class="mini hidden">补充信息再生成</button>
       </div>
       <div id="out"><div class="placeholder">输入需求，点击「生成鲸语提示词」<br>右侧会显示可复制的结果</div></div>
     </section>
@@ -288,57 +287,6 @@
     document.body.removeChild(ta);
   }
 
-  function tagsHtml(d) {
-    var parts = [];
-    if (d.kind_name || d.kind) {
-      parts.push('<span class="tag">类型：<b>' + esc(d.kind_name || d.kind) + "</b></span>");
-    }
-    if (d.intent_level) {
-      parts.push('<span class="tag">AI 判断的清晰度：<b>' + esc(INTENT_NAMES[d.intent_level] || d.intent_level) + "</b></span>");
-    }
-    var chars = typeof d.prompt_chars === "number" ? d.prompt_chars : String(d.prompt || "").length;
-    parts.push('<span class="tag">提示词：<b>' + chars + " 字</b></span>");
-    if (d.profile && typeof d.profile.coverage === "number") {
-      parts.push('<span class="tag">信息完整度：<b>' + Math.round(d.profile.coverage * 100) + "%</b></span>");
-    }
-    if (d.degraded) {
-      parts.push('<span class="tag" style="color:var(--warn)">降级结果</span>');
-    } else if (d.model && d.model.parse_mode === "raw") {
-      parts.push('<span class="tag" style="color:var(--warn)">原始文本提取</span>');
-    }
-    return '<div class="badges">' + parts.join("") + "</div>";
-  }
-
-  function sec(title, arr, cls) {
-    if (!arr || !arr.length) return "";
-    return '<div class="sec ' + (cls || "") + '"><h3>' + esc(title) + "</h3><ul>" +
-      arr.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ul></div>";
-  }
-
-  function buildReport(d) {
-    var lines = ["# 许愿大师 · " + (d.title || "许愿任务"), ""];
-    if (d.summary) lines.push("> " + d.summary, "");
-    lines.push("## 可直接复制的鲸语提示词", "", String(d.prompt || ""), "", "---", "");
-    var addList = function (title, arr) {
-      if (!arr || !arr.length) return;
-      lines.push("## " + title, "");
-      arr.forEach(function (x) {
-        if (x && typeof x === "object") lines.push("- **" + (x.name || "交付物") + "**：" + (x.detail || ""));
-        else lines.push("- " + x);
-      });
-      lines.push("");
-    };
-    addList("核心目标", d.goals);
-    addList("交付物", d.deliverables);
-    addList("约束与边界", d.constraints);
-    addList("合理假设", d.assumptions);
-    addList("需要澄清的要点", d.questions);
-    addList("风险与易踩坑", d.risks);
-    addList("验收标准", d.acceptance);
-    addList("下一步建议", d.next_actions);
-    return lines.join("\n").trim();
-  }
-
   var jobWatchOff = [];
   function stopJobWatch() {
     jobWatchOff.forEach(function (off) { try { off(); } catch (e) {} });
@@ -358,7 +306,7 @@
 
   function renderJob(job, elapsedSec) {
     var steps = Array.isArray(job.steps) && job.steps.length ? job.steps : [];
-    var total = Number(job.total) > 0 ? Number(job.total) : (steps.length || 5);
+    var total = Number(job.total) > 0 ? Number(job.total) : (steps.length || 4);
     var progress = Number(job.progress) > 0 ? Number(job.progress) : 0;
     var pct = Math.max(0, Math.min(100, Math.round(progress / total * 100)));
     var html = '<div class="result-head"><div class="result-title">许愿大师正在工作…</div>' +
@@ -385,7 +333,6 @@
       html += '<div class="stream-box"><div class="st">模型流式输出（实时）</div><pre>' + esc(streamText) + "</pre></div>";
     }
     $("out").innerHTML = html;
-    $("refill").classList.add("hidden");
   }
 
   function pollJob(jobId, startedAt, fallbackSteps) {
@@ -485,67 +432,31 @@
     }
     if (d.ok === false) {
       $("out").innerHTML = '<div class="sec bad"><h3>出错了</h3><div>' + esc(d.error || "未知错误") + "</div></div>";
-      $("refill").classList.add("hidden");
       return;
     }
     currentPrompt = String(d.prompt || "");
-    currentText = String(d.text || buildReport(d));
+    currentText = currentPrompt;
     var chars = typeof d.prompt_chars === "number" ? d.prompt_chars : currentPrompt.length;
     var html = "";
-
     if (d.degraded) {
       var reasons = {
-        parse_failed: "模型返回格式异常，已改用本地画像生成兜底提示词；可直接重试。",
-        timeout: "模型调用超时，先用本地画像生成兜底提示词；可在插件配置中调高 model_timeout，或直接重试。",
-        no_api_key: "未配置可用的模型 API Key，以下为本地画像生成的兜底提示词；请在「设置 → 模型与网关」配置后重试。",
-        model_unavailable: "当前模型调用失败，以下为本地画像生成的兜底提示词；请查看下方错误后重试。"
+        parse_failed: "模型返回格式异常，已直接用原始需求作为提示词；可直接重试。",
+        timeout: "模型调用超时，已直接用原始需求作为提示词；可稍后重试。",
+        no_api_key: "未配置可用的模型 API Key，已直接用原始需求作为提示词；请在「设置 → 模型与网关」配置后重试。",
+        model_unavailable: "当前模型调用失败，已直接用原始需求作为提示词；请查看下方错误后重试。"
       };
       var why = reasons[d.degraded_reason] || reasons.model_unavailable;
       var err = (d.model && d.model.error) || "";
       html += '<div class="notice bad"><b>已降级</b> · ' + esc(why) + (err ? "\n模型错误：" + esc(err) : "") + "</div>";
-    } else if (d.model && d.model.parse_mode === "raw") {
-      html += '<div class="notice">模型未按标准 JSON 返回，已直接从其 Markdown 中提取提示词；分析字段使用本地画像补齐。</div>';
     }
-
-    html += '<div class="result-head"><div class="result-title">' + esc(d.title || "许愿任务") + "</div>";
-    if (d.summary) html += '<div class="result-summary">' + esc(d.summary) + "</div>";
-    html += tagsHtml(d) + "</div>";
-
+    html += '<div class="result-head"><div class="result-title">' + esc(d.title || "鲸语提示词") + "</div></div>";
     html += '<div class="prompt-sec"><div class="copybar">' +
       '<span class="t">可直接发给鲸语的提示词 · <b>' + chars + ' 字</b></span>' +
-      '<button class="primary mini" id="copyPrompt">复制提示词</button>' +
-      '<button class="mini" id="copyFull">复制完整报告</button></div>' +
+      '<button class="primary mini" id="copyPrompt">复制提示词</button></div>' +
       '<div class="prompt-box"><pre>' + esc(currentPrompt) + "</pre></div></div>";
-
-    var analysis = "";
-    analysis += sec("核心目标", d.goals);
-    if (d.deliverables && d.deliverables.length) {
-      analysis += '<div class="sec"><h3>交付物</h3><ul>' + d.deliverables.map(function (x) {
-        if (typeof x === "string") return "<li>" + esc(x) + "</li>";
-        return "<li><b>" + esc(x.name || "交付物") + "</b>：" + esc(x.detail || "") + "</li>";
-      }).join("") + "</ul></div>";
-    }
-    analysis += sec("约束与边界", d.constraints);
-    analysis += sec("合理假设", d.assumptions);
-    analysis += sec("需要澄清的要点", d.questions, "warn");
-    analysis += sec("风险与易踩坑", d.risks, "warn");
-    analysis += sec("验收标准", d.acceptance);
-    analysis += sec("下一步建议", d.next_actions);
-    if (d.profile && d.profile.missing && d.profile.missing.length) {
-      analysis += sec("本地检测缺失信息", d.profile.missing);
-    }
-    if (d.requirement) {
-      analysis += '<div class="sec"><h3>原始需求</h3><pre>' + esc(d.requirement) + "</pre></div>";
-    }
-    if (analysis) {
-      html += '<details class="analysis" open><summary>需求分析详情</summary><div class="sec-grid">' + analysis + "</div></details>";
-    }
-
     $("out").innerHTML = html;
-    $("refill").classList.remove("hidden");
-    var cp = $("copyPrompt"), cf = $("copyFull");
+    var cp = $("copyPrompt");
     if (cp) cp.onclick = function () { copy(currentPrompt, cp); };
-    if (cf) cf.onclick = function () { copy(currentText, cf); };
   }
 
   function renderExamples() {
@@ -612,7 +523,7 @@
     $("go").disabled = true;
     $("go").textContent = "分析中…";
     startTimer();
-    var waitSteps = ["理解需求与判断复杂度", "读取鲸语宿主能力", "AI 自主分析与撰写指令", "整理结构并生成提示词", "保存历史记录"];
+    var waitSteps = ["理解需求", "AI 撰写提示词", "整理提示词", "保存历史记录"];
     renderJob({
       running: true, message: "正在启动分析任务…", progress: 0, total: waitSteps.length,
       steps: waitSteps.map(function (name, idx) {
@@ -663,13 +574,7 @@
     $("req").value = ""; $("ctx").value = "";
     currentPrompt = ""; currentText = "";
     $("out").innerHTML = '<div class="placeholder">输入需求，点击「生成鲸语提示词」<br>右侧会显示可复制的结果</div>';
-    $("refill").classList.add("hidden");
     setStatus("");
-  };
-  $("refill").onclick = function () {
-    $("ctx").focus();
-    setStatus("在补充背景中填写澄清答案或补充要求，然后重新生成");
-    try { $("ctx").scrollIntoView({ block: "center" }); } catch (e) {}
   };
   $("clearHist").onclick = function () {
     var btn = $("clearHist");

@@ -6264,12 +6264,53 @@ class _Handler(BaseHTTPRequestHandler):
         old_msgs = list(old.get("messages") or [])
         old_turn_id = str(old.get("turn_id") or "")
         old_turn_len = _safe_int(old.get("turn_len"))
+        old_last_turn_id = str(old.get("last_turn_id") or "")
+        old_last_turn_len = _safe_int(old.get("last_turn_len"))
         new_turn_id = str(body.get("turn_id") or "")
+        last_turn_id = old_last_turn_id
+        last_turn_len = old_last_turn_len
 
         def _replace_inprogress(msgs, new_msgs):
             if old_turn_len > 0 and len(msgs) >= old_turn_len:
                 return msgs[:-old_turn_len] + new_msgs
             return msgs + new_msgs
+
+        def _turn_rank(msgs):
+            """回合信息量：消息条数 > 工具调用数 > 文本长度。"""
+            tool_n, text_n = 0, 0
+            for m in msgs or []:
+                if not isinstance(m, dict):
+                    continue
+                tcs = m.get("tool_calls")
+                tool_n += len(tcs) if isinstance(tcs, list) else 0
+                c = m.get("content")
+                if isinstance(c, str):
+                    text_n += len(c)
+            return (len(msgs or []), tool_n, text_n)
+
+        def _merge_turn_meta(keep, drop):
+            """保留信息更全的一份时，把被丢弃那份的 usage/metrics/segs/reasoning 补到末尾 assistant。"""
+            try:
+                if not keep or not drop:
+                    return keep
+                src_last = drop[-1]
+                if not isinstance(src_last, dict) or src_last.get("role") != "assistant":
+                    return keep
+                out = list(keep)
+                for k in range(len(out) - 1, -1, -1):
+                    m = out[k]
+                    if isinstance(m, dict) and m.get("role") == "assistant":
+                        m = dict(m)
+                        for key in ("usage", "metrics", "segs"):
+                            if key in src_last and key not in m:
+                                m[key] = src_last[key]
+                        if src_last.get("reasoning_content") and not m.get("reasoning_content"):
+                            m["reasoning_content"] = src_last["reasoning_content"]
+                        out[k] = m
+                        break
+                return out
+            except Exception:  # noqa: BLE001 - 元信息合并失败不影响主保存
+                return keep
 
         saved_msgs = clean
         in_progress = False
@@ -6282,6 +6323,19 @@ class _Handler(BaseHTTPRequestHandler):
             if new_turn_id and old_turn_id == new_turn_id:
                 # 最终保存：用最终回合就地替换生成期的在制回合（不重复追加 user）。
                 saved_msgs = _replace_inprogress(old_msgs, clean)
+                last_turn_id, last_turn_len = new_turn_id, len(clean)
+            elif (new_turn_id and old_last_turn_id == new_turn_id
+                  and old_last_turn_len > 0 and len(old_msgs) >= old_last_turn_len):
+                # 同一回合的第二次最终保存（后台兜底完整回合 vs 前端聚合回合）：
+                # 两次保存都带同一个 turn_id，但前一次已清除在制标记。只保留信息更完整
+                # 的一份并合并另一份的用量信息，绝不把同一回合追加两遍。
+                old_tail = old_msgs[-old_last_turn_len:]
+                if _turn_rank(clean) > _turn_rank(old_tail):
+                    chosen = _merge_turn_meta(clean, old_tail)
+                else:
+                    chosen = _merge_turn_meta(old_tail, clean)
+                saved_msgs = old_msgs[:-old_last_turn_len] + chosen
+                last_turn_id, last_turn_len = new_turn_id, len(chosen)
             else:
                 # 防重复：**仅当本轮消息恰好是既有会话的尾部**才跳过。
                 # 旧实现按「首条 user 内容在最近 50 条里出现过」判定，会把用户合法的重复回合
@@ -6317,6 +6371,11 @@ class _Handler(BaseHTTPRequestHandler):
                 # 命中重复时用 clean 覆盖旧尾部：同一轮的前端最终保存通常比后台兜底
                 # 多带 usage/metrics，保留信息更全的那份。
                 saved_msgs = (old_msgs[:-n] + clean) if dup_found else (old_msgs + clean)
+                if new_turn_id:
+                    last_turn_id, last_turn_len = new_turn_id, n
+        if not in_progress and new_turn_id and last_turn_id != new_turn_id:
+            # 新会话首次落盘（old_msgs 为空）也要记录已完成回合标记
+            last_turn_id, last_turn_len = new_turn_id, len(clean)
         # 会话级累计（输入/输出/缓存 + 平均输出速率）：由消息的 usage/metrics 汇总，
         # append 场景下对「旧消息 + 新消息」整体求和，保证连续对话累计正确。
         usage_total = {"prompt": 0, "completion": 0, "cache_hit": 0, "cache_miss": 0}
@@ -6359,6 +6418,11 @@ class _Handler(BaseHTTPRequestHandler):
         if in_progress and new_turn_id:
             data["turn_id"] = new_turn_id
             data["turn_len"] = len(clean)
+        # 已完成回合的幂等标记：同一 turn_id 的兜底落盘 + 前端最终保存只保留一份，
+        # 避免同一轮被追加两次（重复问答会污染后续上下文、带偏模型）。
+        if last_turn_id and last_turn_len > 0:
+            data["last_turn_id"] = last_turn_id
+            data["last_turn_len"] = last_turn_len
         try:
             os.makedirs(SESSIONS_DIR, exist_ok=True)
             from persistence import atomic_json_write
